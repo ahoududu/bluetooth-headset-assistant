@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">蓝牙耳机助手</string>
+    <string name="service_channel_name">蓝牙耳机助手后台服务</string>
+    <string name="service_alert_channel_name">服务恢复提醒</string>
+    <string name="qs_tile_label">蓝牙编码助手</string>
+    <string name="widget_headset_status_name">蓝牙耳机状态与快切</string>
+    <string name="widget_headset_status_desc">显示已连接蓝牙耳机电量与编码参数，并一键切换 Hi-Res / 低延迟 / 自动规则</string>
+    <string name="widget_audio_visualizer_name">蓝牙音频状态与频谱</string>
+    <string name="widget_audio_visualizer_desc">显示蓝牙编码、音源采样率及实时/静态音频频谱波形</string>
+</resources>

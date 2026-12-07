@@ -1,0 +1,1495 @@
+package com.bha.assistant.ui
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothDisabled
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.bha.assistant.audio.LiveVisualizerSession
+import com.bha.assistant.bluetooth.CodecConstants
+import com.bha.assistant.bluetooth.CodecQuickPreset
+import com.bha.assistant.bluetooth.CodecTranslator
+import com.bha.assistant.bluetooth.SrcMatchStatus
+import com.bha.assistant.data.model.ActiveAudioTrack
+import com.bha.assistant.data.model.BluetoothAudioSnapshot
+import com.bha.assistant.data.model.CodecCapability
+import com.bha.assistant.data.model.CodecError
+import com.bha.assistant.data.model.CodecPresetRequest
+import com.bha.assistant.data.model.ConnectionState
+import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.ui.theme.MonoMetricStyle
+import com.bha.assistant.ui.theme.StatusConnectedAccent
+import com.bha.assistant.ui.theme.StatusWarningAccent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val IDLE_WAVE_BARS = listOf(
+    0.16f, 0.24f, 0.36f, 0.28f, 0.44f, 0.56f, 0.38f, 0.62f,
+    0.48f, 0.32f, 0.52f, 0.42f, 0.58f, 0.46f, 0.34f, 0.50f,
+    0.40f, 0.28f, 0.44f, 0.36f, 0.26f, 0.32f, 0.22f, 0.16f
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DashboardScreen(
+    snapshot: BluetoothAudioSnapshot,
+    draftConfig: CodecPresetRequest?,
+    connectedDevices: List<Pair<String, String>>,
+    existingRules: List<DeviceAutoRule>,
+    onRequestPermissions: () -> Unit,
+    onRequestRecordAudioPermission: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit,
+    onRefresh: () -> Unit,
+    onSelectActiveDevice: (String) -> Unit,
+    onRequestCdmAssociation: () -> Unit,
+    onApplyQuickPreset: (CodecQuickPreset) -> Unit,
+    onSelectCodec: (Int, Boolean) -> Unit,
+    onUpdateSampleRate: (Int, Boolean) -> Unit,
+    onUpdateBitsPerSample: (Int, Boolean) -> Unit,
+    onUpdateChannelMode: (Int, Boolean) -> Unit,
+    onUpdateCodecSpecific1: (Long, Boolean) -> Unit,
+    onUpdateCodecSpecific2: (Long, Boolean) -> Unit,
+    onApplyDraftBatch: () -> Unit,
+    onResetDraft: () -> Unit,
+    onSetMediaVolume: (Int) -> Unit,
+    onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean) -> Unit
+) {
+    var instantCodecSwitch by remember { mutableStateOf(true) }
+    var showSaveRuleDialog by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideLayout = maxWidth >= 840.dp && snapshot.connectionState == ConnectionState.CONNECTED
+
+        if (isWideLayout) {
+            val device = snapshot.device
+            val showCdmBanner = device != null && (!device.isCdmAssociated ||
+                snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
+                snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1.05f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (connectedDevices.size > 1) {
+                        MultiDeviceSelectorRow(
+                            devices = connectedDevices,
+                            selectedMac = snapshot.device?.address,
+                            onSelect = onSelectActiveDevice
+                        )
+                    }
+                    if (showCdmBanner) {
+                        CdmAuthCard(onRequestCdmAssociation)
+                    }
+                    DeviceAndCodecTelemetryCard(
+                        snapshot = snapshot,
+                        hasExistingRule = existingRules.any {
+                            it.mac.equals(device?.address, ignoreCase = true)
+                        },
+                        onSetMediaVolume = onSetMediaVolume,
+                        onOpenSaveRuleDialog = { showSaveRuleDialog = true }
+                    )
+                    LiveSpectrumCard(
+                        snapshot = snapshot,
+                        onRequestRecordAudioPermission = onRequestRecordAudioPermission
+                    )
+                    SupportedCapabilitiesCard(snapshot = snapshot)
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    QuickPresetsCard(onApplyQuickPreset = onApplyQuickPreset)
+                    CodecConfigurationCard(
+                        snapshot = snapshot,
+                        draftConfig = draftConfig,
+                        instantSwitch = instantCodecSwitch,
+                        onToggleInstantSwitch = { instantCodecSwitch = it },
+                        onSelectCodec = { type -> onSelectCodec(type, instantCodecSwitch) },
+                        onUpdateSampleRate = { sr -> onUpdateSampleRate(sr, instantCodecSwitch) },
+                        onUpdateBitsPerSample = { bps -> onUpdateBitsPerSample(bps, instantCodecSwitch) },
+                        onUpdateChannelMode = { ch -> onUpdateChannelMode(ch, instantCodecSwitch) },
+                        onUpdateCodecSpecific1 = { q -> onUpdateCodecSpecific1(q, instantCodecSwitch) },
+                        onUpdateCodecSpecific2 = { lat -> onUpdateCodecSpecific2(lat, instantCodecSwitch) },
+                        onApplyDraftBatch = onApplyDraftBatch,
+                        onResetDraft = onResetDraft
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (connectedDevices.size > 1) {
+                    MultiDeviceSelectorRow(
+                        devices = connectedDevices,
+                        selectedMac = snapshot.device?.address,
+                        onSelect = onSelectActiveDevice
+                    )
+                }
+
+                when (snapshot.connectionState) {
+                    ConnectionState.PERMISSION_REQUIRED -> {
+                        StatusActionCard(
+                            icon = Icons.Rounded.WarningAmber,
+                            title = "需要蓝牙连接权限",
+                            description = "请授予「附近设备 / 蓝牙连接」权限，才能读取当前蓝牙耳机型号、电量与编解码器参数。",
+                            actionLabel = "授予蓝牙权限",
+                            isWarning = true,
+                            onAction = onRequestPermissions
+                        )
+                    }
+                    ConnectionState.BLUETOOTH_OFF -> {
+                        StatusActionCard(
+                            icon = Icons.Rounded.BluetoothDisabled,
+                            title = "蓝牙未开启",
+                            description = "请开启手机蓝牙并连接 A2DP 蓝牙耳机。",
+                            actionLabel = "前往蓝牙设置",
+                            isWarning = true,
+                            onAction = onOpenBluetoothSettings
+                        )
+                    }
+                    ConnectionState.CONNECTING -> {
+                        StatusActionCard(
+                            icon = Icons.Rounded.Bluetooth,
+                            title = "正在连接蓝牙音频服务…",
+                            description = "正在绑定系统 BluetoothA2dp 代理并读取已连接设备。",
+                            actionLabel = "立即刷新",
+                            isWarning = false,
+                            onAction = onRefresh
+                        )
+                    }
+                    ConnectionState.NO_DEVICE_CONNECTED -> {
+                        StatusActionCard(
+                            icon = Icons.Rounded.Headphones,
+                            title = "当前没有已连接的蓝牙耳机",
+                            description = "连接支持 A2DP 的蓝牙耳机或音箱后，这里将展示实时编码器、采样率与比特率详情。",
+                            actionLabel = "打开系统蓝牙设置",
+                            isWarning = false,
+                            onAction = onOpenBluetoothSettings
+                        )
+                    }
+                    ConnectionState.UNSUPPORTED -> {
+                        StatusActionCard(
+                            icon = Icons.Rounded.WarningAmber,
+                            title = "当前系统限制了编码接口",
+                            description = "该设备 ROM 屏蔽了 BluetoothA2dp.getCodecStatus 反射入口，无法读写蓝牙编码器参数。",
+                            actionLabel = "重试检测",
+                            isWarning = true,
+                            onAction = onRefresh
+                        )
+                    }
+                    ConnectionState.CONNECTED -> {
+                        val device = snapshot.device
+                        if (device != null && (!device.isCdmAssociated ||
+                                snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
+                                snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
+                        ) {
+                            CdmAuthCard(onRequestCdmAssociation)
+                        }
+
+                        DeviceAndCodecTelemetryCard(
+                            snapshot = snapshot,
+                            hasExistingRule = existingRules.any {
+                                it.mac.equals(device?.address, ignoreCase = true)
+                            },
+                            onSetMediaVolume = onSetMediaVolume,
+                            onOpenSaveRuleDialog = { showSaveRuleDialog = true }
+                        )
+
+                        QuickPresetsCard(onApplyQuickPreset = onApplyQuickPreset)
+
+                        CodecConfigurationCard(
+                            snapshot = snapshot,
+                            draftConfig = draftConfig,
+                            instantSwitch = instantCodecSwitch,
+                            onToggleInstantSwitch = { instantCodecSwitch = it },
+                            onSelectCodec = { type -> onSelectCodec(type, instantCodecSwitch) },
+                            onUpdateSampleRate = { sr -> onUpdateSampleRate(sr, instantCodecSwitch) },
+                            onUpdateBitsPerSample = { bps -> onUpdateBitsPerSample(bps, instantCodecSwitch) },
+                            onUpdateChannelMode = { ch -> onUpdateChannelMode(ch, instantCodecSwitch) },
+                            onUpdateCodecSpecific1 = { q -> onUpdateCodecSpecific1(q, instantCodecSwitch) },
+                            onUpdateCodecSpecific2 = { lat -> onUpdateCodecSpecific2(lat, instantCodecSwitch) },
+                            onApplyDraftBatch = onApplyDraftBatch,
+                            onResetDraft = onResetDraft
+                        )
+
+                        LiveSpectrumCard(
+                            snapshot = snapshot,
+                            onRequestRecordAudioPermission = onRequestRecordAudioPermission
+                        )
+
+                        SupportedCapabilitiesCard(snapshot = snapshot)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showSaveRuleDialog && snapshot.device != null) {
+        val currentMac = snapshot.device.address
+        val prevRule = existingRules.firstOrNull { it.mac.equals(currentMac, ignoreCase = true) }
+        SaveCurrentAsRuleDialog(
+            deviceName = snapshot.device.name,
+            codecName = snapshot.deviceSupportedCodecs
+                .firstOrNull { it.codecType == (draftConfig?.codecType ?: snapshot.activeCodec?.codecType) }
+                ?.codecName
+                ?: snapshot.activeCodec?.codecName
+                ?: "当前编码",
+            initialDelayMs = prevRule?.executionDelayMs ?: 3000L,
+            initialVolumePercent = prevRule?.targetVolumePercent,
+            initialTwoStep = prevRule?.twoStepSwitch ?: false,
+            onDismiss = { showSaveRuleDialog = false },
+            onConfirm = { delayMs, vol, twoStep ->
+                onSaveAutoRule(delayMs, vol, twoStep)
+                showSaveRuleDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun CdmAuthCard(onRequestCdmAssociation: () -> Unit) {
+    StatusActionCard(
+        icon = Icons.Rounded.Link,
+        title = "建议完成伴侣设备授权（Android 13/14+ 必选）",
+        description = "高版本 Android 要求应用通过 CompanionDeviceManager 与目标耳机关联，才能免 Root 读取/修改蓝牙编解码器。",
+        actionLabel = "关联此蓝牙设备",
+        isWarning = true,
+        helpTopic = CodecHelpTopics.cdmAuth,
+        onAction = onRequestCdmAssociation
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MultiDeviceSelectorRow(
+    devices: List<Pair<String, String>>,
+    selectedMac: String?,
+    onSelect: (String) -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "已连接多台音频设备（点击切换控制对象）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                devices.forEach { (name, mac) ->
+                    FilterChip(
+                        selected = mac.equals(selectedMac, ignoreCase = true),
+                        onClick = { onSelect(mac) },
+                        label = { Text(name) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Headphones,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    description: String,
+    actionLabel: String,
+    isWarning: Boolean,
+    helpTopic: HelpTopic? = null,
+    onAction: () -> Unit
+) {
+    val containerColor = if (isWarning) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(containerColor = containerColor)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (isWarning) StatusWarningAccent else MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+                if (helpTopic != null) {
+                    HelpInfoButton(topic = helpTopic)
+                }
+            }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Button(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DeviceAndCodecTelemetryCard(
+    snapshot: BluetoothAudioSnapshot,
+    hasExistingRule: Boolean,
+    onSetMediaVolume: (Int) -> Unit,
+    onOpenSaveRuleDialog: () -> Unit
+) {
+    val device = snapshot.device ?: return
+    val codec = snapshot.activeCodec
+    var sliderVol by remember(device.mediaVolumePercent) {
+        mutableFloatStateOf(device.mediaVolumePercent.toFloat())
+    }
+
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = StatusConnectedAccent
+                        )
+                        Text(
+                            text = device.name,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = device.address,
+                            style = MonoMetricStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            color = if (device.isCdmAssociated) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = if (device.isCdmAssociated) "已伴侣授权" else "未伴侣授权",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (device.isCdmAssociated) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                }
+                            )
+                        }
+                        HelpInfoButton(topic = CodecHelpTopics.cdmAuth)
+                    }
+                }
+
+                if (codec != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = codec.codecName,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (codec != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (codec.isMeasuredBitrate) "比特率 / 音质档位" else "参考比特率",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = codec.bitrateLabel ?: "自动协商",
+                                style = MonoMetricStyle,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (!codec.latencyLabel.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "LHDC 延迟模式",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = codec.latencyLabel,
+                                    style = MonoMetricStyle,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2x2 编码核心参数格
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricBox(
+                        label = "输出采样率",
+                        value = CodecTranslator.sampleRateName(codec.sampleRate),
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricBox(
+                        label = "采样精度 (位深)",
+                        value = CodecTranslator.bitsPerSampleName(codec.bitsPerSample),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricBox(
+                        label = "声道模式",
+                        value = CodecTranslator.channelModeName(codec.channelMode),
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricBox(
+                        label = "主音源采样率",
+                        value = when {
+                            !snapshot.hasDumpPermission -> "需 ADB DUMP"
+                            snapshot.sourceSampleRateHz != null -> "${snapshot.sourceSampleRateHz} Hz"
+                            snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音流"
+                            else -> "无活跃音频流"
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // 多音源探测 + SRC 重采样对比面板
+                SourceTracksAndSrcPanel(
+                    snapshot = snapshot,
+                    outputSampleRateMask = codec.sampleRate
+                )
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BatteryChargingFull,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                    Text(
+                        text = if (device.batteryLevel in 0..100) {
+                            "耳机电量 ${device.batteryLevel}%"
+                        } else {
+                            "耳机电量 N/A"
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = "媒体音量 ${sliderVol.roundToInt()}%",
+                        style = MonoMetricStyle
+                    )
+                }
+            }
+
+            Slider(
+                value = sliderVol,
+                onValueChange = { sliderVol = it },
+                onValueChangeFinished = { onSetMediaVolume(sliderVol.roundToInt()) },
+                valueRange = 0f..100f
+            )
+
+            FilledTonalButton(
+                onClick = onOpenSaveRuleDialog,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoMode,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(if (hasExistingRule) "更新此耳机的连接自动切换规则" else "设为连接后自动切换规则")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceTracksAndSrcPanel(
+    snapshot: BluetoothAudioSnapshot,
+    outputSampleRateMask: Int
+) {
+    val srcAnalysis = CodecTranslator.analyzeSrcMatch(
+        sourceSampleRateHz = snapshot.sourceSampleRateHz,
+        outputSampleRateMask = outputSampleRateMask
+    )
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "多音源与 SRC 检测",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HelpInfoButton(topic = CodecHelpTopics.sourceTrackAndSrc)
+                }
+
+                val badgeBg = when (srcAnalysis.status) {
+                    SrcMatchStatus.MATCHED -> MaterialTheme.colorScheme.tertiaryContainer
+                    SrcMatchStatus.RESAMPLED_UP,
+                    SrcMatchStatus.RESAMPLED_DOWN -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f)
+                    SrcMatchStatus.NO_ACTIVE_SOURCE -> MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val badgeFg = when (srcAnalysis.status) {
+                    SrcMatchStatus.MATCHED -> MaterialTheme.colorScheme.onTertiaryContainer
+                    SrcMatchStatus.RESAMPLED_UP,
+                    SrcMatchStatus.RESAMPLED_DOWN -> MaterialTheme.colorScheme.onErrorContainer
+                    SrcMatchStatus.NO_ACTIVE_SOURCE -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(color = badgeBg, shape = RoundedCornerShape(999.dp)) {
+                    Text(
+                        text = if (snapshot.hasDumpPermission) srcAnalysis.label else "未授 DUMP 权限",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = badgeFg
+                    )
+                }
+            }
+
+            if (snapshot.hasDumpPermission && snapshot.sourceTracks.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    snapshot.sourceTracks.forEach { track ->
+                        SourceTrackChip(track = track)
+                    }
+                }
+            } else if (snapshot.hasDumpPermission) {
+                Text(
+                    text = "当前蓝牙输出线程无活跃音轨（播放音乐或视频后将列出全部音源与采样率）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "可在「设置与诊断」复制 ADB DUMP 命令授权后实时识别各播放器音源采样率",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceTrackChip(track: ActiveAudioTrack) {
+    val isLiveAudible = track.isPlaying && track.isAudible
+    val container = if (isLiveAudible) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (isLiveAudible) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val appDisplay = track.appName
+        ?: track.packageName
+        ?: track.uid?.let { "UID $it" }
+        ?: "音频轨道"
+    val stateLabel = if (isLiveAudible) "播放有声" else "暂停/静音"
+
+    Surface(color = container, shape = RoundedCornerShape(8.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (isLiveAudible) Icons.Rounded.MusicNote else Icons.Rounded.PauseCircleOutline,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = contentColor
+            )
+            Text(
+                text = "$appDisplay • ${track.sampleRateHz} Hz • $stateLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickPresetsCard(onApplyQuickPreset: (CodecQuickPreset) -> Unit) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "场景预设与安全恢复",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CodecQuickPreset.entries.forEach { preset ->
+                    if (preset == CodecQuickPreset.SAFE_FALLBACK) {
+                        OutlinedButton(onClick = { onApplyQuickPreset(preset) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(preset.label)
+                        }
+                    } else {
+                        FilledTonalButton(onClick = { onApplyQuickPreset(preset) }) {
+                            Text(preset.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveSpectrumCard(
+    snapshot: BluetoothAudioSnapshot,
+    onRequestRecordAudioPermission: () -> Unit
+) {
+    val context = LocalContext.current
+    val hasRecordPerm = snapshot.hasRecordAudioPermission
+    val hasActiveAudio = snapshot.sourceTracks.any { it.isPlaying && it.isAudible } ||
+        snapshot.sourceSampleRateHz != null
+    var bars by remember { mutableStateOf(IDLE_WAVE_BARS) }
+    var liveCaptureWorking by remember { mutableStateOf(false) }
+
+    val session = remember(context) { LiveVisualizerSession(context, barCount = 24) }
+
+    DisposableEffect(hasRecordPerm) {
+        onDispose { session.stop() }
+    }
+
+    LaunchedEffect(hasRecordPerm, hasActiveAudio) {
+        if (!hasRecordPerm) {
+            session.stop()
+            liveCaptureWorking = false
+            bars = IDLE_WAVE_BARS
+            return@LaunchedEffect
+        }
+        val started = session.start()
+        liveCaptureWorking = started
+        if (!started) {
+            bars = IDLE_WAVE_BARS
+            return@LaunchedEffect
+        }
+        val smoothed = FloatArray(24) { 0.1f }
+        while (isActive) {
+            val raw = session.readBars()
+            if (raw != null && raw.any { it > 0.03f }) {
+                for (i in smoothed.indices) {
+                    val target = raw.getOrElse(i) { 0.08f }.coerceIn(0.08f, 1f)
+                    // 上升快、下落平滑，实现流畅 60fps 阻尼效果
+                    smoothed[i] = if (target > smoothed[i]) {
+                        smoothed[i] * 0.35f + target * 0.65f
+                    } else {
+                        smoothed[i] * 0.82f + target * 0.18f
+                    }
+                }
+                bars = smoothed.toList()
+            } else {
+                for (i in smoothed.indices) {
+                    smoothed[i] = (smoothed[i] * 0.88f).coerceAtLeast(IDLE_WAVE_BARS[i] * 0.45f)
+                }
+                bars = smoothed.toList()
+            }
+            delay(16L)
+        }
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("音频状态与实时频谱", style = MaterialTheme.typography.titleMedium)
+                    HelpInfoButton(topic = CodecHelpTopics.visualizerPermission)
+                }
+                Surface(
+                    color = if (hasRecordPerm && liveCaptureWorking && hasActiveAudio) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = when {
+                            !hasRecordPerm -> "静态模式"
+                            hasActiveAudio && liveCaptureWorking -> "60fps 实时"
+                            else -> "待机波形"
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            val barBrush = Brush.verticalGradient(
+                colors = listOf(
+                    Color(0xFF2DD4BF),
+                    MaterialTheme.colorScheme.primary
+                )
+            )
+            Surface(
+                color = Color(0xFF0E1D2B),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    val count = bars.size
+                    val gap = 6.dp.toPx()
+                    val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
+                    val radius = barWidth / 2f
+                    bars.forEachIndexed { index, amp ->
+                        val h = (size.height * amp.coerceIn(0.08f, 1f))
+                        val x = index * (barWidth + gap)
+                        val y = size.height - h
+                        drawRoundRect(
+                            brush = barBrush,
+                            topLeft = Offset(x, y),
+                            size = Size(barWidth, h),
+                            cornerRadius = CornerRadius(radius, radius),
+                            alpha = if (hasRecordPerm) 0.95f else 0.45f
+                        )
+                    }
+                }
+            }
+
+            if (!hasRecordPerm) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "授权录音权限后可读取全局混音频谱（不录制声音）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(onClick = onRequestRecordAudioPermission) {
+                        Text("开启实时频谱")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricBox(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = value,
+                style = MonoMetricStyle,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CodecConfigurationCard(
+    snapshot: BluetoothAudioSnapshot,
+    draftConfig: CodecPresetRequest?,
+    instantSwitch: Boolean,
+    onToggleInstantSwitch: (Boolean) -> Unit,
+    onSelectCodec: (Int) -> Unit,
+    onUpdateSampleRate: (Int) -> Unit,
+    onUpdateBitsPerSample: (Int) -> Unit,
+    onUpdateChannelMode: (Int) -> Unit,
+    onUpdateCodecSpecific1: (Long) -> Unit,
+    onUpdateCodecSpecific2: (Long) -> Unit,
+    onApplyDraftBatch: () -> Unit,
+    onResetDraft: () -> Unit
+) {
+    val active = snapshot.activeCodec
+    val selectedCodecType = draftConfig?.codecType ?: active?.codecType
+    val selectedCapability: CodecCapability? = snapshot.deviceSupportedCodecs
+        .firstOrNull { it.codecType == selectedCodecType }
+    val selectedCodecName = selectedCapability?.codecName
+        ?: active?.codecName
+        ?: ""
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "切换编解码器与参数",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (instantSwitch) "单点即切" else "组合编辑",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Switch(
+                        checked = instantSwitch,
+                        onCheckedChange = onToggleInstantSwitch
+                    )
+                }
+            }
+
+            // 1. 编解码器类型
+            Text(
+                text = "编解码器（高亮为当前已选）",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                snapshot.deviceSupportedCodecs.forEach { cap ->
+                    val isCurrentActive = active?.codecType == cap.codecType
+                    val isSelected = selectedCodecType == cap.codecType
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { onSelectCodec(cap.codecType) },
+                        label = {
+                            Text(
+                                if (isCurrentActive) "${cap.codecName} (当前)" else cap.codecName
+                            )
+                        },
+                        leadingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null
+                    )
+                }
+            }
+
+            if (selectedCapability != null && draftConfig != null) {
+                HorizontalDivider()
+
+                // 2. 采样率
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "采样率",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HelpInfoButton(topic = CodecHelpTopics.sampleRate)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val options = listOf(0) + selectedCapability.sampleRates
+                    options.forEach { sr ->
+                        FilterChip(
+                            selected = draftConfig.sampleRate == sr,
+                            onClick = { onUpdateSampleRate(sr) },
+                            label = {
+                                Text(
+                                    if (sr == 0) "默认" else CodecTranslator.sampleRateShortName(sr)
+                                )
+                            }
+                        )
+                    }
+                }
+
+                // 3. 位深
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "采样精度 (位深)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    HelpInfoButton(topic = CodecHelpTopics.bitsAndChannel)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val options = listOf(0) + selectedCapability.bitsPerSample
+                    options.forEach { bps ->
+                        FilterChip(
+                            selected = draftConfig.bitsPerSample == bps,
+                            onClick = { onUpdateBitsPerSample(bps) },
+                            label = { Text(if (bps == 0) "默认" else CodecTranslator.bitsPerSampleName(bps)) }
+                        )
+                    }
+                }
+
+                // 4. 声道
+                Text(
+                    text = "声道模式",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val options = listOf(0) + selectedCapability.channelModes
+                    options.forEach { ch ->
+                        FilterChip(
+                            selected = draftConfig.channelMode == ch,
+                            onClick = { onUpdateChannelMode(ch) },
+                            label = { Text(if (ch == 0) "默认" else CodecTranslator.channelModeName(ch)) }
+                        )
+                    }
+                }
+
+                // 5. LDAC / LHDC 比特率与质量控制 + LHDC 延迟控制
+                if (CodecTranslator.isLdac(selectedCodecName)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "LDAC 比特率 / 音质档位",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HelpInfoButton(topic = CodecHelpTopics.ldacQuality)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val options = listOf(0L) + CodecConstants.LDAC_QUALITY_OPTIONS
+                        options.forEach { q ->
+                            FilterChip(
+                                selected = draftConfig.codecSpecific1 == q,
+                                onClick = { onUpdateCodecSpecific1(q) },
+                                label = { Text(CodecTranslator.ldacQualityName(q)) }
+                            )
+                        }
+                    }
+                } else if (CodecTranslator.isLhdc(selectedCodecName)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "LHDC 播放质量档位",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HelpInfoButton(topic = CodecHelpTopics.lhdcQuality)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val options = listOf(0L) + CodecConstants.LHDC_QUALITY_OPTIONS
+                        options.forEach { q ->
+                            FilterChip(
+                                selected = CodecTranslator.matchesLhdcOption(draftConfig.codecSpecific1, q),
+                                onClick = { onUpdateCodecSpecific1(q) },
+                                label = { Text(CodecTranslator.lhdcQualityChipLabel(q)) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "前 5 项对应小米等主流系统开发者选项标准档位；Option 6~10 仅兼容部分扩展 ROM",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "LHDC 延迟模式（若硬件/HAL支持）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HelpInfoButton(topic = CodecHelpTopics.lhdcLatency)
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val latOptions = listOf(0L) + CodecConstants.LHDC_LATENCY_OPTIONS
+                        latOptions.forEach { lat ->
+                            FilterChip(
+                                selected = CodecTranslator.matchesLhdcLatencyOption(
+                                    draftConfig.codecSpecific2,
+                                    lat
+                                ),
+                                onClick = { onUpdateCodecSpecific2(lat) },
+                                label = { Text(CodecTranslator.lhdcLatencyName(lat)) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onResetDraft,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("重置")
+                    }
+                    Button(
+                        onClick = onApplyDraftBatch,
+                        modifier = Modifier.weight(2f)
+                    ) {
+                        Text("一次性应用以上参数")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SupportedCapabilitiesCard(snapshot: BluetoothAudioSnapshot) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "能力支持清单",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = "当前耳机支持编解码器",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                snapshot.deviceSupportedCodecs.forEach { cap ->
+                    AssistChip(onClick = {}, label = { Text(cap.codecName) })
+                }
+            }
+            Text(
+                text = "手机本机支持编解码器",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                snapshot.phoneSupportedCodecNames.forEach { name ->
+                    AssistChip(onClick = {}, label = { Text(name) })
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SaveCurrentAsRuleDialog(
+    deviceName: String,
+    codecName: String,
+    initialDelayMs: Long,
+    initialVolumePercent: Int?,
+    initialTwoStep: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (delayMs: Long, targetVolume: Int?, twoStep: Boolean) -> Unit
+) {
+    var selectedDelayMs by remember { mutableLongStateOf(initialDelayMs) }
+    var controlVolume by remember { mutableStateOf(initialVolumePercent != null) }
+    var volumeSlider by remember { mutableFloatStateOf((initialVolumePercent ?: 60).toFloat()) }
+    var twoStepSwitch by remember { mutableStateOf(initialTwoStep) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("保存自动切换规则") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "当「$deviceName」连接时，将自动应用当前选中的「$codecName」及参数组合。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "连接后延迟执行时间",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1000L, 2000L, 3000L, 5000L, 8000L).forEach { ms ->
+                        FilterChip(
+                            selected = selectedDelayMs == ms,
+                            onClick = { selectedDelayMs = ms },
+                            label = { Text(String.format(Locale.ROOT, "%.1fs", ms / 1000f)) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("连接后自动调整媒体音量", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = controlVolume, onCheckedChange = { controlVolume = it })
+                }
+                if (controlVolume) {
+                    Text("目标音量：${volumeSlider.roundToInt()}%", style = MonoMetricStyle)
+                    Slider(
+                        value = volumeSlider,
+                        onValueChange = { volumeSlider = it },
+                        valueRange = 0f..100f
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("两步切换 (2-Step)", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "2 秒后补发一次，防 LDAC/LHDC 质量被握手覆盖",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HelpInfoButton(topic = CodecHelpTopics.twoStepSwitch)
+                    }
+                    Switch(checked = twoStepSwitch, onCheckedChange = { twoStepSwitch = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        selectedDelayMs,
+                        if (controlVolume) volumeSlider.roundToInt() else null,
+                        twoStepSwitch
+                    )
+                }
+            ) {
+                Text("保存规则")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}

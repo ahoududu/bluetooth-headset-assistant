@@ -1,0 +1,217 @@
+package com.bha.assistant.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+data class HelpTopic(
+    val title: String,
+    val summary: String,
+    val bullets: List<String> = emptyList()
+)
+
+@Composable
+fun HelpInfoButton(
+    topic: HelpTopic,
+    modifier: Modifier = Modifier
+) {
+    var open by remember { mutableStateOf(false) }
+
+    IconButton(
+        onClick = { open = true },
+        modifier = modifier.size(28.dp)
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+            contentDescription = "${topic.title}说明",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(topic.title) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = topic.summary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (topic.bullets.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                topic.bullets.forEach { line ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { open = false }) {
+                    Text("我知道了")
+                }
+            }
+        )
+    }
+}
+
+object CodecHelpTopics {
+    val lhdcQuality = HelpTopic(
+        title = "LHDC 播放质量档位说明",
+        summary = "对应系统开发者选项中的 LHDC 码率策略（codecSpecific1: 0x8000~0x8009）。已在小米平板实测前 5 项的真实含义：",
+        bullets = listOf(
+            "Option 1 (32768 / 0x8000)：低延迟优先，约 256 kbps，适合游戏和视频防音画不同步。",
+            "Option 2 (32769 / 0x8001)：连接优先，约 400 kbps，地铁/商场等强干扰环境更不易断音。",
+            "Option 3 (32770 / 0x8002)：均衡模式，约 500/560 kbps，兼顾音质与连接稳定性。",
+            "Option 4 (32771 / 0x8003)：音质优先，固定 900 kbps，适合室内近距离欣赏无损音乐。",
+            "Option 5 (32772 / 0x8004)：最佳效果 / 自适应码率（Best effort），依据蓝牙信号强度自动升降码率，通常为系统默认档。",
+            "Option 6~10：仅用于兼容少数其他厂商扩展 ROM，小米等仅定义 5 档的系统或耳机可能会忽略或自动回退。"
+        )
+    )
+
+    val lhdcLatency = HelpTopic(
+        title = "LHDC 延迟模式说明",
+        summary = "对应系统配置 49152~49154（0xC000~0xC002），控制蓝牙音频端到端缓冲时间：",
+        bullets = listOf(
+            "低延迟 (50~100ms / 0xC000)：缩短音频缓冲区以降低音画延迟，但在信号较差时更容易卡顿。",
+            "中延迟 (150~200ms / 0xC001)：日常观影和听歌的折中缓冲。",
+            "高延迟 (300~500ms / 0xC002)：增大抗抖动缓冲，抗干扰更稳，但游戏/视频延迟更明显。",
+            "注：部分机型 HAL（如开启硬件 offload 时）会忽略此项或由耳机固件自行接管，若切换后显示仍为默认则表示当前系统底层未启用独立延迟控制。"
+        )
+    )
+
+    val ldacQuality = HelpTopic(
+        title = "LDAC 比特率档位说明",
+        summary = "LDAC 支持三档固定码率与一档自适应码率（不同采样率基准下实际 kbps 略有差异）：",
+        bullets = listOf(
+            "音质优先 (990/909 kbps)：96/48 kHz 下为 990 kbps，88.2/44.1 kHz 下为 909 kbps；需较好蓝牙信号。",
+            "均衡质量 (660/606 kbps)：音质与稳定性平衡，日常推荐。",
+            "连接优先 (330/303 kbps)：高干扰环境下抗断音最稳。",
+            "自适应比特率 (Best Effort)：系统随信号质量在 303~990 kbps 间动态调节。"
+        )
+    )
+
+    val sampleRate = HelpTopic(
+        title = "蓝牙采样率 (Sample Rate)",
+        summary = "决定每秒采集/传输的音频样本数，常见有 44.1 kHz、48 kHz、96 kHz 和 192 kHz。",
+        bullets = listOf(
+            "CD 与主流流媒体常为 44.1 kHz / 48 kHz；Hi-Res 母带常为 96 kHz / 192 kHz。",
+            "若音源采样率与蓝牙输出一致（源码匹配），可避免 Android SRC 重采样带来的额外失真。",
+            "注意：部分耳机切到 192 kHz 时若信号或固件握手异常可能出现无声，此时可点击“安全默认 48kHz”快速恢复。"
+        )
+    )
+
+    val bitsAndChannel = HelpTopic(
+        title = "采样精度（位深）与声道模式",
+        summary = "位深决定动态范围，声道模式控制左右声道传输方式：",
+        bullets = listOf(
+            "16 bit：CD 标准精度（约 96 dB 动态范围），功耗与带宽最低。",
+            "24 bit / 32 bit：Hi-Res 高动态精度，配合 LDAC / LHDC 发挥更高解析力。",
+            "立体声 (Stereo)：常规耳机默认；单声道/双声道一般仅在特定助听或测试场景使用。"
+        )
+    )
+
+    val sourceTrackAndSrc = HelpTopic(
+        title = "多音源探测与 SRC 重采样说明",
+        summary = "通过 DUMP 权限读取系统 AudioFlinger 中蓝牙 A2DP 输出线程的所有活跃音轨：",
+        bullets = listOf(
+            "播放中有声 (S=A, 非 -inf)：当前正在真实发声的音频应用与采样率。",
+            "暂停/静音 (S=P 或 G db=-inf)：播放器切歌/暂停后尚未释放的残留轨道，不代表当前实际听到的声音。",
+            "SRC 重采样：当播放器音源（如 44.1kHz 或 96kHz）与蓝牙输出采样率不一致时，系统会进行采样率转换（SRC）。",
+            "开启“自适应音源采样率”后，本应用仅采纳有声播放音轨中的最高采样率进行匹配，不会被残留静音 44.1kHz 轨道拉低。"
+        )
+    )
+
+    val alternativeMethod = HelpTopic(
+        title = "Alternative Method（非零参数回填）",
+        summary = "部分手机 ROM 在收到某个字段为 0（默认）的配置请求时，会忽略整次切换或把其他参数一起重置。",
+        bullets = listOf(
+            "开启后，当同一编码下仅修改单一选项（例如只改采样率），应用会自动把当前生效的位深、声道与质量参数一并回填下发。",
+            "如果你发现单独改采样率会把原本选好的 24 bit 或 990 kbps 重置掉，建议开启此开关。"
+        )
+    )
+
+    val preventDuplicate = HelpTopic(
+        title = "防止重复下发相同配置",
+        summary = "在下发前比对目标配置与系统当前生效配置（含 LHDC 高位兼容掩码），若完全一致则跳过下发，防止无意义的音频断流卡顿。"
+    )
+
+    val twoStepSwitch = HelpTopic(
+        title = "两步切换 (2-Step)",
+        summary = "部分蓝牙耳机刚连接并从 AAC 切换到 LDAC / LHDC 时，固件首次握手会把高码率重置为自适应；开启两步切换会在首次下发 2 秒后再补发一次目标配置以确保稳定生效。"
+    )
+
+    val cdmAuth = HelpTopic(
+        title = "CDM 伴侣设备授权（免 Root 原理）",
+        summary = "Android 13/14+ 限制普通 App 直接调用蓝牙编码切换接口（会报 Need BLUETOOTH PRIVILEGED）。通过系统 CompanionDeviceManager 将你的耳机与本应用绑定后，系统会豁免该限制，无需 Root 即可读写编码参数。"
+    )
+
+    val dumpPermission = HelpTopic(
+        title = "ADB DUMP 权限说明",
+        summary = "Android 不向普通 App 公开实时音源采样率，授权 DUMP 后应用才能读取系统 media.audio_flinger 服务中的活跃音轨信息。只需通过电脑执行一次 adb grant，重启手机后依然保留，卸载应用才会失效。"
+    )
+
+    val appAutoSwitch = HelpTopic(
+        title = "按前台应用自动切换 (UsageStats)",
+        summary = "需要授予“使用情况访问权限”后才可感知当前前台 App。适合“打开音乐 App 自动切 Hi-Res、打开游戏自动切低延迟”的场景；仅在屏幕点亮且已连接蓝牙耳机时按 1.5s 周期检测。"
+    )
+
+    val visualizerPermission = HelpTopic(
+        title = "实时频谱可视化（录音权限说明）",
+        summary = "Android 的 Visualizer 频谱接口要求声明 RECORD_AUDIO 权限才能读取系统全局混音（audio session 0）的 FFT 频谱数据。本应用不会录制、保存或上传任何麦克风/音频文件；若暂不授权，首页与桌面小组件仍会自动降级为音频采样率与码率静态卡片。"
+    )
+}

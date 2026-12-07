@@ -1,0 +1,111 @@
+package com.bha.assistant.data.model
+
+/**
+ * 蓝牙连接与权限整体状态枚举。
+ */
+enum class ConnectionState {
+    PERMISSION_REQUIRED,
+    BLUETOOTH_OFF,
+    CONNECTING,
+    NO_DEVICE_CONNECTED,
+    CONNECTED,
+    UNSUPPORTED
+}
+
+/**
+ * 编解码器读写过程中可能遇到的错误类型。
+ */
+enum class CodecError {
+    PROFILE_PROXY_UNAVAILABLE,
+    NEED_BLUETOOTH_PRIVILEGED,
+    DEVICE_NOT_ASSOCIATED,
+    INVOCATION_FAILED,
+    UNSUPPORTED
+}
+
+/**
+ * 已连接蓝牙音频设备的基础摘要信息。
+ */
+data class BluetoothDeviceSummary(
+    val name: String,
+    val address: String,
+    val batteryLevel: Int,
+    val mediaVolumePercent: Int,
+    val isCdmAssociated: Boolean,
+    val isBonded: Boolean
+)
+
+/**
+ * 蓝牙耳机或手机支持的单种编解码器及其可用参数选项列表。
+ */
+data class CodecCapability(
+    val codecType: Int,
+    val codecName: String,
+    val sampleRates: List<Int>,
+    val bitsPerSample: List<Int>,
+    val channelModes: List<Int>,
+    val rawSampleRateMask: Int,
+    val rawBitsPerSampleMask: Int,
+    val rawChannelModeMask: Int
+)
+
+/**
+ * 蓝牙 A2DP 输出线程中的单条活跃音轨信息。
+ */
+data class ActiveAudioTrack(
+    val sampleRateHz: Int,
+    val uid: Int? = null,
+    val packageName: String? = null,
+    val appName: String? = null,
+    val isPlaying: Boolean = true,
+    val isAudible: Boolean = true,
+    val stateCode: String = ""
+)
+
+/**
+ * 当前蓝牙音频链路实际生效的编解码器与参数。
+ */
+data class ActiveCodecInfo(
+    val codecType: Int,
+    val codecName: String,
+    val sampleRate: Int,
+    val bitsPerSample: Int,
+    val channelMode: Int,
+    val codecSpecific1: Long,
+    val codecSpecific2: Long = 0L,
+    val qualityLabel: String?,
+    val latencyLabel: String? = null,
+    val bitrateLabel: String?,
+    val isMeasuredBitrate: Boolean
+)
+
+/**
+ * 向蓝牙协议栈下发的新编解码器配置请求。
+ */
+data class CodecPresetRequest(
+    val codecType: Int,
+    val sampleRate: Int = 0,
+    val bitsPerSample: Int = 0,
+    val channelMode: Int = 0,
+    val codecSpecific1: Long = 0L,
+    val codecSpecific2: Long = 0L
+)
+
+/**
+ * UI 与前台服务共同订阅的蓝牙音频状态快照。
+ */
+data class BluetoothAudioSnapshot(
+    val connectionState: ConnectionState = ConnectionState.CONNECTING,
+    val device: BluetoothDeviceSummary? = null,
+    val activeCodec: ActiveCodecInfo? = null,
+    val deviceSupportedCodecs: List<CodecCapability> = emptyList(),
+    val phoneSupportedCodecNames: List<String> = emptyList(),
+    val sourceTracks: List<ActiveAudioTrack> = emptyList(),
+    val sourceSampleRateHz: Int? = null,
+    val hasDumpPermission: Boolean = false,
+    val hasRecordAudioPermission: Boolean = false,
+    val hasUsageStatsPermission: Boolean = false,
+    val activeForegroundApp: String? = null,
+    val lastError: CodecError? = null,
+    val lastUpdatedAtMs: Long = 0L
+)
