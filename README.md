@@ -2,7 +2,7 @@
 
 一款纯 Kotlin + Jetpack Compose（Material 3）编写的 Android 蓝牙 A2DP 编解码器监控、切换、AudioFX 调音自测与 Foobar 风格音频可视化助手（包名：`com.bha.assistant`）。支持 Android 10–16+（`minSdk = 29`，`targetSdk = 35`，`compileSdk = 36`），在 Android 13/14+ 上通过 `CompanionDeviceManager` **免 Root** 获取蓝牙编码控制授权。
 
-> 底层原理与系统架构详情请参阅：[蓝牙编解码器实现原理与开发方案.md](./蓝牙编解码器实现原理与开发方案.md)
+> 底层原理与系统架构详情请参阅：[docs/蓝牙编解码器实现原理与开发方案.md](./docs/蓝牙编解码器实现原理与开发方案.md)
 
 ---
 
