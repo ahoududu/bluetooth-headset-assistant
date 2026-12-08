@@ -9,12 +9,15 @@ import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.MainActivity
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
+import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -24,10 +27,27 @@ import kotlinx.coroutines.launch
 class CodecQuickTileService : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var snapshotListenJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
-        syncTileState()
+        val app = application as BluetoothHeadsetAssistantApp
+        val repo = app.bluetoothRepository
+        if (PermissionHelper.hasBluetoothPermission(this)) {
+            repo.initializeIfPermitted()
+        }
+        snapshotListenJob?.cancel()
+        snapshotListenJob = scope.launch {
+            repo.snapshot.collect { snap ->
+                syncTileState(snap)
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        super.onStopListening()
+        snapshotListenJob?.cancel()
+        snapshotListenJob = null
     }
 
     override fun onClick() {
@@ -51,12 +71,13 @@ class CodecQuickTileService : TileService() {
             val appliedRule = repo.executeSavedRuleNow()
             if (!appliedRule) {
                 val activeSr = snap.activeCodec?.sampleRate ?: 0
-                val isAlreadyHiRes = activeSr >= com.bha.assistant.bluetooth.CodecConstants.SAMPLE_RATE_96000
+                val isAlreadyHiRes = CodecTranslator.isHiResSampleRate(activeSr)
                 repo.applyQuickPreset(
                     if (isAlreadyHiRes) CodecQuickPreset.SAFE_FALLBACK else CodecQuickPreset.HI_RES
                 )
             }
-            syncTileState()
+            delay(260L)
+            syncTileState(repo.snapshot.value)
         }
     }
 
@@ -65,33 +86,25 @@ class CodecQuickTileService : TileService() {
         scope.cancel()
     }
 
-    private fun syncTileState() {
+    private fun syncTileState(snap: BluetoothAudioSnapshot) {
         val tile = qsTile ?: return
-        val app = application as BluetoothHeadsetAssistantApp
-        val snap = app.bluetoothRepository.snapshot.value
         val active = snap.activeCodec
 
         when {
             !PermissionHelper.hasBluetoothPermission(this) -> {
                 tile.state = Tile.STATE_INACTIVE
                 tile.label = "蓝牙编码助手"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "点击授予蓝牙权限"
-                }
+                tile.subtitle = "点击授予蓝牙权限"
             }
             snap.connectionState == ConnectionState.CONNECTED && active != null -> {
                 tile.state = Tile.STATE_ACTIVE
                 tile.label = active.codecName
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = CodecTranslator.sampleRateShortName(active.sampleRate)
-                }
+                tile.subtitle = CodecTranslator.sampleRateShortName(active.sampleRate)
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
                 tile.label = "蓝牙编码助手"
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "未连接音频设备"
-                }
+                tile.subtitle = "未连接音频设备"
             }
         }
         tile.updateTile()

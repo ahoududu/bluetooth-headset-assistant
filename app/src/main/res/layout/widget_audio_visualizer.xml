@@ -34,7 +34,7 @@
             android:paddingVertical="2dp"
             android:text="待机"
             android:textColor="#7DD3FC"
-            android:textSize="10.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -67,5 +67,5 @@
         android:maxLines="1"
         android:text="点击打开频谱工作台"
         android:textColor="#7DD3FC"
-        android:textSize="10.5sp" />
+        android:textSize="11sp" />
 </LinearLayout>

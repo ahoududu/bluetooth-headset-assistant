@@ -18,13 +18,11 @@ import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
-enum class StatusWidgetTier {
-    MINI,
-    COMPACT_BAR,
-    STANDARD,
-    EXPANDED
-}
+typealias StatusWidgetTier = SharedWidgetSizeTier
 
 /**
  * 蓝牙耳机状态桌面小组件公共基类：
@@ -41,12 +39,6 @@ open class BaseHeadsetStatusWidgetProvider(
         appWidgetIds: IntArray
     ) {
         val app = context.applicationContext as? BluetoothHeadsetAssistantApp
-        if (app != null &&
-            app.settingsRepository.globalSettings.value.backgroundServiceEnabled &&
-            PermissionHelper.hasBluetoothPermission(context)
-        ) {
-            CodecAutoSwitchService.start(context)
-        }
         val snapshot = app?.bluetoothRepository?.snapshot?.value ?: BluetoothAudioSnapshot()
         HeadsetStatusWidgetProvider.updateWidgets(
             context = context,
@@ -55,6 +47,18 @@ open class BaseHeadsetStatusWidgetProvider(
             snapshot = snapshot,
             defaultTier = defaultTier
         )
+        if (app != null && PermissionHelper.hasBluetoothPermission(context)) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
+                        CodecAutoSwitchService.start(context)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        }
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -78,9 +82,9 @@ open class BaseHeadsetStatusWidgetProvider(
 
 class HeadsetStatusMiniWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidgetTier.MINI)
 
-class HeadsetStatusBarWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidgetTier.COMPACT_BAR)
+class HeadsetStatusBarWidgetProvider : BaseHeadsetStatusWidgetProvider(SharedWidgetSizeTier.BAR)
 
-class HeadsetStatusLargeWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidgetTier.EXPANDED)
+class HeadsetStatusLargeWidgetProvider : BaseHeadsetStatusWidgetProvider(SharedWidgetSizeTier.LARGE)
 
 /**
  * 标准 4×2 蓝牙耳机状态桌面小组件，同时作为全尺寸状态小组件家族的统一更新入口。
@@ -89,10 +93,10 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
 
     companion object {
         private val PROVIDER_TIERS = listOf(
-            HeadsetStatusMiniWidgetProvider::class.java to StatusWidgetTier.MINI,
-            HeadsetStatusBarWidgetProvider::class.java to StatusWidgetTier.COMPACT_BAR,
-            HeadsetStatusWidgetProvider::class.java to StatusWidgetTier.STANDARD,
-            HeadsetStatusLargeWidgetProvider::class.java to StatusWidgetTier.EXPANDED
+            HeadsetStatusMiniWidgetProvider::class.java to SharedWidgetSizeTier.MINI,
+            HeadsetStatusBarWidgetProvider::class.java to SharedWidgetSizeTier.BAR,
+            HeadsetStatusWidgetProvider::class.java to SharedWidgetSizeTier.STANDARD,
+            HeadsetStatusLargeWidgetProvider::class.java to SharedWidgetSizeTier.LARGE
         )
 
         fun updateAll(context: Context, snapshot: BluetoothAudioSnapshot) {
@@ -118,35 +122,35 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val hiresIntent = serviceActionPendingIntent(
+            val hiresIntent = widgetBroadcastPendingIntent(
                 context, 201, CodecAutoSwitchService.ACTION_WIDGET_PRESET_HIRES
             )
-            val lowLatIntent = serviceActionPendingIntent(
+            val lowLatIntent = widgetBroadcastPendingIntent(
                 context, 202, CodecAutoSwitchService.ACTION_WIDGET_PRESET_LOW_LATENCY
             )
-            val applyRuleIntent = serviceActionPendingIntent(
+            val applyRuleIntent = widgetBroadcastPendingIntent(
                 context, 203, CodecAutoSwitchService.ACTION_APPLY_RULE_NOW
             )
-            val refreshIntent = serviceActionPendingIntent(
+            val refreshIntent = widgetBroadcastPendingIntent(
                 context, 204, CodecAutoSwitchService.ACTION_WIDGET_REFRESH
             )
-            val safeIntent = serviceActionPendingIntent(
+            val safeIntent = widgetBroadcastPendingIntent(
                 context, 205, CodecAutoSwitchService.ACTION_WIDGET_SAFE_FALLBACK
             )
-            val volDownIntent = serviceActionPendingIntent(
+            val volDownIntent = widgetBroadcastPendingIntent(
                 context, 206, CodecAutoSwitchService.ACTION_WIDGET_VOL_DOWN
             )
-            val volUpIntent = serviceActionPendingIntent(
+            val volUpIntent = widgetBroadcastPendingIntent(
                 context, 207, CodecAutoSwitchService.ACTION_WIDGET_VOL_UP
             )
 
             for (widgetId in appWidgetIds) {
-                val tier = resolveTier(manager.getAppWidgetOptions(widgetId), defaultTier)
+                val tier = WidgetSizeResolver.resolveTier(manager.getAppWidgetOptions(widgetId), defaultTier)
                 val layoutId = when (tier) {
-                    StatusWidgetTier.MINI -> R.layout.widget_headset_status_mini
-                    StatusWidgetTier.COMPACT_BAR -> R.layout.widget_headset_status_bar
-                    StatusWidgetTier.STANDARD -> R.layout.widget_headset_status
-                    StatusWidgetTier.EXPANDED -> R.layout.widget_headset_status_large
+                    SharedWidgetSizeTier.MINI -> R.layout.widget_headset_status_mini
+                    SharedWidgetSizeTier.BAR -> R.layout.widget_headset_status_bar
+                    SharedWidgetSizeTier.STANDARD -> R.layout.widget_headset_status
+                    SharedWidgetSizeTier.LARGE -> R.layout.widget_headset_status_large
                 }
                 val views = RemoteViews(context.packageName, layoutId)
                 bindSnapshot(views, snapshot, tier)
@@ -155,34 +159,20 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 views.setOnClickPendingIntent(R.id.widget_btn_apply_rule, applyRuleIntent)
                 views.setOnClickPendingIntent(R.id.widget_btn_refresh, refreshIntent)
 
-                if (tier != StatusWidgetTier.MINI) {
+                if (tier != SharedWidgetSizeTier.MINI) {
                     views.setOnClickPendingIntent(R.id.widget_btn_hires, hiresIntent)
                     views.setOnClickPendingIntent(R.id.widget_btn_low_latency, lowLatIntent)
                 }
-                if (tier == StatusWidgetTier.STANDARD || tier == StatusWidgetTier.EXPANDED) {
+                if (tier == SharedWidgetSizeTier.STANDARD || tier == SharedWidgetSizeTier.LARGE) {
                     views.setOnClickPendingIntent(R.id.widget_btn_safe, safeIntent)
                 }
-                if (tier == StatusWidgetTier.EXPANDED) {
+                if (tier == SharedWidgetSizeTier.LARGE) {
                     views.setOnClickPendingIntent(R.id.widget_btn_vol_down, volDownIntent)
                     views.setOnClickPendingIntent(R.id.widget_btn_vol_up, volUpIntent)
                     views.setOnClickPendingIntent(R.id.widget_btn_open_app, openAppIntent)
                 }
 
                 manager.updateAppWidget(widgetId, views)
-            }
-        }
-
-        private fun resolveTier(options: Bundle?, defaultTier: StatusWidgetTier): StatusWidgetTier {
-            if (options == null) return defaultTier
-            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
-            val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
-            if (minW <= 0 && minH <= 0) return defaultTier
-
-            return when {
-                minH >= 165 -> StatusWidgetTier.EXPANDED
-                minW < 200 -> StatusWidgetTier.MINI
-                minH < 95 -> StatusWidgetTier.COMPACT_BAR
-                else -> StatusWidgetTier.STANDARD
             }
         }
 
@@ -222,11 +212,11 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 else -> if (tier == StatusWidgetTier.MINI) "暂无已连接耳机" else "暂无已连接蓝牙音频设备"
             }
 
-            if (tier != StatusWidgetTier.EXPANDED) {
+            if (tier != SharedWidgetSizeTier.LARGE) {
                 views.setTextViewText(R.id.widget_codec_summary, summaryText)
             }
 
-            if (tier == StatusWidgetTier.STANDARD || tier == StatusWidgetTier.EXPANDED) {
+            if (tier == SharedWidgetSizeTier.STANDARD || tier == SharedWidgetSizeTier.LARGE) {
                 val subText = when (snapshot.connectionState) {
                     ConnectionState.CONNECTED -> if (codec != null) {
                         val quality = codec.qualityLabel ?: codec.bitrateLabel ?: "已就绪"
@@ -240,7 +230,7 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 views.setTextViewText(R.id.widget_sub_status, subText)
             }
 
-            if (tier == StatusWidgetTier.STANDARD) {
+            if (tier == SharedWidgetSizeTier.STANDARD) {
                 val ratePill = codec?.let {
                     "${CodecTranslator.sampleRateShortName(it.sampleRate)} / ${shortBits(it.bitsPerSample)}"
                 } ?: "采样 --"
@@ -257,7 +247,7 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 views.setTextViewText(R.id.widget_pill_volume, volPill)
             }
 
-            if (tier == StatusWidgetTier.EXPANDED) {
+            if (tier == SharedWidgetSizeTier.LARGE) {
                 val cdmText = when {
                     dev == null -> "未关联"
                     dev.isCdmAssociated -> "CDM 已授权"
@@ -285,7 +275,7 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                             SrcMatchStatus.RESAMPLED_DOWN -> "降频"
                             SrcMatchStatus.NO_ACTIVE_SOURCE -> "无流"
                         }
-                        "${snapshot.sourceSampleRateHz / 1000}k ($tag)"
+                        "${CodecTranslator.sampleRateShortNameFromHz(snapshot.sourceSampleRateHz)} ($tag)"
                     }
                     snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音"
                     else -> "无活跃音轨"
@@ -315,13 +305,13 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
             else -> "默认"
         }
 
-        private fun serviceActionPendingIntent(
+        private fun widgetBroadcastPendingIntent(
             context: Context,
             requestCode: Int,
             action: String
         ): PendingIntent {
-            val intent = Intent(context, CodecAutoSwitchService::class.java).setAction(action)
-            return PendingIntent.getForegroundService(
+            val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action)
+            return PendingIntent.getBroadcast(
                 context,
                 requestCode,
                 intent,

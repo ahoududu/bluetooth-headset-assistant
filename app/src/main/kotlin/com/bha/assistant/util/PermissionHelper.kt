@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -31,11 +32,13 @@ object PermissionHelper {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     fun hasNotificationPermission(context: Context): Boolean {
-        if (!needsNotificationPermission()) return true
-        return ContextCompat.checkSelfPermission(
+        val osEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!needsNotificationPermission()) return osEnabled
+        val runtimeGranted = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
+        return runtimeGranted && osEnabled
     }
 
     fun hasRecordAudioPermission(context: Context): Boolean =
@@ -52,6 +55,13 @@ object PermissionHelper {
             Process.myUid(),
             context.packageName
         )
-        return mode == AppOpsManager.MODE_ALLOWED
+        return when (mode) {
+            AppOpsManager.MODE_ALLOWED -> true
+            AppOpsManager.MODE_DEFAULT -> ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.PACKAGE_USAGE_STATS
+            ) == PackageManager.PERMISSION_GRANTED
+            else -> false
+        }
     }
 }

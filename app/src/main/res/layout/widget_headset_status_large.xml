@@ -35,7 +35,7 @@
             android:paddingVertical="3dp"
             android:text="CDM"
             android:textColor="#334155"
-            android:textSize="10.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
@@ -62,19 +62,17 @@
         android:textColor="#475569"
         android:textSize="11.5sp" />
 
-    <LinearLayout
+    <Space
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
+        android:layout_weight="1" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_marginBottom="6dp"
-            android:layout_weight="1"
-            android:orientation="horizontal">
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="6dp"
+        android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/widget_tile_codec"
@@ -123,14 +121,14 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
+            android:layout_height="wrap_content"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/widget_tile_quality"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
@@ -138,6 +136,7 @@
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="音质/延迟\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
@@ -145,7 +144,8 @@
             <TextView
                 android:id="@+id/widget_tile_src"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
@@ -153,6 +153,7 @@
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="音源/SRC\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
@@ -160,18 +161,24 @@
             <TextView
                 android:id="@+id/widget_tile_volume"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
                 android:ellipsize="end"
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="媒体音量\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
         </LinearLayout>
-    </LinearLayout>
+
+    <Space
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
 
     <LinearLayout
         android:layout_width="match_parent"

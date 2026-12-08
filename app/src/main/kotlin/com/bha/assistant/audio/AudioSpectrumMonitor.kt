@@ -2,6 +2,7 @@ package com.bha.assistant.audio
 
 import android.content.Context
 import android.media.audiofx.Visualizer
+import android.os.SystemClock
 import com.bha.assistant.util.PermissionHelper
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -126,14 +127,14 @@ object AudioSpectrumMonitor {
     }
 
     /**
-     * 对连续两帧频谱执行非对称攻防平滑（上冲适度响应，下落柔和阻尼），消除帧间剧烈闪烁。
+     * 对连续两帧频谱执行原位非对称平滑（零对象分配，供工作台 90/120 FPS 渲染循环使用）。
      */
-    fun smoothSpectrumBars(
+    fun smoothSpectrumBarsInPlace(
         previous: FloatArray,
         target: List<Float>,
         attackAlpha: Float = 0.38f,
         decayAlpha: Float = 0.15f
-    ): List<Float> {
+    ) {
         val count = minOf(previous.size, target.size)
         for (i in 0 until count) {
             val t = target[i].coerceIn(0f, 1f)
@@ -142,7 +143,86 @@ object AudioSpectrumMonitor {
             val next = cur + (t - cur) * alpha
             previous[i] = if (next < 0.008f && t < 0.008f) 0f else next.coerceIn(0f, 1f)
         }
-        return previous.toList()
+    }
+
+    /**
+     * 零分配提取并重采样指定频段能量到预先分配的 FloatArray 缓冲区中。
+     */
+    fun extractModuleBarsInto(
+        bars48: FloatArray,
+        out: FloatArray,
+        targetCount: Int,
+        minFreqHz: Int = 50,
+        maxFreqHz: Int = 18000,
+        gainMultiplier: Float = 1.0f
+    ): Int {
+        val safeTarget = targetCount.coerceIn(0, out.size)
+        if (safeTarget <= 0) return 0
+        if (bars48.isEmpty()) {
+            for (i in 0 until safeTarget) out[i] = 0f
+            return safeTarget
+        }
+
+        val minF = minFreqHz.toDouble().coerceIn(BASE_MIN_FREQ_HZ, BASE_MAX_FREQ_HZ - 100.0)
+        val maxF = maxFreqHz.toDouble().coerceIn(minF + 100.0, BASE_MAX_FREQ_HZ)
+        val totalSpan = kotlin.math.ln(BASE_MAX_FREQ_HZ / BASE_MIN_FREQ_HZ)
+        val startFrac = (kotlin.math.ln(minF / BASE_MIN_FREQ_HZ) / totalSpan).coerceIn(0.0, 0.95)
+        val endFrac = (kotlin.math.ln(maxF / BASE_MIN_FREQ_HZ) / totalSpan).coerceIn(startFrac + 0.04, 1.0)
+
+        val startIdx = (startFrac * (bars48.size - 1)).toInt().coerceIn(0, bars48.lastIndex)
+        val endIdx = (endFrac * (bars48.size - 1)).toInt().coerceIn(startIdx, bars48.lastIndex)
+        val sliceSize = endIdx - startIdx + 1
+        val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
+
+        if (sliceSize == safeTarget) {
+            for (i in 0 until safeTarget) {
+                out[i] = (bars48[startIdx + i] * gain).coerceIn(0f, 1f)
+            }
+        } else if (sliceSize < safeTarget) {
+            val denom = (safeTarget - 1).coerceAtLeast(1)
+            for (idx in 0 until safeTarget) {
+                val pos = (idx.toFloat() / denom) * (sliceSize - 1)
+                val i0 = pos.toInt().coerceIn(0, sliceSize - 1)
+                val i1 = (i0 + 1).coerceAtMost(sliceSize - 1)
+                val frac = pos - i0
+                val raw = bars48[startIdx + i0] * (1f - frac) + bars48[startIdx + i1] * frac
+                out[idx] = (raw * gain).coerceIn(0f, 1f)
+            }
+        } else {
+            for (idx in 0 until safeTarget) {
+                val start = (idx * sliceSize) / safeTarget
+                val end = (((idx + 1) * sliceSize) / safeTarget)
+                    .coerceAtLeast(start + 1)
+                    .coerceAtMost(sliceSize)
+                var sum = 0f
+                for (k in start until end) {
+                    sum += bars48[startIdx + k]
+                }
+                val raw = sum / (end - start)
+                out[idx] = (raw * gain).coerceIn(0f, 1f)
+            }
+        }
+        return safeTarget
+    }
+
+    /**
+     * 对连续两帧频谱执行非对称攻防平滑（上冲适度响应，下落柔和阻尼），消除帧间剧烈闪烁。
+     */
+    fun smoothSpectrumBars(
+        previous: FloatArray,
+        target: List<Float>,
+        attackAlpha: Float = 0.38f,
+        decayAlpha: Float = 0.15f
+    ): List<Float> {
+        if (target.isEmpty()) return emptyList()
+        smoothSpectrumBarsInPlace(previous, target, attackAlpha, decayAlpha)
+        return if (previous.size == target.size) {
+            previous.toList()
+        } else {
+            List(target.size) { idx ->
+                if (idx < previous.size) previous[idx] else target[idx].coerceIn(0f, 1f)
+            }
+        }
     }
 
     /**
@@ -325,7 +405,9 @@ object AudioSpectrumMonitor {
             visualizer.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
             val srHz = (visualizer.samplingRate / 1000).takeIf { it in 8_000..384_000 }
                 ?: DEFAULT_MIXER_SAMPLE_RATE_HZ
-            visualizer.enabled = true
+            if (visualizer.setEnabled(true) != Visualizer.SUCCESS) {
+                return null
+            }
             val fft = ByteArray(targetSize)
             val wave = ByteArray(targetSize)
             val fftOk = visualizer.getFft(fft) == Visualizer.SUCCESS
@@ -349,16 +431,64 @@ object AudioSpectrumMonitor {
 }
 
 /**
- * 供应用内 60fps 可视化工作台与首页使用的可释放 Visualizer 会话封装。
+ * 供应用内可视化工作台与后台小组件共享的线程安全 Visualizer(0) 会话中心，
+ * 确保任意时刻底层仅创建一个全局 session 0 Visualizer 句柄。
  */
-class LiveVisualizerSession(private val context: Context) {
+object SharedVisualizerHub {
+    private val lock = Any()
+    private val activeOwners = HashSet<String>()
+    private var session: LiveVisualizerSession? = null
+    private var lastFrame: AudioVisualFrame? = null
+    private var lastFrameAtMs: Long = 0L
+
+    fun acquire(context: Context, owner: String): Boolean = synchronized(lock) {
+        activeOwners.add(owner)
+        val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
+        val s = session ?: LiveVisualizerSession().also { session = it }
+        s.start(hasPerm)
+    }
+
+    fun readFrame(context: Context, owner: String, maxAgeMs: Long = 8L): AudioVisualFrame? =
+        synchronized(lock) {
+            activeOwners.add(owner)
+            val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
+            val s = session ?: LiveVisualizerSession().also { session = it }
+            if (!s.start(hasPerm)) return null
+            val now = SystemClock.elapsedRealtime()
+            val cached = lastFrame
+            if (cached != null && now - lastFrameAtMs <= maxAgeMs) {
+                return cached
+            }
+            return s.readFrame()?.also { fresh ->
+                lastFrame = fresh
+                lastFrameAtMs = now
+            }
+        }
+
+    fun release(owner: String) = synchronized(lock) {
+        activeOwners.remove(owner)
+        if (activeOwners.isEmpty()) {
+            session?.stop()
+            session = null
+            lastFrame = null
+            lastFrameAtMs = 0L
+        }
+    }
+}
+
+/**
+ * 供应用内高频可视化工作台与小组件使用的可释放、线程安全 Visualizer 会话封装（不持有 Context）。
+ */
+class LiveVisualizerSession {
+    private val lock = Any()
     private var visualizer: Visualizer? = null
     private var fftBuffer = ByteArray(1024)
     private var waveBuffer = ByteArray(1024)
     private var sampleRateHz: Int = 48_000
+    private var readCounter: Int = 0
 
-    fun start(): Boolean {
-        if (!PermissionHelper.hasRecordAudioPermission(context)) return false
+    fun start(hasRecordAudioPermission: Boolean): Boolean = synchronized(lock) {
+        if (!hasRecordAudioPermission) return false
         if (visualizer != null) return true
         return runCatching {
             val v = Visualizer(0)
@@ -367,9 +497,13 @@ class LiveVisualizerSession(private val context: Context) {
             v.captureSize = size
             v.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
             sampleRateHz = (v.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
-            v.enabled = true
+            if (v.setEnabled(true) != Visualizer.SUCCESS) {
+                runCatching { v.release() }
+                return false
+            }
             fftBuffer = ByteArray(size)
             waveBuffer = ByteArray(size)
+            readCounter = 0
             visualizer = v
             true
         }.getOrElse {
@@ -378,9 +512,16 @@ class LiveVisualizerSession(private val context: Context) {
         }
     }
 
-    fun readFrame(): AudioVisualFrame? {
+    fun readFrame(): AudioVisualFrame? = synchronized(lock) {
         val v = visualizer ?: return null
         return runCatching {
+            if (readCounter % 24 == 0) {
+                val freshSr = v.samplingRate / 1000
+                if (freshSr in 8_000..384_000) {
+                    sampleRateHz = freshSr
+                }
+            }
+            readCounter++
             val fftOk = v.getFft(fftBuffer) == Visualizer.SUCCESS
             val waveOk = v.getWaveForm(waveBuffer) == Visualizer.SUCCESS
             if (fftOk || waveOk) {
@@ -396,9 +537,10 @@ class LiveVisualizerSession(private val context: Context) {
     fun readBars(barCount: Int = 24): List<Float>? =
         readFrame()?.let { AudioSpectrumMonitor.resampleBars(it.fftBars48, barCount) }
 
-    fun stop() {
+    fun stop() = synchronized(lock) {
         runCatching { visualizer?.enabled = false }
         runCatching { visualizer?.release() }
         visualizer = null
+        readCounter = 0
     }
 }

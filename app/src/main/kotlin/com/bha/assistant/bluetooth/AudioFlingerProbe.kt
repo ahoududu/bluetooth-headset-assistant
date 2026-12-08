@@ -10,7 +10,6 @@ import android.os.Process
 import androidx.core.content.ContextCompat
 import com.bha.assistant.data.model.ActiveAudioTrack
 import java.io.BufferedReader
-import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 
@@ -42,20 +41,24 @@ object AudioFlingerProbe {
             val pipe = ParcelFileDescriptor.createPipe()
             val readEnd = pipe[0]
             val writeEnd = pipe[1]
+            try {
+                val serviceManagerCls = Class.forName("android.os.ServiceManager")
+                val getService = serviceManagerCls.getMethod("getService", String::class.java)
+                val binder = getService.invoke(null, "media.audio_flinger") as? IBinder
+                    ?: return emptyList()
 
-            val serviceManagerCls = Class.forName("android.os.ServiceManager")
-            val getService = serviceManagerCls.getMethod("getService", String::class.java)
-            val binder = getService.invoke(null, "media.audio_flinger") as? IBinder ?: return emptyList()
+                binder.dumpAsync(writeEnd.fileDescriptor, emptyArray())
+                runCatching { writeEnd.close() }
 
-            binder.dumpAsync(writeEnd.fileDescriptor, emptyArray())
-            runCatching { writeEnd.close() }
+                val dumpText = BufferedReader(
+                    InputStreamReader(ParcelFileDescriptor.AutoCloseInputStream(readEnd))
+                ).use { it.readText() }
 
-            val dumpText = BufferedReader(
-                InputStreamReader(FileInputStream(readEnd.fileDescriptor))
-            ).use { it.readText() }
-            runCatching { readEnd.close() }
-
-            parseAudioFlingerTracks(dumpText) { uid -> resolveUidAppInfo(context, uid) }
+                parseAudioFlingerTracks(dumpText) { uid -> resolveUidAppInfo(context, uid) }
+            } finally {
+                runCatching { writeEnd.close() }
+                runCatching { readEnd.close() }
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -115,8 +118,10 @@ object AudioFlingerProbe {
             val pm = context.packageManager
             val pkg = pm.getPackagesForUid(uid)?.firstOrNull()
             if (pkg != null) {
-                val appInfo = pm.getApplicationInfo(pkg, 0)
-                val label = pm.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() }
+                val label = runCatching {
+                    val appInfo = pm.getApplicationInfo(pkg, 0)
+                    pm.getApplicationLabel(appInfo).toString().takeIf { it.isNotBlank() }
+                }.getOrNull()
                 pkg to (label ?: pkg)
             } else {
                 null to null

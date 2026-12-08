@@ -35,6 +35,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -60,6 +66,7 @@ fun SettingsScreen(
     snapshot: BluetoothAudioSnapshot,
     associatedMacs: Set<String>,
     visualizerConfig: VisualizerWorkspaceConfig = VisualizerWorkspaceConfig(),
+    resumeTick: Int = 0,
     onSetBackgroundService: (Boolean) -> Unit,
     onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
     onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?) -> Unit = { _, _ -> },
@@ -71,10 +78,19 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val adbDumpCommand = "adb shell pm grant ${context.packageName} android.permission.DUMP"
-    val hasNotificationPerm = PermissionHelper.hasNotificationPermission(context)
-    val hasBluetoothPerm = PermissionHelper.hasBluetoothPermission(context)
-    val hasRecordPerm = PermissionHelper.hasRecordAudioPermission(context)
-    val hasUsagePerm = PermissionHelper.hasUsageStatsPermission(context)
+    val hasNotificationPerm = remember(resumeTick) { PermissionHelper.hasNotificationPermission(context) }
+    val hasBluetoothPerm = remember(resumeTick) { PermissionHelper.hasBluetoothPermission(context) }
+    val hasRecordPerm = remember(resumeTick) { PermissionHelper.hasRecordAudioPermission(context) }
+    val hasUsagePerm = remember(resumeTick) { PermissionHelper.hasUsageStatsPermission(context) }
+    val auditTimeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+
+    var isDraggingEarCap by remember { mutableStateOf(false) }
+    var draftEarCap by remember { mutableFloatStateOf(settings.earProtectionMaxVolumePercent.toFloat()) }
+    LaunchedEffect(settings.earProtectionMaxVolumePercent, isDraggingEarCap) {
+        if (!isDraggingEarCap) {
+            draftEarCap = settings.earProtectionMaxVolumePercent.toFloat()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -113,7 +129,12 @@ fun SettingsScreen(
                     subtitle = "亮屏且已连接耳机时，切换至已配置应用自动应用对应编码预设",
                     checked = settings.appAutoSwitchEnabled,
                     helpTopic = CodecHelpTopics.appAutoSwitch,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(appAutoSwitchEnabled = v) } }
+                    onCheckedChange = { v ->
+                        if (v && !settings.backgroundServiceEnabled) {
+                            onShowMessage("提示：建议同时开启上方「后台常驻守护服务」以确保切应用实时生效")
+                        }
+                        onUpdateSettings { it.copy(appAutoSwitchEnabled = v) }
+                    }
                 )
 
                 if (!hasUsagePerm) {
@@ -168,7 +189,7 @@ fun SettingsScreen(
 
                 SettingSwitchRow(
                     title = "自适应音源采样率 (需 DUMP 权限)",
-                    subtitle = "以有声播放音轨（S=A 且非 -inf）中的最高采样率为准，自动对齐蓝牙输出采样率避免 SRC",
+                    subtitle = "每 1.5 秒以有声播放音轨（S=A 且非 -inf）中的最高采样率对齐蓝牙输出以防 SRC；注意会覆盖手动或自动规则锁定的 192 kHz，如需固定采样率请关闭",
                     checked = settings.adaptiveSamplingEnabled,
                     helpTopic = CodecHelpTopics.sourceTrackAndSrc,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(adaptiveSamplingEnabled = v) } }
@@ -185,14 +206,20 @@ fun SettingsScreen(
                 )
                 if (settings.earProtectionEnabled) {
                     Text(
-                        text = "安全音量上限：${settings.earProtectionMaxVolumePercent}%",
+                        text = "安全音量上限：${draftEarCap.roundToInt()}%",
                         style = MonoMetricStyle,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Slider(
-                        value = settings.earProtectionMaxVolumePercent.toFloat(),
+                        value = draftEarCap,
                         onValueChange = { v ->
-                            onUpdateSettings { it.copy(earProtectionMaxVolumePercent = v.roundToInt()) }
+                            isDraggingEarCap = true
+                            draftEarCap = v
+                        },
+                        onValueChangeFinished = {
+                            isDraggingEarCap = false
+                            val committed = draftEarCap.roundToInt()
+                            onUpdateSettings { it.copy(earProtectionMaxVolumePercent = committed) }
                         },
                         valueRange = 20f..90f
                     )
@@ -413,7 +440,6 @@ fun SettingsScreen(
                 if (snapshot.negotiationAuditLogs.isNotEmpty()) {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                     Text("编码协商审计日志（请求 vs 200ms 回读）", style = MaterialTheme.typography.titleSmall)
-                    val tf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
                     snapshot.negotiationAuditLogs.take(8).forEach { log ->
                         Surface(
                             color = if (log.isDowngradedOrFallback) {
@@ -429,7 +455,7 @@ fun SettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "${tf.format(Date(log.timestampMs))} [${log.triggerSource}] • ${log.note}",
+                                    text = "${auditTimeFormat.format(Date(log.timestampMs))} [${log.triggerSource}] • ${log.note}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (log.isDowngradedOrFallback) StatusWarningAccent else StatusConnectedAccent
                                 )

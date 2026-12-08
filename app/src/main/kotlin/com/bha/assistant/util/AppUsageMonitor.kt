@@ -17,22 +17,32 @@ object AppUsageMonitor {
         val usm = context.getSystemService(UsageStatsManager::class.java) ?: return null
         return runCatching {
             val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - lookbackMs, now)
-            val event = UsageEvents.Event()
-            var latestPkg: String? = null
-            var latestTime = 0L
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val isForegroundEvent =
-                    event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                        @Suppress("DEPRECATION")
-                        (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
-                if (isForegroundEvent && event.timeStamp >= latestTime && !event.packageName.isNullOrBlank()) {
-                    latestTime = event.timeStamp
-                    latestPkg = event.packageName
+            fun scanEvents(windowMs: Long): String? {
+                val events = usm.queryEvents(now - windowMs, now)
+                val event = UsageEvents.Event()
+                var latestPkg: String? = null
+                var latestTime = 0L
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    val isForegroundEvent =
+                        event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                            @Suppress("DEPRECATION")
+                            (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+                    if (isForegroundEvent && event.timeStamp >= latestTime && !event.packageName.isNullOrBlank()) {
+                        latestTime = event.timeStamp
+                        latestPkg = event.packageName
+                    }
                 }
+                return latestPkg
             }
-            latestPkg
+            // 短窗口无切换事件时扩大回溯并用 UsageStats 兜底，避免长驻同一应用超过 10s 后丢失前景判断
+            scanEvents(lookbackMs)
+                ?: scanEvents(300_000L)
+                ?: usm.queryUsageStats(UsageStatsManager.INTERVAL_BEST, now - 300_000L, now)
+                    ?.asSequence()
+                    ?.filter { !it.packageName.isNullOrBlank() && it.lastTimeUsed > 0L }
+                    ?.maxByOrNull { it.lastTimeUsed }
+                    ?.packageName
         }.getOrNull()
     }
 

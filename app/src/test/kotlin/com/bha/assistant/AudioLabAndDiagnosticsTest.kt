@@ -1,5 +1,6 @@
 package com.bha.assistant
 
+import android.media.AudioFormat
 import com.bha.assistant.audio.AudioFxManager
 import com.bha.assistant.audio.TestSignalType
 import com.bha.assistant.audio.TestToneGenerator
@@ -178,5 +179,69 @@ class AudioLabAndDiagnosticsTest {
         assertEquals(EqPreset.HARMAN, ExternalCommandReceiver.parseEqPreset("harman"))
         assertEquals(EqPreset.BASS_BOOST, ExternalCommandReceiver.parseEqPreset("BASS_BOOST"))
         assertNull(ExternalCommandReceiver.parseEqPreset(null))
+    }
+
+    @Test
+    fun audioFxBandInterpolation_interpolatesMultiBandCentersCleanly() {
+        val bassCurve = listOf(6.0f, 3.0f, 0.0f, -2.0f, 2.0f)
+        assertEquals(6.0f, AudioFxManager.interpolateBandGainDb(31f, bassCurve), 0.001f)
+        assertEquals(6.0f, AudioFxManager.interpolateBandGainDb(60f, bassCurve), 0.001f)
+        assertEquals(3.0f, AudioFxManager.interpolateBandGainDb(230f, bassCurve), 0.001f)
+        val mid60to230 = AudioFxManager.interpolateBandGainDb(117.47f, bassCurve)
+        assertTrue(mid60to230 in 4.0f..5.0f)
+        assertEquals(2.0f, AudioFxManager.interpolateBandGainDb(18000f, bassCurve), 0.001f)
+    }
+
+    @Test
+    fun testToneGenerator_alignsBuffersFor24BitFloat16BitAndMaintainsSweepPhaseContinuity() {
+        val b16 = TestToneGenerator.alignStereoBufferBytes(AudioFormat.ENCODING_PCM_16BIT, 1234)
+        assertEquals(0, b16 % 4)
+        assertTrue(b16 >= 4096 * 2)
+
+        val b24 = TestToneGenerator.alignStereoBufferBytes(AudioFormat.ENCODING_PCM_24BIT_PACKED, 4096)
+        assertEquals(0, b24 % 6)
+        assertTrue(b24 >= 6 * 1024 * 2)
+
+        val bFloat = TestToneGenerator.alignStereoBufferBytes(AudioFormat.ENCODING_PCM_FLOAT, -2)
+        assertEquals(0, bFloat % 8)
+        assertTrue(bFloat >= 8 * 1024 * 2)
+
+        val sineState = TestToneGenerator.SynthesisState()
+        val chunk1 = TestToneGenerator.generateStereoSamples(
+            type = TestSignalType.SINE_1KHZ,
+            sampleRateHz = 48_000,
+            frameCount = 240,
+            gain = 0.5f,
+            state = sineState
+        )
+        val chunk2 = TestToneGenerator.generateStereoSamples(
+            type = TestSignalType.SINE_1KHZ,
+            sampleRateHz = 48_000,
+            frameCount = 240,
+            gain = 0.5f,
+            state = sineState
+        )
+        // 48kHz / 1kHz = 48 采样每周期，连续分块边界不应出现跃变尖刺
+        val boundaryDiff = abs(chunk2[0] - chunk1[chunk1.size - 2])
+        assertTrue(boundaryDiff < 0.08f)
+
+        val s440 = TestToneGenerator.generateStereoSamples(
+            type = TestSignalType.SINE_440HZ,
+            sampleRateHz = 44_100,
+            frameCount = 512,
+            gain = 0.4f
+        )
+        assertEquals(1024, s440.size)
+        assertEquals(s440[10], s440[11], 0.0001f)
+
+        val sweep = TestToneGenerator.generateStereoSamples(
+            type = TestSignalType.LOG_SWEEP,
+            sampleRateHz = 96_000,
+            frameCount = 1024,
+            gain = 0.35f
+        )
+        assertEquals(2048, sweep.size)
+        assertTrue(sweep.all { it in -1f..1f })
+        assertTrue(sweep.any { abs(it) > 0.25f })
     }
 }

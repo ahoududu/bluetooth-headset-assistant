@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 /**
  * 供 Tasker / MacroDroid / 小米自动连招等外部自动化工具触发的广播接收器（受全局开关保护）。
@@ -26,41 +28,47 @@ class ExternalCommandReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
-                val settings = app.settingsRepository.getSettingsSnapshot()
-                if (!settings.externalControlEnabled) {
-                    return@launch
-                }
+                withTimeout(5_000L) {
+                    val settings = app.settingsRepository.getSettingsSnapshot()
+                    if (!settings.externalControlEnabled) {
+                        app.bluetoothRepository.recordExternalEvent("外部广播已拦截（开关未开启）：${action.substringAfterLast('.')}")
+                        return@withTimeout
+                    }
 
-                when (action) {
-                    ACTION_APPLY_PRESET -> {
-                        if (!PermissionHelper.hasBluetoothPermission(context)) return@launch
-                        val preset = parsePreset(intent.getStringExtra(EXTRA_PRESET)) ?: return@launch
-                        app.bluetoothRepository.initializeIfPermitted()
-                        delay(300L)
-                        app.bluetoothRepository.applyQuickPreset(preset, triggerSource = "外部广播")
-                    }
-                    ACTION_APPLY_DEVICE_RULE -> {
-                        if (!PermissionHelper.hasBluetoothPermission(context)) return@launch
-                        app.bluetoothRepository.initializeIfPermitted()
-                        delay(300L)
-                        val targetMac = intent.getStringExtra(EXTRA_MAC)
-                        if (!targetMac.isNullOrBlank()) {
-                            app.bluetoothRepository.selectActiveDevice(targetMac)
-                            delay(150L)
+                    when (action) {
+                        ACTION_APPLY_PRESET -> {
+                            if (!PermissionHelper.hasBluetoothPermission(context)) return@withTimeout
+                            val preset = parsePreset(intent.getStringExtra(EXTRA_PRESET)) ?: return@withTimeout
+                            app.bluetoothRepository.awaitReadyForCommand(timeoutMs = 1800L)
+                            val applied = app.bluetoothRepository.applyQuickPreset(preset, triggerSource = "外部广播")
+                            if (applied) delay(320L)
                         }
-                        app.bluetoothRepository.executeSavedRuleNow()
-                    }
-                    ACTION_SET_EQ_PRESET -> {
-                        val eqPreset = parseEqPreset(intent.getStringExtra(EXTRA_EQ_PRESET)) ?: return@launch
-                        app.settingsRepository.updateAudioFxSettings { cur ->
-                            cur.copy(
-                                eqEnabled = true,
-                                eqPreset = eqPreset,
-                                customBandsDb = if (eqPreset == EqPreset.CUSTOM) cur.customBandsDb else eqPreset.bandsDb
-                            )
+                        ACTION_APPLY_DEVICE_RULE -> {
+                            if (!PermissionHelper.hasBluetoothPermission(context)) return@withTimeout
+                            app.bluetoothRepository.awaitReadyForCommand(timeoutMs = 1800L)
+                            val targetMac = intent.getStringExtra(EXTRA_MAC)
+                            if (!targetMac.isNullOrBlank()) {
+                                app.bluetoothRepository.selectActiveDevice(targetMac)
+                                delay(150L)
+                            }
+                            val applied = app.bluetoothRepository.executeSavedRuleNow()
+                            if (applied) delay(320L)
                         }
-                        app.audioFxManager.applySettings(app.settingsRepository.getAudioFxSettingsSnapshot())
-                        app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                        ACTION_SET_EQ_PRESET -> {
+                            val eqPreset = parseEqPreset(intent.getStringExtra(EXTRA_EQ_PRESET)) ?: return@withTimeout
+                            val updatedFx = app.settingsRepository.updateAudioFxSettings { cur ->
+                                cur.copy(
+                                    eqEnabled = true,
+                                    eqPreset = eqPreset,
+                                    customBandsDb = if (eqPreset == EqPreset.CUSTOM) cur.customBandsDb else eqPreset.bandsDb
+                                )
+                            }
+                            withContext(Dispatchers.IO) {
+                                app.audioFxManager.applySettings(updatedFx)
+                            }
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            app.bluetoothRepository.recordExternalEvent("外部广播已应用 EQ：${eqPreset.label}")
+                        }
                     }
                 }
             } finally {

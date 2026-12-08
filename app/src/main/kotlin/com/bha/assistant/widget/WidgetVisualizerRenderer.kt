@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.core.graphics.createBitmap
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
 import com.bha.assistant.bluetooth.CodecTranslator
@@ -90,7 +91,7 @@ object WidgetVisualizerRenderer {
     ): Bitmap {
         val w = widthPx.coerceIn(140, 480)
         val h = heightPx.coerceIn(48, 260)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        val bitmap = createBitmap(w, h, Bitmap.Config.RGB_565)
         val canvas = Canvas(bitmap)
         val c = colorsFor(palette)
         canvas.drawColor(c.background)
@@ -700,7 +701,7 @@ object WidgetVisualizerRenderer {
                 val tracks = if (snapshot.sourceTracks.isNotEmpty()) {
                     snapshot.sourceTracks.take(2).joinToString(" | ") { t ->
                         val name = t.appName ?: t.packageName ?: "音轨"
-                        "$name ${t.sampleRateHz / 1000}k"
+                        "$name ${CodecTranslator.sampleRateShortNameFromHz(t.sampleRateHz)}"
                     }
                 } else srcInfo.label
                 tracks

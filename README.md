@@ -1,6 +1,6 @@
 # 蓝牙耳机助手（BluetoothHeadsetAssistant）
 
-一款纯 Kotlin + Jetpack Compose（Material 3）编写的 Android 蓝牙 A2DP 编解码器监控、切换、AudioFX 调音自测与 Foobar 风格音频可视化助手（包名：`com.bha.assistant`）。支持 Android 10–16+（`minSdk = 29`，`targetSdk = 35`，`compileSdk = 36`），在 Android 13/14+ 上通过 `CompanionDeviceManager` **免 Root** 获取蓝牙编码控制授权。
+一款纯 Kotlin + Jetpack Compose（Material 3）编写的 Android 蓝牙 A2DP 编解码器监控、切换、AudioFX 调音自测与 Foobar 风格音频可视化助手（包名：`com.bha.assistant`）。支持 Android 10–16+（`minSdk = 29`，`targetSdk = 36`，`compileSdk = 36`），在 Android 13/14+ 上通过 `CompanionDeviceManager` **免 Root** 获取蓝牙编码控制授权。
 
 > 底层原理与系统架构详情请参阅：[docs/蓝牙编解码器实现原理与开发方案.md](./docs/蓝牙编解码器实现原理与开发方案.md)
 
@@ -41,7 +41,7 @@
 ### 3. 多音源采样率探测与自适应（可选 `DUMP` 权限）
 - 通过 ADB 授予 `android.permission.DUMP` 后，解析 `media.audio_flinger` 蓝牙 A2DP 活跃输出线程：
   - 列出所有活跃音轨的应用名称、采样率及播放/暂停/静音状态（`S=A` 有声音轨优先），对比蓝牙输出采样率并给出 **源码匹配（无 SRC）/ 存在 SRC 升频或降频** 提示。
-  - 开启**自适应音源采样率**后，自动以有声活跃音轨的最高采样率为准对齐蓝牙输出采样率。
+  - 开启**自适应音源采样率**后，每 1.5 秒自动以有声活跃音轨的最高采样率为准对齐蓝牙输出采样率（会优先覆盖手动或连接自动规则设置的 192 kHz；若需固定 192 kHz 输出请在设置中关闭此开关）。
 
 ### 4. Foobar 风格音频可视化工作台与全套桌面小组件
 - **工作台（最高 120 FPS 高刷插值）**：内置 **10 款** 可自由拼装（12 列弹性网格、任意宽/高调整、预设切换与沉浸全屏）的可视化模块：
@@ -50,7 +50,7 @@
 - **18 款多尺寸响应式桌面小组件（带高清预览图）**：
   - **耳机状态控制台（4 种尺寸，支持拖拽缩放自适应）**：`迷你 (2×1)`、`横条 (4×1)`、`标准 (4×2)`、`控制台 (4×3)`（含 6 格详细参数及音量 `+/-`、安全回退、规则、刷新按键）。
   - **全能可切换频谱（4 种尺寸）**：`2×1` / `4×1` / `4×2` / `4×3`，桌面点击徽章切换全部 10 款样式与 4 套配色。
-  - **全部 10 款独立频谱/电平/声场桌面小组件**：每款均有贴合比例（`2×2` / `4×1` / `4×2`）且均支持横竖自由拉伸；亮屏播放时通过 `LiveVisualizerSession` + `partiallyUpdateAppWidget` 实现最高 **30Hz / 20Hz / 12Hz / 6Hz / 2Hz** 可调高刷更新。
+  - **全部 10 款独立频谱/电平/声场桌面小组件**：每款均有贴合比例（`2×2` / `4×1` / `4×2`）且均支持横竖自由拉伸（`WidgetSizeResolver` 自适应尺寸）；亮屏播放时通过 `SharedVisualizerHub` + `partiallyUpdateAppWidget` 实现最高 **30Hz / 20Hz / 12Hz / 6Hz / 2Hz** 可调高刷更新，轻量化按键操作由 `WidgetActionReceiver` 安全异步处理。
 
 ### 5. AudioFX 调音与内置音频自测实验室
 - **全局均衡器与保护**：基于 `DynamicsProcessing`（5 段高精度 EQ）与 `Equalizer` 回退实现原声 / 低频增强 / 人声清晰 / Harman 风格 / 自定义 5 段 EQ，支持 `LoudnessEnhancer` 响度增强、Android 13+ `Spatializer` 空间音频状态检测，以及 **连接防炸耳安全音量保护**（平稳步进降至安全上限）。
@@ -80,7 +80,7 @@ app/src/main/kotlin/com/bha/assistant/
 ├── service/                            # CodecAutoSwitchService 前台守护 & CodecQuickTileService 快捷磁贴
 ├── ui/                                 # CodecViewModel、DashboardScreen、VisualizerStudioScreen、VisualizerRenderers、AudioLabScreen、RulesScreen、SettingsScreen、HelpInfoComponents
 ├── util/                               # PermissionHelper、AppUsageMonitor
-└── widget/                             # HeadsetStatusWidgetProvider、AudioVisualizerWidgetProvider、VisualizerWidgetProviders、WidgetVisualizerRenderer
+└── widget/                             # HeadsetStatusWidgetProvider、AudioVisualizerWidgetProvider、VisualizerWidgetProviders、WidgetVisualizerRenderer、WidgetActionReceiver、WidgetSizeResolver
 ```
 
 ---

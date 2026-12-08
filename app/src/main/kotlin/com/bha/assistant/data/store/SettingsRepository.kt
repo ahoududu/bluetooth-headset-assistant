@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bha.assistant.data.model.AppCodecProfile
@@ -15,12 +16,15 @@ import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.Json
+import java.io.IOException
 import java.util.Locale
 
 private val Context.assistantDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -40,6 +44,7 @@ class SettingsRepository internal constructor(
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
         prettyPrint = true
     }
 
@@ -49,40 +54,48 @@ class SettingsRepository internal constructor(
     private val keyVisualizerConfig = stringPreferencesKey("visualizer_workspace_json")
     private val keyAudioFxSettings = stringPreferencesKey("audio_fx_settings_json")
 
-    val deviceRules: StateFlow<List<DeviceAutoRule>> = dataStore.data
+    private val safePrefsFlow: Flow<Preferences> = dataStore.data.catch { err ->
+        if (err is IOException) {
+            emit(emptyPreferences())
+        } else {
+            throw err
+        }
+    }
+
+    val deviceRules: StateFlow<List<DeviceAutoRule>> = safePrefsFlow
         .map { prefs -> decodeRules(prefs[keyRules]) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val appProfiles: StateFlow<List<AppCodecProfile>> = dataStore.data
+    val appProfiles: StateFlow<List<AppCodecProfile>> = safePrefsFlow
         .map { prefs -> decodeAppProfiles(prefs[keyAppProfiles]) }
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    val globalSettings: StateFlow<GlobalSettings> = dataStore.data
+    val globalSettings: StateFlow<GlobalSettings> = safePrefsFlow
         .map { prefs -> decodeSettings(prefs[keySettings]) }
         .stateIn(scope, SharingStarted.Eagerly, GlobalSettings())
 
-    val visualizerConfig: StateFlow<VisualizerWorkspaceConfig> = dataStore.data
+    val visualizerConfig: StateFlow<VisualizerWorkspaceConfig> = safePrefsFlow
         .map { prefs -> decodeVisualizerConfig(prefs[keyVisualizerConfig]) }
         .stateIn(scope, SharingStarted.Eagerly, VisualizerWorkspaceConfig())
 
-    val audioFxSettings: StateFlow<AudioFxSettings> = dataStore.data
+    val audioFxSettings: StateFlow<AudioFxSettings> = safePrefsFlow
         .map { prefs -> decodeAudioFx(prefs[keyAudioFxSettings]) }
         .stateIn(scope, SharingStarted.Eagerly, AudioFxSettings())
 
     suspend fun getRulesSnapshot(): List<DeviceAutoRule> =
-        decodeRules(dataStore.data.first()[keyRules])
+        decodeRules(safePrefsFlow.first()[keyRules])
 
     suspend fun getAppProfilesSnapshot(): List<AppCodecProfile> =
-        decodeAppProfiles(dataStore.data.first()[keyAppProfiles])
+        decodeAppProfiles(safePrefsFlow.first()[keyAppProfiles])
 
     suspend fun getSettingsSnapshot(): GlobalSettings =
-        decodeSettings(dataStore.data.first()[keySettings])
+        decodeSettings(safePrefsFlow.first()[keySettings])
 
     suspend fun getVisualizerConfigSnapshot(): VisualizerWorkspaceConfig =
-        decodeVisualizerConfig(dataStore.data.first()[keyVisualizerConfig])
+        decodeVisualizerConfig(safePrefsFlow.first()[keyVisualizerConfig])
 
     suspend fun getAudioFxSettingsSnapshot(): AudioFxSettings =
-        decodeAudioFx(dataStore.data.first()[keyAudioFxSettings])
+        decodeAudioFx(safePrefsFlow.first()[keyAudioFxSettings])
 
     suspend fun findRuleByMac(mac: String): DeviceAutoRule? {
         val target = mac.lowercase(Locale.ROOT)
@@ -93,14 +106,15 @@ class SettingsRepository internal constructor(
         getAppProfilesSnapshot().firstOrNull { it.packageName == packageName }
 
     suspend fun upsertRule(rule: DeviceAutoRule) {
+        val cleanRule = rule.sanitized()
         dataStore.edit { prefs ->
             val current = decodeRules(prefs[keyRules]).toMutableList()
-            val normMac = rule.mac.lowercase(Locale.ROOT)
+            val normMac = cleanRule.mac.lowercase(Locale.ROOT)
             val idx = current.indexOfFirst { it.mac.lowercase(Locale.ROOT) == normMac }
             if (idx >= 0) {
-                current[idx] = rule
+                current[idx] = cleanRule
             } else {
-                current.add(0, rule)
+                current.add(0, cleanRule)
             }
             prefs[keyRules] = json.encodeToString(current)
         }
@@ -126,13 +140,14 @@ class SettingsRepository internal constructor(
     }
 
     suspend fun upsertAppProfile(profile: AppCodecProfile) {
+        val cleanProfile = profile.sanitized()
         dataStore.edit { prefs ->
             val current = decodeAppProfiles(prefs[keyAppProfiles]).toMutableList()
-            val idx = current.indexOfFirst { it.packageName == profile.packageName }
+            val idx = current.indexOfFirst { it.packageName == cleanProfile.packageName }
             if (idx >= 0) {
-                current[idx] = profile
+                current[idx] = cleanProfile
             } else {
-                current.add(0, profile)
+                current.add(0, cleanProfile)
             }
             prefs[keyAppProfiles] = json.encodeToString(current)
         }
@@ -178,8 +193,12 @@ class SettingsRepository internal constructor(
             json.decodeFromString<RulesBackupPayload>(trimmed)
         }
 
-        val validRules = payload.deviceRules.filter { it.mac.isNotBlank() && it.codecName.isNotBlank() }
-        val validApps = payload.appProfiles.filter { it.packageName.isNotBlank() && it.codecName.isNotBlank() }
+        val validRules = payload.deviceRules
+            .map { it.sanitized() }
+            .filter { it.mac.isNotBlank() && it.codecName.isNotBlank() }
+        val validApps = payload.appProfiles
+            .map { it.sanitized() }
+            .filter { it.packageName.isNotBlank() && it.codecName.isNotBlank() }
         require(validRules.isNotEmpty() || validApps.isNotEmpty()) { "未解析到有效的设备或应用规则" }
 
         dataStore.edit { prefs ->
@@ -202,54 +221,62 @@ class SettingsRepository internal constructor(
         validRules.size to validApps.size
     }
 
-    suspend fun updateGlobalSettings(transform: (GlobalSettings) -> GlobalSettings) {
+    suspend fun updateGlobalSettings(transform: (GlobalSettings) -> GlobalSettings): GlobalSettings {
+        var result = GlobalSettings()
         dataStore.edit { prefs ->
-            val updated = transform(decodeSettings(prefs[keySettings]))
-            prefs[keySettings] = json.encodeToString(updated)
+            result = transform(decodeSettings(prefs[keySettings])).sanitized()
+            prefs[keySettings] = json.encodeToString(result)
         }
+        return result
     }
 
-    suspend fun updateVisualizerConfig(transform: (VisualizerWorkspaceConfig) -> VisualizerWorkspaceConfig) {
+    suspend fun updateVisualizerConfig(
+        transform: (VisualizerWorkspaceConfig) -> VisualizerWorkspaceConfig
+    ): VisualizerWorkspaceConfig {
+        var result = VisualizerWorkspaceConfig()
         dataStore.edit { prefs ->
-            val updated = transform(decodeVisualizerConfig(prefs[keyVisualizerConfig]))
-            prefs[keyVisualizerConfig] = json.encodeToString(updated)
+            result = transform(decodeVisualizerConfig(prefs[keyVisualizerConfig])).sanitized()
+            prefs[keyVisualizerConfig] = json.encodeToString(result)
         }
+        return result
     }
 
-    suspend fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings) {
+    suspend fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings): AudioFxSettings {
+        var result = AudioFxSettings()
         dataStore.edit { prefs ->
-            val updated = transform(decodeAudioFx(prefs[keyAudioFxSettings]))
-            prefs[keyAudioFxSettings] = json.encodeToString(updated)
+            result = transform(decodeAudioFx(prefs[keyAudioFxSettings])).sanitized()
+            prefs[keyAudioFxSettings] = json.encodeToString(result)
         }
+        return result
     }
 
     private fun decodeRules(raw: String?): List<DeviceAutoRule> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<DeviceAutoRule>>(raw) }
+        return runCatching { json.decodeFromString<List<DeviceAutoRule>>(raw).map { it.sanitized() } }
             .getOrDefault(emptyList())
     }
 
     private fun decodeAppProfiles(raw: String?): List<AppCodecProfile> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<AppCodecProfile>>(raw) }
+        return runCatching { json.decodeFromString<List<AppCodecProfile>>(raw).map { it.sanitized() } }
             .getOrDefault(emptyList())
     }
 
     private fun decodeSettings(raw: String?): GlobalSettings {
         if (raw.isNullOrBlank()) return GlobalSettings()
-        return runCatching { json.decodeFromString<GlobalSettings>(raw) }
+        return runCatching { json.decodeFromString<GlobalSettings>(raw).sanitized() }
             .getOrDefault(GlobalSettings())
     }
 
     private fun decodeVisualizerConfig(raw: String?): VisualizerWorkspaceConfig {
         if (raw.isNullOrBlank()) return VisualizerWorkspaceConfig()
-        return runCatching { json.decodeFromString<VisualizerWorkspaceConfig>(raw) }
+        return runCatching { json.decodeFromString<VisualizerWorkspaceConfig>(raw).sanitized() }
             .getOrDefault(VisualizerWorkspaceConfig())
     }
 
     private fun decodeAudioFx(raw: String?): AudioFxSettings {
         if (raw.isNullOrBlank()) return AudioFxSettings()
-        return runCatching { json.decodeFromString<AudioFxSettings>(raw) }
+        return runCatching { json.decodeFromString<AudioFxSettings>(raw).sanitized() }
             .getOrDefault(AudioFxSettings())
     }
 }

@@ -16,7 +16,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -27,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.audio.AudioSpectrumMonitor
@@ -43,6 +48,7 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class VisualizerPaletteColors(
     val background: Color,
@@ -53,6 +59,158 @@ data class VisualizerPaletteColors(
     val peakCap: Color,
     val trace: Color
 )
+
+/**
+ * 频谱工作台 90/120 FPS 原位实时渲染运行时状态：
+ * - drawTick 仅在 Canvas DrawScope 内部读取，高频更新时零 Compose 重组；
+ * - telemetryTick 以约 6Hz 节流刷新数值文本；
+ * - 所有数组/环形队列均预先分配并在原位覆写，避免每帧产生 GC 抖动。
+ */
+@Stable
+class StudioVisualizerRuntime {
+    var drawTick by mutableLongStateOf(0L)
+    var telemetryTick by mutableLongStateOf(0L)
+
+    val baseSmoothBars48 = FloatArray(48) { 0.02f }
+    val smoothedWave = FloatArray(96)
+
+    val historyCapacity = 72
+    private val historyRing = Array(historyCapacity) { FloatArray(48) }
+    private var historyHead = 0
+    var historySize = 0
+        private set
+
+    val envelopeCapacity = 96
+    private val envelopeRing = FloatArray(envelopeCapacity)
+    private var envelopeHead = 0
+    var envelopeSize = 0
+        private set
+
+    var smoothedRms: Float = 0f
+    var peakLevel: Float = 0f
+    var peakDbfs: Float = -60f
+    var waveformLen: Int = 96
+
+    private val perModBars = HashMap<String, FloatArray>()
+    private val perModCaps = HashMap<String, FloatArray>()
+    private val perModVel = HashMap<String, FloatArray>()
+
+    fun retainActiveModuleIds(activeIds: Set<String>) {
+        perModBars.keys.retainAll(activeIds)
+        perModCaps.keys.retainAll(activeIds)
+        perModVel.keys.retainAll(activeIds)
+    }
+
+    fun barsArrayFor(moduleId: String): FloatArray =
+        perModBars.getOrPut(moduleId) { FloatArray(48) { 0.02f } }
+
+    fun capsArrayFor(moduleId: String): FloatArray =
+        perModCaps.getOrPut(moduleId) { FloatArray(48) { 0.03f } }
+
+    fun velocityArrayFor(moduleId: String): FloatArray =
+        perModVel.getOrPut(moduleId) { FloatArray(48) }
+
+    fun pushHistoryFrame(source48: FloatArray, peak: Float) {
+        val writeIdx = if (historySize < historyCapacity) {
+            val slot = (historyHead + historySize) % historyCapacity
+            historySize++
+            slot
+        } else {
+            val slot = historyHead
+            historyHead = (historyHead + 1) % historyCapacity
+            slot
+        }
+        System.arraycopy(source48, 0, historyRing[writeIdx], 0, minOf(48, source48.size))
+
+        val envSlot = if (envelopeSize < envelopeCapacity) {
+            val slot = (envelopeHead + envelopeSize) % envelopeCapacity
+            envelopeSize++
+            slot
+        } else {
+            val slot = envelopeHead
+            envelopeHead = (envelopeHead + 1) % envelopeCapacity
+            slot
+        }
+        envelopeRing[envSlot] = peak
+    }
+
+    fun historyFrameAt(index: Int): FloatArray =
+        historyRing[(historyHead + index) % historyCapacity]
+
+    fun envelopeAt(index: Int): Float =
+        envelopeRing[(envelopeHead + index) % envelopeCapacity]
+}
+
+private class CanvasBrushCache {
+    private var lastWidth = -1f
+    private var lastHeight = -1f
+    private var lastColors: VisualizerPaletteColors? = null
+    private var barBrush: Brush? = null
+    private var areaBrush: Brush? = null
+    private var mirrorBrush: Brush? = null
+    private var oscFillBrush: Brush? = null
+    private var envBrush: Brush? = null
+
+    private fun ensureValid(w: Float, h: Float, c: VisualizerPaletteColors) {
+        if (w != lastWidth || h != lastHeight || c != lastColors) {
+            lastWidth = w
+            lastHeight = h
+            lastColors = c
+            barBrush = null
+            areaBrush = null
+            mirrorBrush = null
+            oscFillBrush = null
+            envBrush = null
+        }
+    }
+
+    fun verticalBarBrush(w: Float, h: Float, c: VisualizerPaletteColors): Brush {
+        ensureValid(w, h, c)
+        return barBrush ?: Brush.verticalGradient(
+            0f to c.high,
+            0.48f to c.mid,
+            1f to c.low
+        ).also { barBrush = it }
+    }
+
+    fun curveAreaBrush(w: Float, h: Float, c: VisualizerPaletteColors): Brush {
+        ensureValid(w, h, c)
+        return areaBrush ?: Brush.verticalGradient(
+            0f to c.high.copy(alpha = 0.55f),
+            0.5f to c.mid.copy(alpha = 0.35f),
+            1f to c.low.copy(alpha = 0.14f)
+        ).also { areaBrush = it }
+    }
+
+    fun mirrorWaveBrush(w: Float, h: Float, c: VisualizerPaletteColors): Brush {
+        ensureValid(w, h, c)
+        return mirrorBrush ?: Brush.verticalGradient(
+            0f to c.high,
+            0.35f to c.mid,
+            0.5f to c.low,
+            0.65f to c.mid,
+            1f to c.high
+        ).also { mirrorBrush = it }
+    }
+
+    fun oscFillBrush(w: Float, h: Float, c: VisualizerPaletteColors): Brush {
+        ensureValid(w, h, c)
+        return oscFillBrush ?: Brush.verticalGradient(
+            0f to c.trace.copy(alpha = 0.28f),
+            0.5f to c.low.copy(alpha = 0.08f),
+            1f to c.trace.copy(alpha = 0.28f)
+        ).also { oscFillBrush = it }
+    }
+
+    fun envelopeBrush(w: Float, h: Float, c: VisualizerPaletteColors): Brush {
+        ensureValid(w, h, c)
+        return envBrush ?: Brush.verticalGradient(
+            0f to c.high,
+            0.5f to c.low,
+            1f to c.high
+        ).also { envBrush = it }
+    }
+}
 
 fun resolveVisualizerPalette(
     palette: VisualizerPalette,
@@ -106,135 +264,112 @@ fun resolveVisualizerPalette(
 
 @Composable
 fun VisualizerModuleContent(
+    modifier: Modifier = Modifier,
     config: VisualizerModuleConfig,
-    frame: AudioVisualFrame,
-    moduleBars48: List<Float>,
-    peakCaps48: List<Float>,
-    historyFrames: List<List<Float>>,
-    envelopeHistory: List<Float>,
-    smoothedNeedle: Float,
-    snapshot: BluetoothAudioSnapshot,
-    modifier: Modifier = Modifier
+    runtime: StudioVisualizerRuntime,
+    snapshot: BluetoothAudioSnapshot
 ) {
     val colors = remember(config.palette, config.cardTheme) {
         resolveVisualizerPalette(config.palette, config.cardTheme)
     }
 
-    val bars = AudioSpectrumMonitor.extractModuleBars(
-        bars48 = moduleBars48,
-        targetCount = config.barCount,
-        minFreqHz = config.minFreqHz,
-        maxFreqHz = config.maxFreqHz,
-        gainMultiplier = config.gainMultiplier
-    )
-    val caps = AudioSpectrumMonitor.extractModuleBars(
-        bars48 = peakCaps48,
-        targetCount = config.barCount,
-        minFreqHz = config.minFreqHz,
-        maxFreqHz = config.maxFreqHz,
-        gainMultiplier = config.gainMultiplier
-    )
-
     when (config.type) {
         VisualizerWidgetType.SPECTRUM_PEAK -> SpectrumPeakCanvas(
-            bars = bars,
-            peakCaps = caps,
-            colors = colors,
-            renderStyle = config.renderStyle,
-            showGrid = config.showGrid,
-            showPeakHold = config.showPeakHold,
-            showLabels = config.showLabels,
-            minFreqHz = config.minFreqHz,
-            maxFreqHz = config.maxFreqHz,
-            modifier = modifier
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
         )
         VisualizerWidgetType.MUSICAL_SPECTRUM -> MusicalSpectrumCanvas(
-            bars = bars,
-            peakCaps = caps,
-            colors = colors,
-            showGrid = config.showGrid,
-            showLabels = config.showLabels,
-            modifier = modifier
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
         )
         VisualizerWidgetType.MIRROR_WAVE_BARS -> MirrorWaveBarsCanvas(
-            bars = bars,
-            colors = colors,
-            showGrid = config.showGrid,
-            modifier = modifier
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
         )
         VisualizerWidgetType.OSCILLOSCOPE -> OscilloscopeCanvas(
-            waveform = frame.waveform.map { (it * config.gainMultiplier).coerceIn(-1f, 1f) },
+            modifier = modifier,
+            runtime = runtime,
             colors = colors,
+            gainMultiplier = config.gainMultiplier,
             lineWidthDp = config.lineWidthDp,
             showGrid = config.showGrid,
-            showFill = config.renderStyle != VisualizerRenderStyle.BARS_LED,
-            modifier = modifier
+            showFill = config.renderStyle != VisualizerRenderStyle.BARS_LED
         )
         VisualizerWidgetType.LISSAJOUS_PHASE -> LissajousPhaseCanvas(
-            waveform = frame.waveform.map { (it * config.gainMultiplier).coerceIn(-1f, 1f) },
+            modifier = modifier,
+            runtime = runtime,
             colors = colors,
+            gainMultiplier = config.gainMultiplier,
             lineWidthDp = config.lineWidthDp,
             showGrid = config.showGrid,
-            showLabels = config.showLabels,
-            modifier = modifier
+            showLabels = config.showLabels
         )
         VisualizerWidgetType.SPECTROGRAM -> SpectrogramCanvas(
-            historyFrames = historyFrames,
+            modifier = modifier,
+            runtime = runtime,
             bandCount = config.barCount,
             minFreqHz = config.minFreqHz,
             maxFreqHz = config.maxFreqHz,
             gainMultiplier = config.gainMultiplier,
             verticalWaterfall = config.verticalWaterfall,
             colors = colors,
-            showGrid = config.showGrid,
-            modifier = modifier
+            showGrid = config.showGrid
         )
         VisualizerWidgetType.VU_METER -> AnalogVuMeterCanvas(
-            rmsLevel = (smoothedNeedle * config.gainMultiplier).coerceIn(0f, 1f),
-            peakLevel = (frame.peakLevel * config.gainMultiplier).coerceIn(0f, 1f),
-            peakDbfs = frame.peakDbfs,
+            modifier = modifier,
+            runtime = runtime,
+            gainMultiplier = config.gainMultiplier,
             ledBarOnly = config.renderStyle == VisualizerRenderStyle.BARS_LED,
-            colors = colors,
-            modifier = modifier
+            colors = colors
         )
         VisualizerWidgetType.RADIAL_SPECTRUM -> RadialSpectrumCanvas(
-            bars = bars,
-            rmsLevel = smoothedNeedle,
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
             symmetric = config.renderStyle == VisualizerRenderStyle.MIRROR_SYMMETRIC,
             colors = colors,
-            showGrid = config.showGrid,
-            modifier = modifier
+            showGrid = config.showGrid
         )
         VisualizerWidgetType.WAVE_ENVELOPE -> WaveEnvelopeCanvas(
-            envelopeHistory = envelopeHistory.map { (it * config.gainMultiplier).coerceIn(0f, 1f) },
+            modifier = modifier,
+            runtime = runtime,
+            gainMultiplier = config.gainMultiplier,
             colors = colors,
             showGrid = config.showGrid,
-            showLabels = config.showLabels,
-            peakDbfs = frame.peakDbfs,
-            modifier = modifier
+            showLabels = config.showLabels
         )
         VisualizerWidgetType.AUDIO_TELEMETRY -> AudioTelemetryModuleView(
+            modifier = modifier,
             snapshot = snapshot,
-            frame = frame,
-            colors = colors,
-            modifier = modifier
+            runtime = runtime,
+            colors = colors
         )
     }
 }
 
 @Composable
 fun SpectrumPeakCanvas(
-    bars: List<Float>,
-    peakCaps: List<Float>,
-    colors: VisualizerPaletteColors,
-    renderStyle: VisualizerRenderStyle = VisualizerRenderStyle.BARS_SOLID,
-    showGrid: Boolean = true,
-    showPeakHold: Boolean = true,
-    showLabels: Boolean = false,
-    minFreqHz: Int = 50,
-    maxFreqHz: Int = 18000,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
 ) {
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val barsScratch = remember { FloatArray(48) }
+    val capsScratch = remember { FloatArray(48) }
+    val brushCache = remember { CanvasBrushCache() }
+    val density = LocalDensity.current
+    val curveStroke = remember(density) {
+        Stroke(width = with(density) { 2.2.dp.toPx() }, cap = StrokeCap.Round)
+    }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -250,68 +385,68 @@ fun SpectrumPeakCanvas(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                if (showGrid) {
+                runtime.drawTick
+                val modBars48 = runtime.barsArrayFor(config.id)
+                val modCaps48 = runtime.capsArrayFor(config.id)
+                val count = AudioSpectrumMonitor.extractModuleBarsInto(
+                    modBars48, barsScratch, config.barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+                ).coerceAtLeast(1)
+                AudioSpectrumMonitor.extractModuleBarsInto(
+                    modCaps48, capsScratch, count, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+                )
+
+                if (config.showGrid) {
+                    val gridStroke = 1.dp.toPx()
                     for (step in 1..3) {
                         val y = size.height * (step / 4f)
                         drawLine(
                             color = colors.grid,
                             start = Offset(0f, y),
                             end = Offset(size.width, y),
-                            strokeWidth = 1.dp.toPx()
+                            strokeWidth = gridStroke
                         )
                     }
                 }
 
-                val count = bars.size.coerceAtLeast(1)
                 val gap = (2.5.dp.toPx()).coerceAtMost(size.width / (count * 3.5f))
                 val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
-                val brush = Brush.verticalGradient(
-                    0f to colors.high,
-                    0.48f to colors.mid,
-                    1f to colors.low
-                )
+                val barBrush = brushCache.verticalBarBrush(size.width, size.height, colors)
 
-                when (renderStyle) {
+                when (config.renderStyle) {
                     VisualizerRenderStyle.CURVE_AREA -> {
                         if (count >= 2) {
-                            val linePath = Path()
-                            val fillPath = Path()
+                            linePath.reset()
+                            fillPath.reset()
                             val stepX = size.width / (count - 1)
-                            fun pt(i: Int): Offset {
-                                val x = i * stepX
-                                val y = size.height * (1f - bars[i].coerceIn(0.02f, 1f))
-                                return Offset(x, y)
-                            }
-                            val p0 = pt(0)
-                            linePath.moveTo(p0.x, p0.y)
+                            val y0 = size.height * (1f - barsScratch[0].coerceIn(0.02f, 1f))
+                            linePath.moveTo(0f, y0)
                             fillPath.moveTo(0f, size.height)
-                            fillPath.lineTo(p0.x, p0.y)
+                            fillPath.lineTo(0f, y0)
+                            var prevX = 0f
+                            var prevY = y0
                             for (i in 1 until count) {
-                                val prev = pt(i - 1)
-                                val curr = pt(i)
-                                val midX = (prev.x + curr.x) / 2f
-                                val midY = (prev.y + curr.y) / 2f
-                                linePath.quadraticTo(prev.x, prev.y, midX, midY)
-                                fillPath.quadraticTo(prev.x, prev.y, midX, midY)
+                                val currX = i * stepX
+                                val currY = size.height * (1f - barsScratch[i].coerceIn(0.02f, 1f))
+                                val midX = (prevX + currX) * 0.5f
+                                val midY = (prevY + currY) * 0.5f
+                                linePath.quadraticTo(prevX, prevY, midX, midY)
+                                fillPath.quadraticTo(prevX, prevY, midX, midY)
+                                prevX = currX
+                                prevY = currY
                             }
-                            val pLast = pt(count - 1)
-                            linePath.lineTo(pLast.x, pLast.y)
-                            fillPath.lineTo(pLast.x, pLast.y)
+                            linePath.lineTo(prevX, prevY)
+                            fillPath.lineTo(prevX, prevY)
                             fillPath.lineTo(size.width, size.height)
                             fillPath.close()
 
                             drawPath(
                                 path = fillPath,
-                                brush = Brush.verticalGradient(
-                                    0f to colors.high.copy(alpha = 0.55f),
-                                    0.5f to colors.mid.copy(alpha = 0.35f),
-                                    1f to colors.low.copy(alpha = 0.14f)
-                                )
+                                brush = brushCache.curveAreaBrush(size.width, size.height, colors)
                             )
                             drawPath(
                                 path = linePath,
                                 color = colors.trace,
-                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                                style = curveStroke
                             )
                         }
                     }
@@ -319,25 +454,30 @@ fun SpectrumPeakCanvas(
                         val segments = 16
                         val segGap = 2.dp.toPx()
                         val segH = ((size.height - segGap * (segments - 1)) / segments).coerceAtLeast(2f)
-                        bars.forEachIndexed { idx, amp ->
+                        val r = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                        val inactiveColor = colors.grid.copy(alpha = 0.28f)
+                        val hiThresh = (segments * 0.78f).toInt()
+                        val midThresh = (segments * 0.48f).toInt()
+                        for (idx in 0 until count) {
+                            val amp = barsScratch[idx]
                             val x = idx * (barWidth + gap)
                             val activeSegs = (amp.coerceIn(0.02f, 1f) * segments).toInt().coerceAtLeast(1)
                             for (s in 0 until segments) {
                                 val segY = size.height - (s + 1) * (segH + segGap) + segGap
                                 val segColor = when {
-                                    s >= (segments * 0.78f).toInt() -> colors.high
-                                    s >= (segments * 0.48f).toInt() -> colors.mid
+                                    s >= hiThresh -> colors.high
+                                    s >= midThresh -> colors.mid
                                     else -> colors.low
                                 }
                                 drawRoundRect(
-                                    color = if (s < activeSegs) segColor else colors.grid.copy(alpha = 0.28f),
+                                    color = if (s < activeSegs) segColor else inactiveColor,
                                     topLeft = Offset(x, segY),
                                     size = Size(barWidth, segH),
-                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                                    cornerRadius = r
                                 )
                             }
-                            if (showPeakHold) {
-                                val capSeg = (peakCaps.getOrElse(idx) { amp }.coerceIn(0.03f, 1f) * (segments - 1))
+                            if (config.showPeakHold) {
+                                val capSeg = (capsScratch[idx].coerceIn(0.03f, 1f) * (segments - 1))
                                     .toInt()
                                     .coerceIn(0, segments - 1)
                                 val capY = size.height - (capSeg + 1) * (segH + segGap) + segGap
@@ -345,47 +485,52 @@ fun SpectrumPeakCanvas(
                                     color = colors.peakCap,
                                     topLeft = Offset(x, capY),
                                     size = Size(barWidth, segH),
-                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                                    cornerRadius = r
                                 )
                             }
                         }
                     }
                     VisualizerRenderStyle.MIRROR_SYMMETRIC -> {
                         val midY = size.height / 2f
-                        bars.forEachIndexed { idx, amp ->
+                        val r = CornerRadius(barWidth / 2f, barWidth / 2f)
+                        for (idx in 0 until count) {
+                            val amp = barsScratch[idx].coerceIn(0.02f, 1f)
                             val x = idx * (barWidth + gap)
-                            val halfH = (midY * amp.coerceIn(0.02f, 1f))
+                            val halfH = midY * amp
                             drawRoundRect(
-                                brush = brush,
+                                brush = barBrush,
                                 topLeft = Offset(x, midY - halfH),
                                 size = Size(barWidth, halfH * 2f),
-                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                cornerRadius = r
                             )
                         }
                     }
                     VisualizerRenderStyle.BARS_SOLID -> {
-                        bars.forEachIndexed { idx, amp ->
-                            val clamped = amp.coerceIn(0.02f, 1f)
+                        val r = CornerRadius(barWidth / 3f, barWidth / 3f)
+                        val capR = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                        val capH = 2.5.dp.toPx()
+                        val minCapY = size.height - 3.dp.toPx()
+                        for (idx in 0 until count) {
+                            val clamped = barsScratch[idx].coerceIn(0.02f, 1f)
                             val x = idx * (barWidth + gap)
                             val barH = size.height * clamped
                             val top = size.height - barH
 
                             drawRoundRect(
-                                brush = brush,
+                                brush = barBrush,
                                 topLeft = Offset(x, top),
                                 size = Size(barWidth, barH),
-                                cornerRadius = CornerRadius(barWidth / 3f, barWidth / 3f)
+                                cornerRadius = r
                             )
 
-                            if (showPeakHold) {
-                                val capVal = peakCaps.getOrElse(idx) { clamped }.coerceIn(0.03f, 1f)
-                                val capY = (size.height - size.height * capVal)
-                                    .coerceIn(0f, size.height - 3.dp.toPx())
+                            if (config.showPeakHold) {
+                                val capVal = capsScratch[idx].coerceIn(0.03f, 1f)
+                                val capY = (size.height - size.height * capVal).coerceIn(0f, minCapY)
                                 drawRoundRect(
                                     color = colors.peakCap,
                                     topLeft = Offset(x, capY),
-                                    size = Size(barWidth, 2.5.dp.toPx()),
-                                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                                    size = Size(barWidth, capH),
+                                    cornerRadius = capR
                                 )
                             }
                         }
@@ -393,16 +538,16 @@ fun SpectrumPeakCanvas(
                 }
             }
 
-            if (showLabels) {
-                FrequencyAxisLabels(minFreqHz = minFreqHz, maxFreqHz = maxFreqHz, color = colors.grid)
+            if (config.showLabels) {
+                FrequencyAxisLabels(minFreqHz = config.minFreqHz, maxFreqHz = config.maxFreqHz)
             }
         }
     }
 }
 
 @Composable
-private fun FrequencyAxisLabels(minFreqHz: Int, maxFreqHz: Int, color: Color) {
-    val midHz = kotlin.math.sqrt(minFreqHz.toDouble() * maxFreqHz.toDouble()).toInt()
+private fun FrequencyAxisLabels(minFreqHz: Int, maxFreqHz: Int) {
+    val midHz = sqrt(minFreqHz.toDouble() * maxFreqHz.toDouble()).toInt()
     fun fmtHz(hz: Int): String = if (hz >= 1000) {
         String.format(Locale.ROOT, "%.1fk", hz / 1000f).replace(".0k", "k")
     } else "${hz}Hz"
@@ -413,7 +558,7 @@ private fun FrequencyAxisLabels(minFreqHz: Int, maxFreqHz: Int, color: Color) {
             .padding(top = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        val labelColor = color.copy(alpha = 1f).let { Color(0xFF94A3B8) }
+        val labelColor = Color(0xFF94A3B8)
         Text(fmtHz(minFreqHz), style = MaterialTheme.typography.labelSmall, color = labelColor)
         Text(fmtHz(midHz), style = MaterialTheme.typography.labelSmall, color = labelColor)
         Text(fmtHz(maxFreqHz), style = MaterialTheme.typography.labelSmall, color = labelColor)
@@ -422,15 +567,13 @@ private fun FrequencyAxisLabels(minFreqHz: Int, maxFreqHz: Int, color: Color) {
 
 @Composable
 fun MusicalSpectrumCanvas(
-    bars: List<Float>,
-    peakCaps: List<Float>,
-    colors: VisualizerPaletteColors,
-    showGrid: Boolean,
-    showLabels: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
 ) {
-    val noteBars = AudioSpectrumMonitor.resampleBars(bars, 24)
-    val noteCaps = AudioSpectrumMonitor.resampleBars(peakCaps, 24)
+    val noteBarsScratch = remember { FloatArray(24) }
+    val noteCapsScratch = remember { FloatArray(24) }
 
     Surface(
         color = colors.background,
@@ -447,23 +590,45 @@ fun MusicalSpectrumCanvas(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                val count = noteBars.size.coerceAtLeast(1)
+                runtime.drawTick
+                val modBars48 = runtime.barsArrayFor(config.id)
+                val modCaps48 = runtime.capsArrayFor(config.id)
+                val count = AudioSpectrumMonitor.extractModuleBarsInto(
+                    modBars48, noteBarsScratch, 24, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+                ).coerceAtLeast(1)
+                AudioSpectrumMonitor.extractModuleBarsInto(
+                    modCaps48, noteCapsScratch, count, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+                )
+
                 val gap = 3.dp.toPx()
                 val colW = (size.width - gap * (count - 1)) / count
-                if (showGrid) {
-                    // 按八度（每 4 栏）绘竖直分隔线
+                if (config.showGrid) {
+                    val strokePx = 1.dp.toPx()
                     for (i in 0 until count step 4) {
                         val x = i * (colW + gap) - gap / 2f
-                        drawLine(colors.grid, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+                        drawLine(colors.grid, Offset(x, 0f), Offset(x, size.height), strokeWidth = strokePx)
                     }
+                    val hGridColor = colors.grid.copy(alpha = 0.6f)
                     for (s in 1..3) {
                         val y = size.height * (s / 4f)
-                        drawLine(colors.grid.copy(alpha = 0.6f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+                        drawLine(hGridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = strokePx)
                     }
                 }
 
-                val dominantIdx = noteBars.indices.maxByOrNull { noteBars[it] } ?: -1
-                noteBars.forEachIndexed { idx, amp ->
+                var dominantIdx = -1
+                var maxAmp = -1f
+                for (i in 0 until count) {
+                    if (noteBarsScratch[i] > maxAmp) {
+                        maxAmp = noteBarsScratch[i]
+                        dominantIdx = i
+                    }
+                }
+                val rBar = CornerRadius(colW / 2.5f, colW / 2.5f)
+                val rCap = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                val capH = 2.5.dp.toPx()
+                val maxCapY = size.height - 3.dp.toPx()
+                for (idx in 0 until count) {
+                    val amp = noteBarsScratch[idx]
                     val x = idx * (colW + gap)
                     val h = size.height * amp.coerceIn(0.03f, 1f)
                     val isDominant = idx == dominantIdx && amp > 0.25f
@@ -476,19 +641,19 @@ fun MusicalSpectrumCanvas(
                         color = barColor,
                         topLeft = Offset(x, size.height - h),
                         size = Size(colW, h),
-                        cornerRadius = CornerRadius(colW / 2.5f, colW / 2.5f)
+                        cornerRadius = rBar
                     )
-                    val capY = (size.height - size.height * noteCaps[idx].coerceIn(0.04f, 1f))
-                        .coerceIn(0f, size.height - 3.dp.toPx())
+                    val capY = (size.height - size.height * noteCapsScratch[idx].coerceIn(0.04f, 1f))
+                        .coerceIn(0f, maxCapY)
                     drawRoundRect(
                         color = colors.peakCap,
                         topLeft = Offset(x, capY),
-                        size = Size(colW, 2.5.dp.toPx()),
-                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                        size = Size(colW, capH),
+                        cornerRadius = rCap
                     )
                 }
             }
-            if (showLabels) {
+            if (config.showLabels) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -506,11 +671,14 @@ fun MusicalSpectrumCanvas(
 
 @Composable
 fun MirrorWaveBarsCanvas(
-    bars: List<Float>,
-    colors: VisualizerPaletteColors,
-    showGrid: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
 ) {
+    val barsScratch = remember { FloatArray(48) }
+    val brushCache = remember { CanvasBrushCache() }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -521,32 +689,33 @@ fun MirrorWaveBarsCanvas(
                 .fillMaxSize()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
+            runtime.drawTick
             val midY = size.height / 2f
-            if (showGrid) {
-                drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.dp.toPx())
-                drawLine(colors.grid.copy(alpha = 0.5f), Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), strokeWidth = 1.dp.toPx())
-                drawLine(colors.grid.copy(alpha = 0.5f), Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), strokeWidth = 1.dp.toPx())
+            if (config.showGrid) {
+                val strokePx = 1.dp.toPx()
+                val subGrid = colors.grid.copy(alpha = 0.5f)
+                drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = strokePx)
+                drawLine(subGrid, Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), strokeWidth = strokePx)
+                drawLine(subGrid, Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), strokeWidth = strokePx)
             }
 
-            val count = bars.size.coerceAtLeast(1)
+            val modBars48 = runtime.barsArrayFor(config.id)
+            val count = AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars48, barsScratch, config.barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            ).coerceAtLeast(1)
             val gap = (3.dp.toPx()).coerceAtMost(size.width / (count * 3f))
             val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.5f)
-            val brush = Brush.verticalGradient(
-                0f to colors.high,
-                0.35f to colors.mid,
-                0.5f to colors.low,
-                0.65f to colors.mid,
-                1f to colors.high
-            )
+            val brush = brushCache.mirrorWaveBrush(size.width, size.height, colors)
+            val r = CornerRadius(barW / 2f, barW / 2f)
 
-            bars.forEachIndexed { idx, amp ->
-                val halfH = (midY * 0.94f) * amp.coerceIn(0.03f, 1f)
+            for (idx in 0 until count) {
+                val halfH = (midY * 0.94f) * barsScratch[idx].coerceIn(0.03f, 1f)
                 val x = idx * (barW + gap)
                 drawRoundRect(
                     brush = brush,
                     topLeft = Offset(x, midY - halfH),
                     size = Size(barW, halfH * 2f),
-                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                    cornerRadius = r
                 )
             }
         }
@@ -555,13 +724,25 @@ fun MirrorWaveBarsCanvas(
 
 @Composable
 fun OscilloscopeCanvas(
-    waveform: List<Float>,
+    modifier: Modifier = Modifier,
+    runtime: StudioVisualizerRuntime,
     colors: VisualizerPaletteColors,
+    gainMultiplier: Float = 1.0f,
     lineWidthDp: Float = 2.2f,
     showGrid: Boolean = true,
-    showFill: Boolean = true,
-    modifier: Modifier = Modifier
+    showFill: Boolean = true
 ) {
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val brushCache = remember { CanvasBrushCache() }
+    val density = LocalDensity.current
+    val baseStrokePx = remember(lineWidthDp, density) {
+        with(density) { lineWidthDp.coerceIn(1f, 5f).dp.toPx() }
+    }
+    val glowStroke = remember(baseStrokePx) { Stroke(width = baseStrokePx * 2.3f, cap = StrokeCap.Round) }
+    val mainStroke = remember(baseStrokePx) { Stroke(width = baseStrokePx, cap = StrokeCap.Round) }
+    val traceGlowColor = remember(colors.trace) { colors.trace.copy(alpha = 0.34f) }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -572,84 +753,82 @@ fun OscilloscopeCanvas(
                 .fillMaxSize()
                 .padding(horizontal = 10.dp, vertical = 10.dp)
         ) {
+            runtime.drawTick
             val midY = size.height / 2f
+            val gridStroke = 1.dp.toPx()
             if (showGrid) {
                 for (i in 1..3) {
                     val y = size.height * (i / 4f)
-                    drawLine(colors.grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
+                    drawLine(colors.grid, Offset(0f, y), Offset(size.width, y), strokeWidth = gridStroke)
                 }
                 for (i in 1..5) {
                     val x = size.width * (i / 6f)
-                    drawLine(colors.grid, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+                    drawLine(colors.grid, Offset(x, 0f), Offset(x, size.height), strokeWidth = gridStroke)
                 }
             } else {
-                drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.dp.toPx())
+                drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = gridStroke)
             }
 
-            if (waveform.size < 2) return@Canvas
-            val linePath = Path()
-            val fillPath = Path()
-            val stepX = size.width / (waveform.size - 1)
+            val n = runtime.waveformLen.coerceAtMost(runtime.smoothedWave.size)
+            if (n < 2) return@Canvas
 
-            fun pointFor(index: Int): Offset {
-                val x = index * stepX
-                val y = midY - waveform[index].coerceIn(-1f, 1f) * (size.height * 0.42f)
-                return Offset(x, y)
+            val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
+            val ampScale = size.height * 0.42f
+            val stepX = size.width / (n - 1)
+            linePath.reset()
+            fillPath.reset()
+
+            var prevX = 0f
+            var prevY = midY - (runtime.smoothedWave[0] * gain).coerceIn(-1f, 1f) * ampScale
+            linePath.moveTo(prevX, prevY)
+            fillPath.moveTo(prevX, midY)
+            fillPath.lineTo(prevX, prevY)
+
+            for (i in 1 until n) {
+                val currX = i * stepX
+                val currY = midY - (runtime.smoothedWave[i] * gain).coerceIn(-1f, 1f) * ampScale
+                val midX = (prevX + currX) * 0.5f
+                val midPtY = (prevY + currY) * 0.5f
+                linePath.quadraticTo(prevX, prevY, midX, midPtY)
+                fillPath.quadraticTo(prevX, prevY, midX, midPtY)
+                prevX = currX
+                prevY = currY
             }
-
-            val firstPt = pointFor(0)
-            linePath.moveTo(firstPt.x, firstPt.y)
-            fillPath.moveTo(firstPt.x, midY)
-            fillPath.lineTo(firstPt.x, firstPt.y)
-
-            for (i in 1 until waveform.size) {
-                val prev = pointFor(i - 1)
-                val curr = pointFor(i)
-                val midX = (prev.x + curr.x) / 2f
-                val midPtY = (prev.y + curr.y) / 2f
-                linePath.quadraticTo(prev.x, prev.y, midX, midPtY)
-                fillPath.quadraticTo(prev.x, prev.y, midX, midPtY)
-            }
-            val lastPt = pointFor(waveform.lastIndex)
-            linePath.lineTo(lastPt.x, lastPt.y)
-            fillPath.lineTo(lastPt.x, lastPt.y)
+            linePath.lineTo(prevX, prevY)
+            fillPath.lineTo(prevX, prevY)
             fillPath.lineTo(size.width, midY)
             fillPath.close()
 
             if (showFill) {
                 drawPath(
                     path = fillPath,
-                    brush = Brush.verticalGradient(
-                        0f to colors.trace.copy(alpha = 0.28f),
-                        0.5f to colors.low.copy(alpha = 0.08f),
-                        1f to colors.trace.copy(alpha = 0.28f)
-                    )
+                    brush = brushCache.oscFillBrush(size.width, size.height, colors)
                 )
             }
-            val strokePx = lineWidthDp.coerceIn(1f, 5f).dp.toPx()
-            drawPath(
-                path = linePath,
-                color = colors.trace.copy(alpha = 0.34f),
-                style = Stroke(width = strokePx * 2.3f, cap = StrokeCap.Round)
-            )
-            drawPath(
-                path = linePath,
-                color = colors.trace,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
+            drawPath(path = linePath, color = traceGlowColor, style = glowStroke)
+            drawPath(path = linePath, color = colors.trace, style = mainStroke)
         }
     }
 }
 
 @Composable
 fun LissajousPhaseCanvas(
-    waveform: List<Float>,
+    modifier: Modifier = Modifier,
+    runtime: StudioVisualizerRuntime,
     colors: VisualizerPaletteColors,
+    gainMultiplier: Float = 1.0f,
     lineWidthDp: Float = 2.0f,
     showGrid: Boolean = true,
-    showLabels: Boolean = true,
-    modifier: Modifier = Modifier
+    showLabels: Boolean = true
 ) {
+    val path = remember { Path() }
+    val density = LocalDensity.current
+    val gridStroke = remember(density) { Stroke(width = with(density) { 1.dp.toPx() }) }
+    val strokePx = remember(lineWidthDp, density) { with(density) { lineWidthDp.coerceIn(1f, 4.5f).dp.toPx() } }
+    val glowStroke = remember(strokePx) { Stroke(width = strokePx * 2.2f, cap = StrokeCap.Round) }
+    val mainStroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
+    val glowColor = remember(colors.trace) { colors.trace.copy(alpha = 0.3f) }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -661,50 +840,37 @@ fun LissajousPhaseCanvas(
                 .padding(10.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                runtime.drawTick
                 val cx = size.width / 2f
                 val cy = size.height / 2f
                 val radius = minOf(cx, cy) * 0.9f
 
                 if (showGrid) {
-                    drawCircle(colors.grid, radius = radius, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
-                    drawLine(colors.grid, Offset(cx - radius, cy), Offset(cx + radius, cy), strokeWidth = 1.dp.toPx())
-                    drawLine(colors.grid, Offset(cx, cy - radius), Offset(cx, cy + radius), strokeWidth = 1.dp.toPx())
+                    val lineStroke = 1.dp.toPx()
+                    drawCircle(colors.grid, radius = radius, center = Offset(cx, cy), style = gridStroke)
+                    drawLine(colors.grid, Offset(cx - radius, cy), Offset(cx + radius, cy), strokeWidth = lineStroke)
+                    drawLine(colors.grid, Offset(cx, cy - radius), Offset(cx, cy + radius), strokeWidth = lineStroke)
                     val diag = radius * 0.707f
-                    drawLine(
-                        colors.grid.copy(alpha = 0.6f),
-                        Offset(cx - diag, cy + diag),
-                        Offset(cx + diag, cy - diag),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                    drawLine(
-                        colors.grid.copy(alpha = 0.6f),
-                        Offset(cx - diag, cy - diag),
-                        Offset(cx + diag, cy + diag),
-                        strokeWidth = 1.dp.toPx()
-                    )
+                    val diagColor = colors.grid.copy(alpha = 0.6f)
+                    drawLine(diagColor, Offset(cx - diag, cy + diag), Offset(cx + diag, cy - diag), strokeWidth = lineStroke)
+                    drawLine(diagColor, Offset(cx - diag, cy - diag), Offset(cx + diag, cy + diag), strokeWidth = lineStroke)
                 }
 
-                if (waveform.size < 8) return@Canvas
-                val lag = (waveform.size / 12).coerceAtLeast(3)
-                val path = Path()
-                for (i in lag until waveform.size) {
-                    val xSample = waveform[i]
-                    val ySample = waveform[i - lag]
-                    val px = cx + xSample * radius * 0.88f
-                    val py = cy - ySample * radius * 0.88f
+                val n = runtime.waveformLen.coerceAtMost(runtime.smoothedWave.size)
+                if (n < 8) return@Canvas
+                val lag = (n / 12).coerceAtLeast(3)
+                val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
+                val drawRadius = radius * 0.88f
+                path.reset()
+                for (i in lag until n) {
+                    val xSample = (runtime.smoothedWave[i] * gain).coerceIn(-1f, 1f)
+                    val ySample = (runtime.smoothedWave[i - lag] * gain).coerceIn(-1f, 1f)
+                    val px = cx + xSample * drawRadius
+                    val py = cy - ySample * drawRadius
                     if (i == lag) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                val strokePx = lineWidthDp.coerceIn(1f, 4.5f).dp.toPx()
-                drawPath(
-                    path = path,
-                    color = colors.trace.copy(alpha = 0.3f),
-                    style = Stroke(width = strokePx * 2.2f, cap = StrokeCap.Round)
-                )
-                drawPath(
-                    path = path,
-                    color = colors.trace,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                )
+                drawPath(path = path, color = glowColor, style = glowStroke)
+                drawPath(path = path, color = colors.trace, style = mainStroke)
             }
 
             if (showLabels) {
@@ -722,16 +888,18 @@ fun LissajousPhaseCanvas(
 
 @Composable
 fun SpectrogramCanvas(
-    historyFrames: List<List<Float>>,
+    modifier: Modifier = Modifier,
+    runtime: StudioVisualizerRuntime,
     bandCount: Int,
     minFreqHz: Int = 50,
     maxFreqHz: Int = 18000,
     gainMultiplier: Float = 1.0f,
     verticalWaterfall: Boolean = false,
     colors: VisualizerPaletteColors,
-    showGrid: Boolean,
-    modifier: Modifier = Modifier
+    showGrid: Boolean = true
 ) {
+    val columnScratch = remember { FloatArray(48) }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -742,49 +910,48 @@ fun SpectrogramCanvas(
                 .fillMaxSize()
                 .padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
+            runtime.drawTick
             val rows = bandCount.coerceIn(16, 48)
-            val cols = historyFrames.size.coerceAtLeast(1)
+            val count = runtime.historySize
+            val cols = count.coerceAtLeast(1)
 
             if (!verticalWaterfall) {
                 val colW = size.width / cols.coerceAtLeast(36)
                 val rowH = size.height / rows
-                historyFrames.forEachIndexed { colIdx, fft48 ->
-                    val bands = AudioSpectrumMonitor.extractModuleBars(
-                        fft48,
+                for (colIdx in 0 until count) {
+                    val x = size.width - (count - colIdx) * colW
+                    if (x + colW < 0f) continue
+                    AudioSpectrumMonitor.extractModuleBarsInto(
+                        runtime.historyFrameAt(colIdx),
+                        columnScratch,
                         rows,
                         minFreqHz,
                         maxFreqHz,
                         gainMultiplier
                     )
-                    val x = size.width - (historyFrames.size - colIdx) * colW
-                    if (x + colW < 0f) return@forEachIndexed
-                    bands.forEachIndexed { bandIdx, amp ->
+                    for (bandIdx in 0 until rows) {
                         val y = size.height - (bandIdx + 1) * rowH
                         drawRect(
-                            color = lerpThermalColor(amp, colors),
+                            color = lerpThermalColor(columnScratch[bandIdx], colors),
                             topLeft = Offset(x, y),
                             size = Size(colW + 0.6f, rowH + 0.6f)
                         )
                     }
                 }
             } else {
-                // 垂直瀑布图：最新帧在顶部并向下时间轴推进
                 val rowH = size.height / cols.coerceAtLeast(36)
                 val colW = size.width / rows
-                historyFrames.asReversed().forEachIndexed { timeIdx, fft48 ->
-                    val bands = AudioSpectrumMonitor.extractModuleBars(
-                        fft48,
-                        rows,
-                        minFreqHz,
-                        maxFreqHz,
-                        gainMultiplier
-                    )
+                for (timeIdx in 0 until count) {
                     val y = timeIdx * rowH
-                    if (y > size.height) return@forEachIndexed
-                    bands.forEachIndexed { bandIdx, amp ->
+                    if (y > size.height) break
+                    val src = runtime.historyFrameAt(count - 1 - timeIdx)
+                    AudioSpectrumMonitor.extractModuleBarsInto(
+                        src, columnScratch, rows, minFreqHz, maxFreqHz, gainMultiplier
+                    )
+                    for (bandIdx in 0 until rows) {
                         val x = bandIdx * colW
                         drawRect(
-                            color = lerpThermalColor(amp, colors),
+                            color = lerpThermalColor(columnScratch[bandIdx], colors),
                             topLeft = Offset(x, y),
                             size = Size(colW + 0.6f, rowH + 0.6f)
                         )
@@ -793,13 +960,15 @@ fun SpectrogramCanvas(
             }
 
             if (showGrid) {
+                val strokePx = 1.dp.toPx()
+                val gColor = colors.grid.copy(alpha = 0.65f)
                 for (i in 1..3) {
                     val y = size.height * (i / 4f)
                     drawLine(
-                        color = colors.grid.copy(alpha = 0.65f),
+                        color = gColor,
                         start = Offset(0f, y),
                         end = Offset(size.width, y),
-                        strokeWidth = 1.dp.toPx()
+                        strokeWidth = strokePx
                     )
                 }
             }
@@ -807,34 +976,30 @@ fun SpectrogramCanvas(
     }
 }
 
-private fun lerpThermalColor(amp: Float, colors: VisualizerPaletteColors): Color {
-    val v = amp.coerceIn(0f, 1f)
+private fun lerpThermalColor(v: Float, colors: VisualizerPaletteColors): Color {
+    val t = v.coerceIn(0f, 1f)
     return when {
-        v < 0.08f -> colors.background
-        v < 0.42f -> {
-            val t = (v - 0.08f) / 0.34f
-            androidx.compose.ui.graphics.lerp(colors.background, colors.low, t)
-        }
-        v < 0.75f -> {
-            val t = (v - 0.42f) / 0.33f
-            androidx.compose.ui.graphics.lerp(colors.low, colors.mid, t)
-        }
-        else -> {
-            val t = (v - 0.75f) / 0.25f
-            androidx.compose.ui.graphics.lerp(colors.mid, colors.high, t)
-        }
+        t < 0.08f -> colors.background
+        t < 0.36f -> colors.grid.copy(alpha = 0.7f)
+        t < 0.65f -> colors.low.copy(alpha = 0.6f + t * 0.4f)
+        t < 0.85f -> colors.mid
+        else -> colors.high
     }
 }
 
 @Composable
 fun AnalogVuMeterCanvas(
-    rmsLevel: Float,
-    peakLevel: Float,
-    peakDbfs: Float,
+    modifier: Modifier = Modifier,
+    runtime: StudioVisualizerRuntime,
+    gainMultiplier: Float = 1.0f,
     ledBarOnly: Boolean = false,
-    colors: VisualizerPaletteColors,
-    modifier: Modifier = Modifier
+    colors: VisualizerPaletteColors
 ) {
+    val density = LocalDensity.current
+    val arcStroke = remember(density) {
+        Stroke(width = with(density) { 6.dp.toPx() }, cap = StrokeCap.Round)
+    }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -846,6 +1011,10 @@ fun AnalogVuMeterCanvas(
                 .padding(12.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                runtime.drawTick
+                val rmsLevel = (runtime.smoothedRms * gainMultiplier).coerceIn(0f, 1f)
+                val peakLevel = (runtime.peakLevel * gainMultiplier).coerceIn(0f, 1f)
+
                 if (!ledBarOnly) {
                     val pivot = Offset(size.width / 2f, size.height * 0.84f)
                     val radius = minOf(size.width * 0.42f, size.height * 0.70f)
@@ -859,7 +1028,7 @@ fun AnalogVuMeterCanvas(
                         useCenter = false,
                         topLeft = Offset(pivot.x - radius, pivot.y - radius),
                         size = Size(radius * 2f, radius * 2f),
-                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                        style = arcStroke
                     )
                     drawArc(
                         color = colors.high,
@@ -868,32 +1037,27 @@ fun AnalogVuMeterCanvas(
                         useCenter = false,
                         topLeft = Offset(pivot.x - radius, pivot.y - radius),
                         size = Size(radius * 2f, radius * 2f),
-                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+                        style = arcStroke
                     )
 
+                    val tickStroke = 2.dp.toPx()
+                    val tickGridColor = colors.grid.copy(alpha = 0.95f)
                     for (tick in 0..10) {
                         val deg = startDeg + sweepDeg * (tick / 10f)
                         val rad = Math.toRadians(deg.toDouble())
+                        val cosA = cos(rad).toFloat()
+                        val sinA = sin(rad).toFloat()
                         val innerR = radius * if (tick % 2 == 0) 0.82f else 0.88f
                         val outerR = radius * 0.96f
-                        val p1 = Offset(
-                            pivot.x + (innerR * cos(rad)).toFloat(),
-                            pivot.y + (innerR * sin(rad)).toFloat()
-                        )
-                        val p2 = Offset(
-                            pivot.x + (outerR * cos(rad)).toFloat(),
-                            pivot.y + (outerR * sin(rad)).toFloat()
-                        )
                         drawLine(
-                            color = if (tick >= 8) colors.high else colors.grid.copy(alpha = 0.95f),
-                            start = p1,
-                            end = p2,
-                            strokeWidth = 2.dp.toPx()
+                            color = if (tick >= 8) colors.high else tickGridColor,
+                            start = Offset(pivot.x + innerR * cosA, pivot.y + innerR * sinA),
+                            end = Offset(pivot.x + outerR * cosA, pivot.y + outerR * sinA),
+                            strokeWidth = tickStroke
                         )
                     }
 
-                    val needleNorm = rmsLevel.coerceIn(0f, 1f)
-                    val needleDeg = startDeg + sweepDeg * needleNorm
+                    val needleDeg = startDeg + sweepDeg * rmsLevel
                     val needleRad = Math.toRadians(needleDeg.toDouble())
                     val tip = Offset(
                         pivot.x + (radius * 0.90f * cos(needleRad)).toFloat(),
@@ -907,12 +1071,36 @@ fun AnalogVuMeterCanvas(
                         cap = StrokeCap.Round
                     )
                     drawCircle(color = colors.trace, radius = 6.dp.toPx(), center = pivot)
+
+                    val ledCount = 20
+                    val ledGap = 3.dp.toPx()
+                    val ledW = (size.width - (ledCount - 1) * ledGap) / ledCount
+                    val ledY = size.height - 8.dp.toPx()
+                    val ledH = 5.dp.toPx()
+                    val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    val activeLeds = (peakLevel * ledCount).toInt()
+                    val offColor = colors.grid.copy(alpha = 0.5f)
+                    for (i in 0 until ledCount) {
+                        val segColor = when {
+                            i >= 16 -> colors.high
+                            i >= 12 -> colors.mid
+                            else -> colors.low
+                        }
+                        drawRoundRect(
+                            color = if (i < activeLeds) segColor else offColor,
+                            topLeft = Offset(i * (ledW + ledGap), ledY),
+                            size = Size(ledW, ledH),
+                            cornerRadius = r
+                        )
+                    }
                 } else {
-                    // 双排 LED 电平条模式（RMS + Peak）
                     val ledCount = 24
-                    val ledW = (size.width - (ledCount - 1) * 3.dp.toPx()) / ledCount
+                    val ledGap = 3.dp.toPx()
+                    val ledW = (size.width - (ledCount - 1) * ledGap) / ledCount
+                    val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                    val offColor = colors.grid.copy(alpha = 0.45f)
                     fun drawSegRow(level: Float, top: Float, h: Float) {
-                        val activeLeds = (level.coerceIn(0f, 1f) * ledCount).toInt()
+                        val activeLeds = (level * ledCount).toInt()
                         for (i in 0 until ledCount) {
                             val segColor = when {
                                 i >= 19 -> colors.high
@@ -920,10 +1108,10 @@ fun AnalogVuMeterCanvas(
                                 else -> colors.low
                             }
                             drawRoundRect(
-                                color = if (i < activeLeds) segColor else colors.grid.copy(alpha = 0.45f),
-                                topLeft = Offset(i * (ledW + 3.dp.toPx()), top),
+                                color = if (i < activeLeds) segColor else offColor,
+                                topLeft = Offset(i * (ledW + ledGap), top),
                                 size = Size(ledW, h),
-                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                cornerRadius = r
                             )
                         }
                     }
@@ -931,58 +1119,55 @@ fun AnalogVuMeterCanvas(
                     drawSegRow(rmsLevel, size.height * 0.34f, rowH)
                     drawSegRow(peakLevel, size.height * 0.64f, rowH)
                 }
-
-                if (!ledBarOnly) {
-                    val ledCount = 20
-                    val ledW = (size.width - (ledCount - 1) * 3.dp.toPx()) / ledCount
-                    val ledY = size.height - 8.dp.toPx()
-                    val activeLeds = (peakLevel.coerceIn(0f, 1f) * ledCount).toInt()
-                    for (i in 0 until ledCount) {
-                        val active = i < activeLeds
-                        val segColor = when {
-                            i >= 16 -> colors.high
-                            i >= 12 -> colors.mid
-                            else -> colors.low
-                        }
-                        drawRoundRect(
-                            color = if (active) segColor else colors.grid.copy(alpha = 0.5f),
-                            topLeft = Offset(i * (ledW + 3.dp.toPx()), ledY),
-                            size = Size(ledW, 5.dp.toPx()),
-                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        )
-                    }
-                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = if (ledBarOnly) "PEAK / RMS METER" else "VU METER",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.trace,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = String.format(Locale.ROOT, "%.1f dBFS", peakDbfs),
-                    style = MonoMetricStyle,
-                    color = if (peakDbfs > -3f) colors.high else colors.peakCap
-                )
-            }
+            VuMeterOverlayHeader(
+                runtime = runtime,
+                ledBarOnly = ledBarOnly,
+                colors = colors
+            )
         }
     }
 }
 
 @Composable
+private fun VuMeterOverlayHeader(
+    runtime: StudioVisualizerRuntime,
+    ledBarOnly: Boolean,
+    colors: VisualizerPaletteColors
+) {
+    runtime.telemetryTick
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = if (ledBarOnly) "PEAK / RMS METER" else "VU METER",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.trace,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = String.format(Locale.ROOT, "%.1f dBFS", runtime.peakDbfs),
+            style = MonoMetricStyle,
+            color = if (runtime.peakDbfs > -3f) colors.high else colors.peakCap
+        )
+    }
+}
+
+@Composable
 fun RadialSpectrumCanvas(
-    bars: List<Float>,
-    rmsLevel: Float,
+    modifier: Modifier = Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
     symmetric: Boolean = false,
     colors: VisualizerPaletteColors,
-    showGrid: Boolean,
-    modifier: Modifier = Modifier
+    showGrid: Boolean = true
 ) {
+    val barsScratch = remember { FloatArray(48) }
+    val density = LocalDensity.current
+    val gridStroke = remember(density) { Stroke(width = with(density) { 1.dp.toPx() }) }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -993,72 +1178,56 @@ fun RadialSpectrumCanvas(
                 .fillMaxSize()
                 .padding(10.dp)
         ) {
+            runtime.drawTick
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = minOf(size.width, size.height) * 0.46f
-            val baseRingR = maxR * (0.42f + rmsLevel.coerceIn(0f, 1f) * 0.06f)
+            val baseRingR = maxR * (0.42f + runtime.smoothedRms.coerceIn(0f, 1f) * 0.06f)
 
             if (showGrid) {
-                drawCircle(
-                    color = colors.grid,
-                    radius = baseRingR,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx())
-                )
-                drawCircle(
-                    color = colors.grid.copy(alpha = 0.6f),
-                    radius = maxR,
-                    center = center,
-                    style = Stroke(width = 1.dp.toPx())
-                )
+                drawCircle(color = colors.grid, radius = baseRingR, center = center, style = gridStroke)
+                drawCircle(color = colors.grid.copy(alpha = 0.6f), radius = maxR, center = center, style = gridStroke)
             }
 
-            val count = bars.size.coerceAtLeast(8)
+            val modBars48 = runtime.barsArrayFor(config.id)
+            val count = AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars48, barsScratch, config.barCount.coerceAtLeast(8), config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            ).coerceAtLeast(1)
             val angleStep = (2.0 * PI) / count
+            val rayWidth = (size.minDimension / (count * 2.2f)).coerceIn(2.dp.toPx(), 6.dp.toPx())
+            val outSpan = maxR - baseRingR
+            val inSpan = baseRingR * 0.45f
+
             for (i in 0 until count) {
-                val amp = bars[i].coerceIn(0.05f, 1f)
+                val amp = barsScratch[i].coerceIn(0.05f, 1f)
                 val angle = -PI / 2.0 + i * angleStep
-                val outLen = (maxR - baseRingR) * amp
-                val inLen = if (symmetric) (baseRingR * 0.45f) * amp else 0f
-                val start = Offset(
-                    center.x + ((baseRingR - inLen) * cos(angle)).toFloat(),
-                    center.y + ((baseRingR - inLen) * sin(angle)).toFloat()
-                )
-                val end = Offset(
-                    center.x + ((baseRingR + outLen) * cos(angle)).toFloat(),
-                    center.y + ((baseRingR + outLen) * sin(angle)).toFloat()
-                )
+                val cosA = cos(angle).toFloat()
+                val sinA = sin(angle).toFloat()
+                val outLen = outSpan * amp
+                val inLen = if (symmetric) inSpan * amp else 0f
+                val start = Offset(center.x + (baseRingR - inLen) * cosA, center.y + (baseRingR - inLen) * sinA)
+                val end = Offset(center.x + (baseRingR + outLen) * cosA, center.y + (baseRingR + outLen) * sinA)
                 val c = when {
                     amp > 0.72f -> colors.high
                     amp > 0.4f -> colors.mid
                     else -> colors.low
                 }
-                drawLine(
-                    color = c,
-                    start = start,
-                    end = end,
-                    strokeWidth = (3.2.dp.toPx()).coerceAtLeast(1.8f),
-                    cap = StrokeCap.Round
-                )
+                drawLine(color = c, start = start, end = end, strokeWidth = rayWidth, cap = StrokeCap.Round)
             }
-
-            drawCircle(
-                color = colors.trace.copy(alpha = 0.22f + rmsLevel * 0.35f),
-                radius = baseRingR * (if (symmetric) 0.45f else 0.72f),
-                center = center
-            )
         }
     }
 }
 
 @Composable
 fun WaveEnvelopeCanvas(
-    envelopeHistory: List<Float>,
+    modifier: Modifier = Modifier,
+    runtime: StudioVisualizerRuntime,
+    gainMultiplier: Float = 1.0f,
     colors: VisualizerPaletteColors,
-    showGrid: Boolean,
-    showLabels: Boolean,
-    peakDbfs: Float,
-    modifier: Modifier = Modifier
+    showGrid: Boolean = true,
+    showLabels: Boolean = true
 ) {
+    val brushCache = remember { CanvasBrushCache() }
+
     Surface(
         color = colors.background,
         shape = RoundedCornerShape(12.dp),
@@ -1070,60 +1239,72 @@ fun WaveEnvelopeCanvas(
                 .padding(10.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
+                runtime.drawTick
                 val midY = size.height / 2f
                 if (showGrid) {
-                    drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = 1.dp.toPx())
-                    drawLine(colors.grid.copy(alpha = 0.5f), Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), strokeWidth = 1.dp.toPx())
-                    drawLine(colors.grid.copy(alpha = 0.5f), Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), strokeWidth = 1.dp.toPx())
+                    val gridStroke = 1.dp.toPx()
+                    val subGrid = colors.grid.copy(alpha = 0.5f)
+                    drawLine(colors.grid, Offset(0f, midY), Offset(size.width, midY), strokeWidth = gridStroke)
+                    drawLine(subGrid, Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), strokeWidth = gridStroke)
+                    drawLine(subGrid, Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), strokeWidth = gridStroke)
                 }
 
-                val count = envelopeHistory.size.coerceAtLeast(1)
+                val count = runtime.envelopeSize
                 val totalSlots = count.coerceAtLeast(64)
                 val stepW = size.width / totalSlots
                 val barW = (stepW * 0.72f).coerceAtLeast(1.5f)
-                val brush = Brush.verticalGradient(
-                    0f to colors.high,
-                    0.5f to colors.low,
-                    1f to colors.high
-                )
+                val brush = brushCache.envelopeBrush(size.width, size.height, colors)
+                val r = CornerRadius(barW / 2f, barW / 2f)
+                val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
 
-                envelopeHistory.forEachIndexed { idx, amp ->
-                    val x = size.width - (envelopeHistory.size - idx) * stepW
-                    if (x < 0f) return@forEachIndexed
-                    val halfH = (midY * 0.88f) * amp.coerceIn(0.03f, 1f)
+                for (idx in 0 until count) {
+                    val x = size.width - (count - idx) * stepW
+                    if (x < 0f) continue
+                    val amp = (runtime.envelopeAt(idx) * gain).coerceIn(0.03f, 1f)
+                    val halfH = (midY * 0.88f) * amp
                     drawRoundRect(
                         brush = brush,
                         topLeft = Offset(x, midY - halfH),
                         size = Size(barW, halfH * 2f),
-                        cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        cornerRadius = r
                     )
                 }
             }
 
             if (showLabels) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("WAVE ENVELOPE", style = MaterialTheme.typography.labelSmall, color = colors.trace)
-                    Text(
-                        String.format(Locale.ROOT, "%.1f dBFS", peakDbfs),
-                        style = MonoMetricStyle,
-                        color = colors.peakCap
-                    )
-                }
+                WaveEnvelopeOverlayHeader(runtime = runtime, colors = colors)
             }
         }
     }
 }
 
 @Composable
-fun AudioTelemetryModuleView(
-    snapshot: BluetoothAudioSnapshot,
-    frame: AudioVisualFrame,
-    colors: VisualizerPaletteColors,
-    modifier: Modifier = Modifier
+private fun WaveEnvelopeOverlayHeader(
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
 ) {
+    runtime.telemetryTick
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("WAVE ENVELOPE", style = MaterialTheme.typography.labelSmall, color = colors.trace)
+        Text(
+            String.format(Locale.ROOT, "%.1f dBFS", runtime.peakDbfs),
+            style = MonoMetricStyle,
+            color = colors.peakCap
+        )
+    }
+}
+
+@Composable
+fun AudioTelemetryModuleView(
+    modifier: Modifier = Modifier,
+    snapshot: BluetoothAudioSnapshot,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
+) {
+    runtime.telemetryTick
     val codec = snapshot.activeCodec
     val srcAnalysis = codec?.let {
         CodecTranslator.analyzeSrcMatch(snapshot.sourceSampleRateHz, it.sampleRate)
@@ -1152,7 +1333,7 @@ fun AudioTelemetryModuleView(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = String.format(Locale.ROOT, "PEAK %.1f dBFS", frame.peakDbfs),
+                    text = String.format(Locale.ROOT, "PEAK %.1f dBFS", runtime.peakDbfs),
                     style = MonoMetricStyle,
                     color = colors.peakCap
                 )
@@ -1194,7 +1375,7 @@ fun AudioTelemetryModuleView(
                     color = Color(0xFF94A3B8)
                 )
                 LinearProgressIndicator(
-                    progress = { frame.rmsLevel.coerceIn(0f, 1f) },
+                    progress = { runtime.smoothedRms.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp),

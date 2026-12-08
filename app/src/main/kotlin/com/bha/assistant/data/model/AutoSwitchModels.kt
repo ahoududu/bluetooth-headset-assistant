@@ -25,7 +25,17 @@ data class AudioFxSettings(
     val loudnessEnabled: Boolean = false,
     val loudnessGainMb: Int = 600,
     val useDynamicsProcessing: Boolean = true
-)
+) {
+    fun sanitized(): AudioFxSettings {
+        val safeBands = List(5) { idx ->
+            customBandsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+        }
+        return copy(
+            customBandsDb = safeBands,
+            loudnessGainMb = loudnessGainMb.coerceIn(0, 1500)
+        )
+    }
+}
 
 /**
  * 针对单个蓝牙设备（按 MAC 地址区分）的自动切换规则。
@@ -47,7 +57,15 @@ data class DeviceAutoRule(
     val twoStepSwitch: Boolean = false,
     val eqPreset: EqPreset? = null,
     val loudnessEnabled: Boolean? = null
-)
+) {
+    fun sanitized(): DeviceAutoRule = copy(
+        mac = mac.trim(),
+        deviceName = deviceName.trim().ifBlank { mac.trim() },
+        codecName = codecName.trim(),
+        executionDelayMs = executionDelayMs.coerceIn(500L, 15_000L),
+        targetVolumePercent = targetVolumePercent?.coerceIn(0, 100)
+    )
+}
 
 /**
  * 按前台应用包名触发的编码切换规则（需 UsageStats 权限）。
@@ -64,7 +82,13 @@ data class AppCodecProfile(
     val channelMode: Int = 0,
     val codecSpecific1: Long = 0L,
     val codecSpecific2: Long = 0L
-)
+) {
+    fun sanitized(): AppCodecProfile = copy(
+        packageName = packageName.trim(),
+        appName = appName.trim().ifBlank { packageName.trim() },
+        codecName = codecName.trim()
+    )
+}
 
 /**
  * 规则备份导出与导入结构。
@@ -91,4 +115,8 @@ data class GlobalSettings(
     val earProtectionEnabled: Boolean = false,
     val earProtectionMaxVolumePercent: Int = 55,
     val externalControlEnabled: Boolean = false
-)
+) {
+    fun sanitized(): GlobalSettings = copy(
+        earProtectionMaxVolumePercent = earProtectionMaxVolumePercent.coerceIn(15, 95)
+    )
+}

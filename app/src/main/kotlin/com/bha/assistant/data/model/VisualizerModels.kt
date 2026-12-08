@@ -129,12 +129,12 @@ enum class WidgetVisualizerStyle(val label: String) {
  * 桌面频谱小组件实时刷新率档位（仅亮屏且音乐播放时启用高频渲染）。
  */
 @Serializable
-enum class WidgetRefreshMode(val label: String, val intervalMs: Long) {
-    ULTRA_30HZ("高刷 30Hz", 33L),
-    HIGH_20HZ("流畅 20Hz", 50L),
-    SMOOTH_12HZ("均衡 12Hz", 80L),
-    BALANCED_6HZ("省电 6Hz", 160L),
-    ECO_2HZ("超省电 2Hz", 500L)
+enum class WidgetRefreshMode(val label: String, val shortLabel: String, val intervalMs: Long) {
+    ULTRA_30HZ("高刷 30Hz", "30Hz", 33L),
+    HIGH_20HZ("流畅 20Hz", "20Hz", 50L),
+    SMOOTH_12HZ("均衡 12Hz", "12Hz", 80L),
+    BALANCED_6HZ("省电 6Hz", "6Hz", 160L),
+    ECO_2HZ("超省电 2Hz", "2Hz", 500L)
 }
 
 /**
@@ -181,6 +181,23 @@ data class VisualizerModuleConfig(
         val denom = legacyGridColumns.coerceIn(1, 3)
         return ((widthSpan.coerceIn(1, denom) * 12) / denom).coerceIn(3, 12)
     }
+
+    fun sanitized(): VisualizerModuleConfig {
+        val safeMin = minFreqHz.coerceIn(50, 17_900)
+        val safeMax = maxFreqHz.coerceIn(safeMin + 100, 18_000)
+        return copy(
+            widthSpan = widthSpan.coerceIn(1, 3),
+            widthCols12 = if (widthCols12 == 0) 0 else widthCols12.coerceIn(3, 12),
+            heightDp = heightDp.coerceIn(VisualizerLayoutOps.MIN_HEIGHT_DP, VisualizerLayoutOps.MAX_HEIGHT_DP),
+            barCount = barCount.coerceIn(16, 48),
+            gainMultiplier = gainMultiplier.coerceIn(0.3f, 2.5f),
+            smoothingFactor = smoothingFactor.coerceIn(0.1f, 0.92f),
+            peakDecaySpeed = peakDecaySpeed.coerceIn(0.3f, 2.5f),
+            minFreqHz = safeMin,
+            maxFreqHz = safeMax,
+            lineWidthDp = lineWidthDp.coerceIn(1.0f, 5.0f)
+        )
+    }
 }
 
 /**
@@ -194,7 +211,12 @@ data class VisualizerWorkspaceConfig(
     val desktopWidgetPalette: VisualizerPalette = VisualizerPalette.CYBER_CYAN,
     val desktopRefreshMode: WidgetRefreshMode = WidgetRefreshMode.HIGH_20HZ,
     val studioFpsMode: StudioFpsMode = StudioFpsMode.FPS_90
-)
+) {
+    fun sanitized(): VisualizerWorkspaceConfig = copy(
+        gridColumns = gridColumns.coerceIn(1, 3),
+        modules = modules.map { it.sanitized() }
+    )
+}
 
 object VisualizerPresets {
 

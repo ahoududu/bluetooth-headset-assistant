@@ -9,6 +9,7 @@ import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * 设备重启或应用覆盖安装后自动恢复蓝牙编码后台守护服务。
@@ -24,9 +25,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val settings = app.settingsRepository.getSettingsSnapshot()
-                if (settings.backgroundServiceEnabled && PermissionHelper.hasBluetoothPermission(context)) {
-                    CodecAutoSwitchService.start(context)
+                withTimeout(4_000L) {
+                    val settings = app.settingsRepository.getSettingsSnapshot()
+                    if (settings.backgroundServiceEnabled && PermissionHelper.hasBluetoothPermission(context)) {
+                        CodecAutoSwitchService.start(context)
+                    }
                 }
             } finally {
                 pendingResult.finish()

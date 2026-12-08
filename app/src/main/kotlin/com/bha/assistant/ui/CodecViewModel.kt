@@ -31,11 +31,15 @@ import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -62,6 +66,15 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _draftConfig = MutableStateFlow<CodecPresetRequest?>(null)
     val draftConfig: StateFlow<CodecPresetRequest?> = _draftConfig.asStateFlow()
+    private val _instantSwitch = MutableStateFlow(true)
+    val instantSwitch: StateFlow<Boolean> = _instantSwitch.asStateFlow()
+    private var isDraftDirty = false
+    private var lastObservedDeviceAddress: String? = null
+    private var draftReconcileJob: Job? = null
+
+    private val audioFxMutex = Mutex()
+    private var lastFxPreviewAtMs: Long = 0L
+    private var fxPreviewJob: Job? = null
 
     private val _connectedDeviceItems = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val connectedDeviceItems: StateFlow<List<Pair<String, String>>> = _connectedDeviceItems.asStateFlow()
@@ -70,38 +83,52 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             snapshot.collect { snap ->
                 syncConnectedList()
+                val deviceAddr = snap.device?.address
+                val deviceChanged = deviceAddr != lastObservedDeviceAddress
+                lastObservedDeviceAddress = deviceAddr
                 val active = snap.activeCodec
-                if (active != null && _draftConfig.value == null) {
-                    _draftConfig.value = CodecPresetRequest(
-                        codecType = active.codecType,
-                        sampleRate = active.sampleRate,
-                        bitsPerSample = active.bitsPerSample,
-                        channelMode = active.channelMode,
-                        codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
-                            active.codecName,
-                            active.codecSpecific1
-                        ),
-                        codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
-                            active.codecName,
-                            active.codecSpecific2
-                        )
-                    )
-                } else if (active == null) {
+                if (active == null) {
                     _draftConfig.value = null
+                    isDraftDirty = false
+                } else if (_instantSwitch.value || !isDraftDirty || deviceChanged || _draftConfig.value == null) {
+                    _draftConfig.value = activeToDraftRequest(active)
+                    isDraftDirty = false
                 }
             }
         }
     }
 
+    private fun activeToDraftRequest(active: com.bha.assistant.data.model.ActiveCodecInfo): CodecPresetRequest =
+        CodecPresetRequest(
+            codecType = active.codecType,
+            sampleRate = active.sampleRate,
+            bitsPerSample = active.bitsPerSample,
+            channelMode = active.channelMode,
+            codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
+                active.codecName,
+                active.codecSpecific1
+            ),
+            codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
+                active.codecName,
+                active.codecSpecific2
+            )
+        )
+
     fun onAppStartOrResume() {
         val ctx = getApplication<Application>()
         if (PermissionHelper.hasBluetoothPermission(ctx)) {
             bluetoothRepo.initializeIfPermitted()
-            if (settings.value.backgroundServiceEnabled) {
-                CodecAutoSwitchService.start(ctx)
+            viewModelScope.launch {
+                val persistedSettings = settingsRepo.getSettingsSnapshot()
+                if (persistedSettings.backgroundServiceEnabled) {
+                    CodecAutoSwitchService.start(ctx)
+                }
             }
         }
     }
+
+    suspend fun awaitBluetoothReady(timeoutMs: Long = 1800L): Boolean =
+        bluetoothRepo.awaitReadyForCommand(timeoutMs)
 
     fun refreshNow() {
         bluetoothRepo.refreshCodecStatus()
@@ -122,7 +149,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectActiveDevice(address: String) {
-        _draftConfig.value = null
+        isDraftDirty = false
         bluetoothRepo.selectActiveDevice(address)
     }
 
@@ -134,6 +161,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothRepo.onCdmAssociationCompleted(device)
     }
 
+    fun onCdmAssociationCancelled() {
+        bluetoothRepo.onCdmAssociationCancelled()
+    }
+
     fun getAssociatedMacs(): Set<String> =
         bluetoothRepo.companionAuthHelper.getAssociatedMacs()
 
@@ -141,110 +172,120 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothRepo.emitStatusMessage(message)
     }
 
+    fun setInstantSwitch(enabled: Boolean) {
+        _instantSwitch.value = enabled
+        if (enabled) {
+            resetDraftToActive()
+        }
+    }
+
     fun selectDraftCodec(codecType: Int, applyImmediately: Boolean) {
         val currentActive = snapshot.value.activeCodec
         val cap = snapshot.value.deviceSupportedCodecs.firstOrNull { it.codecType == codecType }
         val newDraft = if (currentActive != null && currentActive.codecType == codecType) {
-            CodecPresetRequest(
-                codecType = currentActive.codecType,
-                sampleRate = currentActive.sampleRate,
-                bitsPerSample = currentActive.bitsPerSample,
-                channelMode = currentActive.channelMode,
-                codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
-                    currentActive.codecName,
-                    currentActive.codecSpecific1
-                ),
-                codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
-                    currentActive.codecName,
-                    currentActive.codecSpecific2
-                )
-            )
+            activeToDraftRequest(currentActive)
         } else {
             CodecPresetRequest(
                 codecType = codecType,
                 sampleRate = cap?.sampleRates?.firstOrNull() ?: 0,
                 bitsPerSample = cap?.bitsPerSample?.firstOrNull() ?: 0,
                 channelMode = cap?.channelModes?.firstOrNull() ?: 0,
-                codecSpecific1 = 0L
+                codecSpecific1 = 0L,
+                codecSpecific2 = 0L
             )
         }
         _draftConfig.value = newDraft
         if (applyImmediately) {
-            bluetoothRepo.applyCodec(CodecPresetRequest(codecType = codecType))
+            applyRequestAndReconcile(newDraft)
+        } else {
+            draftReconcileJob?.cancel()
+            isDraftDirty = true
         }
     }
 
-    fun updateDraftSampleRate(sampleRate: Int, applyImmediately: Boolean = false) {
+    private fun updateDraftField(
+        applyImmediately: Boolean,
+        transform: (CodecPresetRequest) -> CodecPresetRequest
+    ) {
         val base = _draftConfig.value ?: return
-        val updated = base.copy(sampleRate = sampleRate)
+        val updated = transform(base)
         _draftConfig.value = updated
         if (applyImmediately) {
-            bluetoothRepo.applyCodec(base.copy(sampleRate = sampleRate))
+            applyRequestAndReconcile(updated)
+        } else {
+            draftReconcileJob?.cancel()
+            isDraftDirty = true
         }
     }
 
-    fun updateDraftBitsPerSample(bitsPerSample: Int, applyImmediately: Boolean = false) {
-        val base = _draftConfig.value ?: return
-        val updated = base.copy(bitsPerSample = bitsPerSample)
-        _draftConfig.value = updated
-        if (applyImmediately) {
-            bluetoothRepo.applyCodec(base.copy(bitsPerSample = bitsPerSample))
+    private fun applyRequestAndReconcile(
+        request: CodecPresetRequest,
+        isAutoSwitch: Boolean = false,
+        twoStepOverride: Boolean? = null
+    ) {
+        draftReconcileJob?.cancel()
+        isDraftDirty = false
+        val applied = bluetoothRepo.applyCodec(
+            request = request,
+            isAutoSwitch = isAutoSwitch,
+            twoStepOverride = twoStepOverride
+        )
+        if (!applied) {
+            resetDraftToActive()
+        } else {
+            scheduleDraftReconcileWithActive()
         }
     }
 
-    fun updateDraftChannelMode(channelMode: Int, applyImmediately: Boolean = false) {
-        val base = _draftConfig.value ?: return
-        val updated = base.copy(channelMode = channelMode)
-        _draftConfig.value = updated
-        if (applyImmediately) {
-            bluetoothRepo.applyCodec(base.copy(channelMode = channelMode))
+    private fun scheduleDraftReconcileWithActive() {
+        draftReconcileJob?.cancel()
+        draftReconcileJob = viewModelScope.launch {
+            delay(350L)
+            bluetoothRepo.refreshCodecStatus()
+            if (_instantSwitch.value || !isDraftDirty) {
+                val active = snapshot.value.activeCodec
+                _draftConfig.value = active?.let(::activeToDraftRequest)
+                isDraftDirty = false
+            }
         }
     }
 
-    fun updateDraftCodecSpecific1(codecSpecific1: Long, applyImmediately: Boolean = false) {
-        val base = _draftConfig.value ?: return
-        val updated = base.copy(codecSpecific1 = codecSpecific1)
-        _draftConfig.value = updated
-        if (applyImmediately) {
-            bluetoothRepo.applyCodec(base.copy(codecSpecific1 = codecSpecific1))
-        }
-    }
+    fun updateDraftSampleRate(sampleRate: Int, applyImmediately: Boolean = false) =
+        updateDraftField(applyImmediately) { it.copy(sampleRate = sampleRate) }
 
-    fun updateDraftCodecSpecific2(codecSpecific2: Long, applyImmediately: Boolean = false) {
-        val base = _draftConfig.value ?: return
-        val updated = base.copy(codecSpecific2 = codecSpecific2)
-        _draftConfig.value = updated
-        if (applyImmediately) {
-            bluetoothRepo.applyCodec(base.copy(codecSpecific2 = codecSpecific2))
-        }
-    }
+    fun updateDraftBitsPerSample(bitsPerSample: Int, applyImmediately: Boolean = false) =
+        updateDraftField(applyImmediately) { it.copy(bitsPerSample = bitsPerSample) }
+
+    fun updateDraftChannelMode(channelMode: Int, applyImmediately: Boolean = false) =
+        updateDraftField(applyImmediately) { it.copy(channelMode = channelMode) }
+
+    fun updateDraftCodecSpecific1(codecSpecific1: Long, applyImmediately: Boolean = false) =
+        updateDraftField(applyImmediately) { it.copy(codecSpecific1 = codecSpecific1) }
+
+    fun updateDraftCodecSpecific2(codecSpecific2: Long, applyImmediately: Boolean = false) =
+        updateDraftField(applyImmediately) { it.copy(codecSpecific2 = codecSpecific2) }
 
     fun applyQuickPreset(preset: CodecQuickPreset) {
-        bluetoothRepo.applyQuickPreset(preset)
-        _draftConfig.value = null
+        draftReconcileJob?.cancel()
+        isDraftDirty = false
+        val applied = bluetoothRepo.applyQuickPreset(preset)
+        if (!applied) {
+            resetDraftToActive()
+        } else {
+            scheduleDraftReconcileWithActive()
+        }
     }
 
     fun resetDraftToActive() {
-        val active = snapshot.value.activeCodec ?: return
-        _draftConfig.value = CodecPresetRequest(
-            codecType = active.codecType,
-            sampleRate = active.sampleRate,
-            bitsPerSample = active.bitsPerSample,
-            channelMode = active.channelMode,
-            codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
-                active.codecName,
-                active.codecSpecific1
-            ),
-            codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
-                active.codecName,
-                active.codecSpecific2
-            )
-        )
+        draftReconcileJob?.cancel()
+        isDraftDirty = false
+        val active = snapshot.value.activeCodec
+        _draftConfig.value = active?.let(::activeToDraftRequest)
     }
 
     fun applyDraftBatch() {
         val draft = _draftConfig.value ?: return
-        bluetoothRepo.applyCodec(draft)
+        applyRequestAndReconcile(draft)
     }
 
     fun setMediaVolume(percent: Int) {
@@ -257,13 +298,13 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         twoStepSwitch: Boolean,
         eqPreset: EqPreset? = null,
         loudnessEnabled: Boolean? = null
-    ) {
+    ): Boolean {
         val snap = snapshot.value
-        val dev = snap.device ?: return
+        val dev = snap.device ?: return false
         val draft = _draftConfig.value
         val active = snap.activeCodec
 
-        val codecType = draft?.codecType ?: active?.codecType ?: return
+        val codecType = draft?.codecType ?: active?.codecType ?: return false
         val codecName = snap.deviceSupportedCodecs
             .firstOrNull { it.codecType == codecType }?.codecName
             ?: active?.codecName
@@ -295,6 +336,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.upsertRule(rule)
         }
+        return true
     }
 
     fun upsertRule(rule: DeviceAutoRule) {
@@ -317,7 +359,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyRuleNow(rule: DeviceAutoRule) {
         rule.targetVolumePercent?.let { bluetoothRepo.setMediaVolumePercent(it) }
-        bluetoothRepo.applyCodec(
+        applyRequestAndReconcile(
             request = CodecPresetRequest(
                 codecType = rule.codecType,
                 sampleRate = rule.sampleRate,
@@ -462,12 +504,31 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun previewAudioFxSettings(preview: AudioFxSettings) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastFxPreviewAtMs < 75L) return
+        lastFxPreviewAtMs = now
+        fxPreviewJob?.cancel()
+        fxPreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            audioFxMutex.withLock {
+                audioFxManager.applySettings(preview)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                bluetoothRepo.syncAudioFxAndSpatializerState()
+            }
+        }
+    }
+
     fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings) {
-        viewModelScope.launch {
-            settingsRepo.updateAudioFxSettings(transform)
-            val updated = settingsRepo.getAudioFxSettingsSnapshot()
-            audioFxManager.applySettings(updated)
-            bluetoothRepo.syncAudioFxAndSpatializerState()
+        fxPreviewJob?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            audioFxMutex.withLock {
+                val updated = settingsRepo.updateAudioFxSettings(transform)
+                audioFxManager.applySettings(updated)
+            }
+            withContext(Dispatchers.Main.immediate) {
+                bluetoothRepo.syncAudioFxAndSpatializerState()
+            }
         }
     }
 
@@ -507,7 +568,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         refreshMode: WidgetRefreshMode = visualizerConfig.value.desktopRefreshMode
     ) {
         viewModelScope.launch {
-            settingsRepo.updateVisualizerConfig {
+            val updatedCfg = settingsRepo.updateVisualizerConfig {
                 it.copy(
                     desktopWidgetStyle = style,
                     desktopWidgetPalette = palette,
@@ -517,8 +578,9 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             AudioVisualizerWidgetProvider.updateAll(
                 context = getApplication(),
                 snapshot = snapshot.value,
-                frame = null,
-                forceFull = true
+                frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                forceFull = true,
+                wsConfigOverride = updatedCfg
             )
             bluetoothRepo.emitStatusMessage("已同步桌面频谱设置：${style.label} · ${refreshMode.label}")
         }
@@ -529,7 +591,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         studioFpsMode: StudioFpsMode? = null
     ) {
         viewModelScope.launch {
-            settingsRepo.updateVisualizerConfig { cur ->
+            val updatedCfg = settingsRepo.updateVisualizerConfig { cur ->
                 cur.copy(
                     desktopRefreshMode = desktopRefreshMode ?: cur.desktopRefreshMode,
                     studioFpsMode = studioFpsMode ?: cur.studioFpsMode
@@ -539,8 +601,9 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 AudioVisualizerWidgetProvider.updateAll(
                     context = getApplication(),
                     snapshot = snapshot.value,
-                    frame = null,
-                    forceFull = true
+                    frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                    forceFull = true,
+                    wsConfigOverride = updatedCfg
                 )
                 bluetoothRepo.emitStatusMessage("桌面频谱刷新率已调整为：${desktopRefreshMode.label}")
             } else if (studioFpsMode != null) {

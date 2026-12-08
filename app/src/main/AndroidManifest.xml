@@ -84,16 +84,24 @@
             </intent-filter>
         </receiver>
 
+        <!-- Exported without custom signature permission for Tasker/MacroDroid/Xiaomi automation compatibility;
+             guarded at runtime by opt-in GlobalSettings.externalControlEnabled (default false). -->
         <receiver
             android:name=".receiver.ExternalCommandReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="com.bha.assistant.action.APPLY_PRESET" />
                 <action android:name="com.bha.assistant.action.APPLY_DEVICE_RULE" />
                 <action android:name="com.bha.assistant.action.SET_EQ_PRESET" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <service
             android:name=".service.CodecQuickTileService"

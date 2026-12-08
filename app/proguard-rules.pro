@@ -1,28 +1,31 @@
 # Keep Kotlin Serialization runtime, serializers, and @Serializable models/enums
 -keepattributes *Annotation*,InnerClasses,Signature,EnclosingMethod
--keepclassmembers class kotlinx.serialization.json.** { *; }
--keepclasseswithmembers class com.bha.assistant.data.model.** {
+-keepclasseswithmembers,includedescriptorclasses class com.bha.assistant.data.model.** {
     public *;
     synthetic *;
 }
--keep class com.bha.assistant.data.model.** { *; }
+-keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
+-keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
 -keepclassmembers enum com.bha.assistant.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
 
-# Keep reflection targets for A2DP hidden/system APIs and AudioFlinger ServiceManager
+# CompanionDeviceManager callback overrides on API 29..37
+-keepclassmembers class * extends android.companion.CompanionDeviceManager$Callback {
+    public void onAssociationPending(android.content.IntentSender);
+    public void onAssociationCreated(android.companion.AssociationInfo);
+    public void onDeviceFound(android.content.IntentSender);
+    public void onFailure(java.lang.CharSequence);
+}
+
+# Suppress R8 missing-class warnings for hidden Android framework APIs accessed by reflection
 -dontwarn android.os.ServiceManager
 -dontwarn android.bluetooth.**
--keepclassmembers class android.bluetooth.BluetoothA2dp { *; }
--keepclassmembers class android.bluetooth.BluetoothCodecConfig { *; }
--keepclassmembers class android.bluetooth.BluetoothCodecConfig$Builder { *; }
--keepclassmembers class android.bluetooth.BluetoothDevice { *; }
--keepclassmembers class android.os.ServiceManager { *; }
 
-# Keep Manifest-registered entry points, services, receivers, and AppWidgets
--keep class com.bha.assistant.BluetoothHeadsetAssistantApp { *; }
--keep class com.bha.assistant.MainActivity { *; }
--keep class com.bha.assistant.service.** { *; }
--keep class com.bha.assistant.receiver.** { *; }
--keep class com.bha.assistant.widget.** { *; }
+# Keep Manifest-registered Android components
+-keep public class * extends android.app.Application
+-keep public class * extends android.app.Activity
+-keep public class * extends android.app.Service
+-keep public class * extends android.content.BroadcastReceiver
+-keep public class * extends android.appwidget.AppWidgetProvider

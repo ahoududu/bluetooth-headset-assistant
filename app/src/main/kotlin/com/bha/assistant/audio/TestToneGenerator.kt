@@ -8,11 +8,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.exp
@@ -45,6 +47,8 @@ class TestToneGenerator {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playJob: Job? = null
+    private var beepJob: Job? = null
+    private val sessionCounter = AtomicLong(0L)
 
     private val _state = MutableStateFlow(TestToneState())
     val state: StateFlow<TestToneState> = _state.asStateFlow()
@@ -55,7 +59,8 @@ class TestToneGenerator {
         bitDepth: Int,
         gain: Float
     ) {
-        stop()
+        val mySession = sessionCounter.incrementAndGet()
+        val prevJob = playJob
         val safeRate = sampleRateHz.coerceIn(44_100, 192_000)
         val safeBits = if (bitDepth == 16) 16 else 24
         val safeGain = gain.coerceIn(0.03f, 0.75f)
@@ -68,7 +73,9 @@ class TestToneGenerator {
         )
 
         playJob = scope.launch {
-            runStreamingTrack(signalType, safeRate, safeBits, safeGain)
+            prevJob?.cancelAndJoin()
+            if (!isActive || sessionCounter.get() != mySession) return@launch
+            runStreamingTrack(mySession, signalType, safeRate, safeBits)
         }
     }
 
@@ -77,18 +84,19 @@ class TestToneGenerator {
     }
 
     fun stop() {
+        sessionCounter.incrementAndGet()
         playJob?.cancel()
         playJob = null
         _state.value = _state.value.copy(isPlaying = false)
     }
 
     private suspend fun kotlinx.coroutines.CoroutineScope.runStreamingTrack(
+        sessionId: Long,
         signalType: TestSignalType,
         sampleRateHz: Int,
-        bitDepth: Int,
-        initialGain: Float
+        bitDepth: Int
     ) {
-        val encoding = if (bitDepth == 16) {
+        val requestedEncoding = if (bitDepth == 16) {
             AudioFormat.ENCODING_PCM_16BIT
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             AudioFormat.ENCODING_PCM_24BIT_PACKED
@@ -96,24 +104,22 @@ class TestToneGenerator {
             AudioFormat.ENCODING_PCM_FLOAT
         }
 
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRateHz,
-            AudioFormat.CHANNEL_OUT_STEREO,
-            encoding
-        ).coerceAtLeast(4096)
-
-        val actualEncoding: Int
         val track = runCatching {
-            buildAudioTrack(sampleRateHz, encoding, minBuf * 2)
+            val bufBytes = computeAlignedBufferBytes(sampleRateHz, requestedEncoding)
+            buildAudioTrack(sampleRateHz, requestedEncoding, bufBytes)
         }.getOrNull() ?: runCatching {
-            buildAudioTrack(sampleRateHz, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
+            val fallbackBufBytes = computeAlignedBufferBytes(sampleRateHz, AudioFormat.ENCODING_PCM_16BIT)
+            buildAudioTrack(sampleRateHz, AudioFormat.ENCODING_PCM_16BIT, fallbackBufBytes)
         }.getOrNull()
 
-        if (track == null) {
-            _state.value = _state.value.copy(isPlaying = false)
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track?.release() }
+            if (sessionCounter.get() == sessionId) {
+                _state.value = _state.value.copy(isPlaying = false)
+            }
             return
         }
-        actualEncoding = track.audioFormat
+        val actualEncoding = track.audioFormat
 
         val framesPerChunk = (sampleRateHz / 25).coerceIn(1024, 8192)
         val synthState = SynthesisState()
@@ -123,7 +129,7 @@ class TestToneGenerator {
 
         try {
             track.play()
-            while (isActive) {
+            while (isActive && sessionCounter.get() == sessionId) {
                 val curGain = _state.value.gain.coerceIn(0.03f, 0.75f)
                 val stereo = generateStereoSamples(
                     type = signalType,
@@ -132,7 +138,7 @@ class TestToneGenerator {
                     gain = curGain,
                     state = synthState
                 )
-                when (actualEncoding) {
+                val written = when (actualEncoding) {
                     AudioFormat.ENCODING_PCM_16BIT -> {
                         for (i in stereo.indices) {
                             shortBuf[i] = (stereo[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
@@ -155,6 +161,7 @@ class TestToneGenerator {
                         track.write(byte24Buf, 0, byte24Buf.size, AudioTrack.WRITE_BLOCKING)
                     }
                 }
+                if (written < 0) break
             }
         } catch (_: Throwable) {
             // 退出播放或释放时忽略中断
@@ -162,10 +169,19 @@ class TestToneGenerator {
             runCatching { track.pause() }
             runCatching { track.flush() }
             runCatching { track.release() }
-            if (initialGain >= 0f) {
+            if (sessionCounter.get() == sessionId) {
                 _state.value = _state.value.copy(isPlaying = false)
             }
         }
+    }
+
+    private fun computeAlignedBufferBytes(sampleRateHz: Int, encoding: Int): Int {
+        val sysMin = AudioTrack.getMinBufferSize(
+            sampleRateHz,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            encoding
+        )
+        return alignStereoBufferBytes(encoding, sysMin)
     }
 
     private fun buildAudioTrack(sampleRateHz: Int, encoding: Int, bufferBytes: Int): AudioTrack {
@@ -192,7 +208,9 @@ class TestToneGenerator {
      * 播放短促清脆的 1200Hz 校准脉冲音（用于视听同步延迟校准测试）。
      */
     fun playCalibrationBeep() {
-        scope.launch {
+        val prevBeep = beepJob
+        beepJob = scope.launch {
+            prevBeep?.cancelAndJoin()
             val sr = 48_000
             val frames = (sr * 0.032).toInt()
             val samples = ShortArray(frames)
@@ -246,6 +264,19 @@ class TestToneGenerator {
     }
 
     companion object {
+        fun alignStereoBufferBytes(encoding: Int, systemMinBytes: Int): Int {
+            val frameBytes = when (encoding) {
+                AudioFormat.ENCODING_PCM_24BIT_PACKED -> 6
+                AudioFormat.ENCODING_PCM_FLOAT -> 8
+                else -> 4
+            }
+            val baseMin = (if (systemMinBytes > 0) systemMinBytes else 4096)
+                .coerceAtLeast(frameBytes * 1024)
+            val target = baseMin * 2
+            val rem = target % frameBytes
+            return if (rem == 0) target else target + (frameBytes - rem)
+        }
+
         /**
          * 纯 DSP 立体声交织样本生成函数（便于单元测试检验频率、单声道隔离与反相）。
          */

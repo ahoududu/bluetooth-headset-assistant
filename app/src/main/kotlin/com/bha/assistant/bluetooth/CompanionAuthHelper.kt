@@ -1,6 +1,7 @@
 package com.bha.assistant.bluetooth
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
@@ -14,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
+import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /**
@@ -36,14 +38,18 @@ class CompanionAuthHelper(private val context: Context) {
     fun getAssociatedMacs(): Set<String> {
         val manager = companionManager ?: return emptySet()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            manager.myAssociations
-                .mapNotNull { it.deviceMacAddress?.toString()?.lowercase(Locale.ROOT) }
-                .toSet()
+            runCatching {
+                manager.myAssociations
+                    .mapNotNull { it.deviceMacAddress?.toString()?.lowercase(Locale.ROOT) }
+                    .toSet()
+            }.getOrDefault(emptySet())
         } else {
             @Suppress("DEPRECATION")
-            manager.associations
-                .map { it.lowercase(Locale.ROOT) }
-                .toSet()
+            runCatching {
+                manager.associations
+                    .map { it.lowercase(Locale.ROOT) }
+                    .toSet()
+            }.getOrDefault(emptySet())
         }
     }
 
@@ -57,11 +63,13 @@ class CompanionAuthHelper(private val context: Context) {
     }
 
     /**
-     * 针对特定蓝牙设备发起伴侣设备关联请求，并在收到 IntentSender 后通过系统弹窗引导用户确认。
+     * 针对特定蓝牙设备发起伴侣设备关联请求，并在收到 IntentSender 或自动关联回调时通知上层。
      */
+    @SuppressLint("MissingPermission")
     fun requestAssociation(
         device: BluetoothDevice,
         launcher: ActivityResultLauncher<IntentSenderRequest>,
+        onAutoAssociated: (BluetoothDevice?) -> Unit = {},
         onError: (String) -> Unit
     ) {
         val manager = companionManager
@@ -70,24 +78,38 @@ class CompanionAuthHelper(private val context: Context) {
             return
         }
 
-        val filter = BluetoothDeviceFilter.Builder()
-            .setAddress(device.address)
-            .build()
+        val addr = device.address
+        if (addr.isNullOrBlank() || !BluetoothAdapter.checkBluetoothAddress(addr)) {
+            onError("蓝牙设备 MAC 地址无效，无法发起伴侣设备授权")
+            return
+        }
 
-        val request = AssociationRequest.Builder()
-            .addDeviceFilter(filter)
-            .setSingleDevice(true)
-            .build()
+        runCatching {
+            val filter = BluetoothDeviceFilter.Builder()
+                .setAddress(addr)
+                .build()
 
-        manager.associate(
-            request,
-            object : CompanionDeviceManager.Callback() {
+            val request = AssociationRequest.Builder()
+                .addDeviceFilter(filter)
+                .setSingleDevice(true)
+                .build()
+
+            val callback = object : CompanionDeviceManager.Callback() {
                 override fun onAssociationPending(intentSender: IntentSender) {
                     runCatching {
                         launcher.launch(IntentSenderRequest.Builder(intentSender).build())
                     }.onFailure { err ->
                         onError(err.localizedMessage ?: "无法拉起伴侣设备授权弹窗")
                     }
+                }
+
+                override fun onAssociationCreated(associationInfo: AssociationInfo) {
+                    val linked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        associationInfo.associatedDevice?.bluetoothDevice ?: device
+                    } else {
+                        device
+                    }
+                    onAutoAssociated(linked)
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -98,9 +120,16 @@ class CompanionAuthHelper(private val context: Context) {
                 override fun onFailure(error: CharSequence?) {
                     onError(error?.toString() ?: "伴侣设备关联请求失败")
                 }
-            },
-            Handler(Looper.getMainLooper())
-        )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                manager.associate(request, ContextCompat.getMainExecutor(context), callback)
+            } else {
+                manager.associate(request, callback, Handler(Looper.getMainLooper()))
+            }
+        }.onFailure { err ->
+            onError(err.localizedMessage ?: "发起伴侣设备关联失败")
+        }
     }
 
     /**
@@ -114,7 +143,12 @@ class CompanionAuthHelper(private val context: Context) {
                 CompanionDeviceManager.EXTRA_ASSOCIATION,
                 AssociationInfo::class.java
             )
+            @Suppress("DEPRECATION")
             info?.associatedDevice?.bluetoothDevice
+                ?: data.getParcelableExtra(
+                    CompanionDeviceManager.EXTRA_DEVICE,
+                    BluetoothDevice::class.java
+                )
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             @Suppress("DEPRECATION")
             data.getParcelableExtra(

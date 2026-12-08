@@ -325,6 +325,22 @@ object CodecTranslator {
         return ref to false
     }
 
+    fun sampleRateShortNameFromHz(sampleRateHz: Int): String = when (sampleRateHz) {
+        44100 -> "44.1k"
+        48000 -> "48k"
+        88200 -> "88.2k"
+        96000 -> "96k"
+        176400 -> "176.4k"
+        192000 -> "192k"
+        else -> if (sampleRateHz > 0) "${sampleRateHz / 1000}k" else "-"
+    }
+
+    fun isHiResSampleRate(sampleRateMask: Int): Boolean =
+        sampleRateMask == CodecConstants.SAMPLE_RATE_88200 ||
+            sampleRateMask == CodecConstants.SAMPLE_RATE_96000 ||
+            sampleRateMask == CodecConstants.SAMPLE_RATE_176400 ||
+            sampleRateMask == CodecConstants.SAMPLE_RATE_192000
+
     /**
      * 合并 Alternative Method 回填逻辑后的实际待下发请求。
      */
@@ -484,6 +500,67 @@ object CodecTranslator {
                 )
             }
         }
+    }
+
+    /**
+     * 判定当前实际生效编码是否命中某个一键场景预设（同一时刻最多返回 1 个精确命中项）。
+     */
+    fun resolveMatchedPreset(
+        deviceCodecs: List<CodecCapability>,
+        activeCodec: ActiveCodecInfo?
+    ): CodecQuickPreset? {
+        if (activeCodec == null || deviceCodecs.isEmpty()) return null
+        val checkOrder = listOf(
+            CodecQuickPreset.HI_RES,
+            CodecQuickPreset.LOW_LATENCY,
+            CodecQuickPreset.STABLE_COMMUTE,
+            CodecQuickPreset.SAFE_FALLBACK
+        )
+        return checkOrder.firstOrNull { preset ->
+            val target = buildPresetRequest(preset, deviceCodecs, activeCodec) ?: return@firstOrNull false
+            doesActiveMatchPreset(activeCodec, target, preset)
+        }
+    }
+
+    private fun doesActiveMatchPreset(
+        active: ActiveCodecInfo,
+        target: CodecPresetRequest,
+        preset: CodecQuickPreset
+    ): Boolean {
+        if (active.codecType != target.codecType) return false
+        if (target.sampleRate != 0 && active.sampleRate != target.sampleRate) return false
+        if (target.bitsPerSample != 0 && active.bitsPerSample != target.bitsPerSample) return false
+        if (target.channelMode != 0 && active.channelMode != target.channelMode) return false
+
+        if (isLdac(active.codecName)) {
+            val specific1Match = when {
+                preset == CodecQuickPreset.SAFE_FALLBACK && target.codecSpecific1 == 0L ->
+                    active.codecSpecific1 == 0L || active.codecSpecific1 == CodecConstants.LDAC_QUALITY_ADAPTIVE
+                else -> active.codecSpecific1 == target.codecSpecific1
+            }
+            if (!specific1Match) return false
+        } else if (isLhdc(active.codecName)) {
+            val specific1Match = when {
+                target.codecSpecific1 != 0L -> matchesLhdcOption(active.codecSpecific1, target.codecSpecific1)
+                preset == CodecQuickPreset.SAFE_FALLBACK -> {
+                    val norm = normalizeCodecSpecific1(active.codecName, active.codecSpecific1)
+                    norm == 0L || norm == (4L or CodecConstants.LHDC_QUALITY_FLAG)
+                }
+                else -> active.codecSpecific1 == 0L
+            }
+            if (!specific1Match) return false
+
+            val specific2Match = when {
+                target.codecSpecific2 != 0L -> {
+                    active.codecSpecific2 == 0L ||
+                        matchesLhdcLatencyOption(active.codecSpecific2, target.codecSpecific2)
+                }
+                preset == CodecQuickPreset.SAFE_FALLBACK -> active.codecSpecific2 == 0L
+                else -> true
+            }
+            if (!specific2Match) return false
+        }
+        return true
     }
 
     private fun pickCodecByPriority(

@@ -36,10 +36,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run unit tests, Lint, and Debug APK build
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon --stacktrace
+      - name: Run unit tests, Lint, Debug & Release R8 builds
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: Upload test and lint reports
+      - name: Upload test, lint, and R8 mapping artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -47,4 +47,7 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+            app/build/outputs/mapping/release/
             app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk

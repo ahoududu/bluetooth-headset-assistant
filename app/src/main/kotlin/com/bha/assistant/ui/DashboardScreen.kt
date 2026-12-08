@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,20 +106,27 @@ fun DashboardScreen(
     onApplyDraftBatch: () -> Unit,
     onResetDraft: () -> Unit,
     onSetMediaVolume: (Int) -> Unit,
-    onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean, eqPreset: EqPreset?, loudnessEnabled: Boolean?) -> Unit
+    onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean, eqPreset: EqPreset?, loudnessEnabled: Boolean?) -> Unit,
+    adaptiveSamplingEnabled: Boolean = false,
+    instantSwitch: Boolean? = null,
+    onToggleInstantSwitch: ((Boolean) -> Unit)? = null
 ) {
-    var instantCodecSwitch by remember { mutableStateOf(true) }
+    var localInstantSwitch by rememberSaveable { mutableStateOf(true) }
+    val instantCodecSwitch = instantSwitch ?: localInstantSwitch
+    val handleToggleInstantSwitch: (Boolean) -> Unit = { next ->
+        localInstantSwitch = next
+        if (onToggleInstantSwitch != null) {
+            onToggleInstantSwitch(next)
+        } else if (next) {
+            onResetDraft()
+        }
+    }
     var showSaveRuleDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 840.dp && snapshot.connectionState == ConnectionState.CONNECTED
 
         if (isWideLayout) {
-            val device = snapshot.device
-            val showCdmBanner = device != null && (!device.isCdmAssociated ||
-                snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
-                snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
-
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -132,31 +140,16 @@ fun DashboardScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (connectedDevices.size > 1) {
-                        MultiDeviceSelectorRow(
-                            devices = connectedDevices,
-                            selectedMac = snapshot.device?.address,
-                            onSelect = onSelectActiveDevice
-                        )
-                    }
-                    if (showCdmBanner) {
-                        CdmAuthCard(onRequestCdmAssociation)
-                    }
-                    if (snapshot.isHighResSuspendedForCall || snapshot.hfpState == HfpCallState.AUDIO_ACTIVE) {
-                        HfpCallBanner(snapshot.hfpDeviceName)
-                    }
-                    if (snapshot.leAudioState == LeAudioState.CONNECTED) {
-                        LeAudioConnectedBanner(snapshot.leAudioDeviceName)
-                    }
-                    DeviceAndCodecTelemetryCard(
+                    ConnectedLeftStatusColumn(
                         snapshot = snapshot,
-                        hasExistingRule = existingRules.any {
-                            it.mac.equals(device?.address, ignoreCase = true)
-                        },
+                        connectedDevices = connectedDevices,
+                        existingRules = existingRules,
+                        onSelectActiveDevice = onSelectActiveDevice,
+                        onRequestCdmAssociation = onRequestCdmAssociation,
                         onSetMediaVolume = onSetMediaVolume,
-                        onOpenSaveRuleDialog = { showSaveRuleDialog = true }
+                        onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                        includeCapabilities = true
                     )
-                    SupportedCapabilitiesCard(snapshot = snapshot)
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
@@ -167,12 +160,16 @@ fun DashboardScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    QuickPresetsCard(onApplyQuickPreset = onApplyQuickPreset)
+                    QuickPresetsCard(
+                        snapshot = snapshot,
+                        onApplyQuickPreset = onApplyQuickPreset
+                    )
                     CodecConfigurationCard(
                         snapshot = snapshot,
                         draftConfig = draftConfig,
+                        adaptiveSamplingEnabled = adaptiveSamplingEnabled,
                         instantSwitch = instantCodecSwitch,
-                        onToggleInstantSwitch = { instantCodecSwitch = it },
+                        onToggleInstantSwitch = handleToggleInstantSwitch,
                         onSelectCodec = { type -> onSelectCodec(type, instantCodecSwitch) },
                         onUpdateSampleRate = { sr -> onUpdateSampleRate(sr, instantCodecSwitch) },
                         onUpdateBitsPerSample = { bps -> onUpdateBitsPerSample(bps, instantCodecSwitch) },
@@ -193,16 +190,15 @@ fun DashboardScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (connectedDevices.size > 1) {
-                    MultiDeviceSelectorRow(
-                        devices = connectedDevices,
-                        selectedMac = snapshot.device?.address,
-                        onSelect = onSelectActiveDevice
-                    )
-                }
-
                 when (snapshot.connectionState) {
                     ConnectionState.PERMISSION_REQUIRED -> {
+                        if (connectedDevices.size > 1) {
+                            MultiDeviceSelectorRow(
+                                devices = connectedDevices,
+                                selectedMac = snapshot.device?.address,
+                                onSelect = onSelectActiveDevice
+                            )
+                        }
                         StatusActionCard(
                             icon = Icons.Rounded.WarningAmber,
                             title = "需要蓝牙连接权限",
@@ -253,36 +249,26 @@ fun DashboardScreen(
                         )
                     }
                     ConnectionState.CONNECTED -> {
-                        val device = snapshot.device
-                        if (device != null && (!device.isCdmAssociated ||
-                                snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
-                                snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
-                        ) {
-                            CdmAuthCard(onRequestCdmAssociation)
-                        }
-                        if (snapshot.isHighResSuspendedForCall || snapshot.hfpState == HfpCallState.AUDIO_ACTIVE) {
-                            HfpCallBanner(snapshot.hfpDeviceName)
-                        }
-                        if (snapshot.leAudioState == LeAudioState.CONNECTED) {
-                            LeAudioConnectedBanner(snapshot.leAudioDeviceName)
-                        }
-
-                        DeviceAndCodecTelemetryCard(
+                        ConnectedLeftStatusColumn(
                             snapshot = snapshot,
-                            hasExistingRule = existingRules.any {
-                                it.mac.equals(device?.address, ignoreCase = true)
-                            },
+                            connectedDevices = connectedDevices,
+                            existingRules = existingRules,
+                            onSelectActiveDevice = onSelectActiveDevice,
+                            onRequestCdmAssociation = onRequestCdmAssociation,
                             onSetMediaVolume = onSetMediaVolume,
-                            onOpenSaveRuleDialog = { showSaveRuleDialog = true }
+                            onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                            includeCapabilities = false
                         )
-
-                        QuickPresetsCard(onApplyQuickPreset = onApplyQuickPreset)
-
+                        QuickPresetsCard(
+                        snapshot = snapshot,
+                        onApplyQuickPreset = onApplyQuickPreset
+                    )
                         CodecConfigurationCard(
                             snapshot = snapshot,
                             draftConfig = draftConfig,
+                            adaptiveSamplingEnabled = adaptiveSamplingEnabled,
                             instantSwitch = instantCodecSwitch,
-                            onToggleInstantSwitch = { instantCodecSwitch = it },
+                            onToggleInstantSwitch = handleToggleInstantSwitch,
                             onSelectCodec = { type -> onSelectCodec(type, instantCodecSwitch) },
                             onUpdateSampleRate = { sr -> onUpdateSampleRate(sr, instantCodecSwitch) },
                             onUpdateBitsPerSample = { bps -> onUpdateBitsPerSample(bps, instantCodecSwitch) },
@@ -292,7 +278,6 @@ fun DashboardScreen(
                             onApplyDraftBatch = onApplyDraftBatch,
                             onResetDraft = onResetDraft
                         )
-
                         SupportedCapabilitiesCard(snapshot = snapshot)
                     }
                 }
@@ -323,6 +308,48 @@ fun DashboardScreen(
                 showSaveRuleDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun ConnectedLeftStatusColumn(
+    snapshot: BluetoothAudioSnapshot,
+    connectedDevices: List<Pair<String, String>>,
+    existingRules: List<DeviceAutoRule>,
+    onSelectActiveDevice: (String) -> Unit,
+    onRequestCdmAssociation: () -> Unit,
+    onSetMediaVolume: (Int) -> Unit,
+    onOpenSaveRuleDialog: () -> Unit,
+    includeCapabilities: Boolean
+) {
+    val device = snapshot.device
+    if (connectedDevices.size > 1) {
+        MultiDeviceSelectorRow(
+            devices = connectedDevices,
+            selectedMac = device?.address,
+            onSelect = onSelectActiveDevice
+        )
+    }
+    if (device != null && (!device.isCdmAssociated ||
+            snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
+            snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
+    ) {
+        CdmAuthCard(onRequestCdmAssociation)
+    }
+    if (snapshot.isHighResSuspendedForCall || snapshot.hfpState == HfpCallState.AUDIO_ACTIVE) {
+        HfpCallBanner(snapshot.hfpDeviceName)
+    }
+    if (snapshot.leAudioState == LeAudioState.CONNECTED) {
+        LeAudioConnectedBanner(snapshot.leAudioDeviceName)
+    }
+    DeviceAndCodecTelemetryCard(
+        snapshot = snapshot,
+        hasExistingRule = existingRules.any { it.mac.equals(device?.address, ignoreCase = true) },
+        onSetMediaVolume = onSetMediaVolume,
+        onOpenSaveRuleDialog = onOpenSaveRuleDialog
+    )
+    if (includeCapabilities) {
+        SupportedCapabilitiesCard(snapshot = snapshot)
     }
 }
 
@@ -488,8 +515,12 @@ private fun DeviceAndCodecTelemetryCard(
 ) {
     val device = snapshot.device ?: return
     val codec = snapshot.activeCodec
-    var sliderVol by remember(device.mediaVolumePercent) {
-        mutableFloatStateOf(device.mediaVolumePercent.toFloat())
+    var isDraggingVol by remember { mutableStateOf(false) }
+    var sliderVol by remember { mutableFloatStateOf(device.mediaVolumePercent.toFloat()) }
+    androidx.compose.runtime.LaunchedEffect(device.mediaVolumePercent, isDraggingVol) {
+        if (!isDraggingVol) {
+            sliderVol = device.mediaVolumePercent.toFloat()
+        }
     }
 
     ElevatedCard(
@@ -721,8 +752,14 @@ private fun DeviceAndCodecTelemetryCard(
 
             Slider(
                 value = sliderVol,
-                onValueChange = { sliderVol = it },
-                onValueChangeFinished = { onSetMediaVolume(sliderVol.roundToInt()) },
+                onValueChange = {
+                    isDraggingVol = true
+                    sliderVol = it
+                },
+                onValueChangeFinished = {
+                    isDraggingVol = false
+                    onSetMediaVolume(sliderVol.roundToInt())
+                },
                 valueRange = 0f..100f
             )
 
@@ -869,7 +906,17 @@ private fun SourceTrackChip(track: ActiveAudioTrack) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuickPresetsCard(onApplyQuickPreset: (CodecQuickPreset) -> Unit) {
+private fun QuickPresetsCard(
+    snapshot: BluetoothAudioSnapshot,
+    onApplyQuickPreset: (CodecQuickPreset) -> Unit
+) {
+    val matchedPreset = remember(snapshot.deviceSupportedCodecs, snapshot.activeCodec) {
+        CodecTranslator.resolveMatchedPreset(
+            deviceCodecs = snapshot.deviceSupportedCodecs,
+            activeCodec = snapshot.activeCodec
+        )
+    }
+
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -895,23 +942,44 @@ private fun QuickPresetsCard(onApplyQuickPreset: (CodecQuickPreset) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 CodecQuickPreset.entries.forEach { preset ->
-                    if (preset == CodecQuickPreset.SAFE_FALLBACK) {
-                        OutlinedButton(onClick = { onApplyQuickPreset(preset) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.RestartAlt,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(preset.label)
+                    val isMatched = matchedPreset == preset
+                    FilterChip(
+                        selected = isMatched,
+                        onClick = { onApplyQuickPreset(preset) },
+                        label = { Text(preset.label) },
+                        leadingIcon = when {
+                            isMatched -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            preset == CodecQuickPreset.SAFE_FALLBACK -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.RestartAlt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            else -> null
                         }
-                    } else {
-                        FilledTonalButton(onClick = { onApplyQuickPreset(preset) }) {
-                            Text(preset.label)
-                        }
-                    }
+                    )
                 }
             }
+            Text(
+                text = when {
+                    matchedPreset != null -> "当前命中：${matchedPreset.label}（${matchedPreset.subtitle}）"
+                    snapshot.activeCodec != null -> "当前为自定义参数组合（未匹配快捷预设；若遇异常无声可点「安全默认 48kHz」）"
+                    else -> "连接设备后点击预设可一键切换对应编码组合"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (matchedPreset != null) StatusConnectedAccent else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -948,6 +1016,7 @@ private fun MetricBox(
 private fun CodecConfigurationCard(
     snapshot: BluetoothAudioSnapshot,
     draftConfig: CodecPresetRequest?,
+    adaptiveSamplingEnabled: Boolean = false,
     instantSwitch: Boolean,
     onToggleInstantSwitch: (Boolean) -> Unit,
     onSelectCodec: (Int) -> Unit,
@@ -1056,6 +1125,15 @@ private fun CodecConfigurationCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     HelpInfoButton(topic = CodecHelpTopics.sampleRate)
+                    if (!instantSwitch && active != null &&
+                        (draftConfig.codecType != active.codecType || draftConfig.sampleRate != active.sampleRate)
+                    ) {
+                        Text(
+                            text = "· 当前生效: ${CodecTranslator.sampleRateShortName(active.sampleRate)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1074,6 +1152,7 @@ private fun CodecConfigurationCard(
                         )
                     }
                 }
+                AdaptiveSamplingPriorityHint(adaptiveSamplingEnabled = adaptiveSamplingEnabled)
 
                 // 3. 位深
                 Row(
@@ -1207,28 +1286,30 @@ private fun CodecConfigurationCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onResetDraft,
-                        modifier = Modifier.weight(1f)
+                if (!instantSwitch) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("重置")
-                    }
-                    Button(
-                        onClick = onApplyDraftBatch,
-                        modifier = Modifier.weight(2f)
-                    ) {
-                        Text("一次性应用以上参数")
+                        OutlinedButton(
+                            onClick = onResetDraft,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("重置")
+                        }
+                        Button(
+                            onClick = onApplyDraftBatch,
+                            modifier = Modifier.weight(2f)
+                        ) {
+                            Text("一次性应用以上参数")
+                        }
                     }
                 }
             }
@@ -1290,7 +1371,7 @@ private fun SaveCurrentAsRuleDialog(
     var volumeSlider by remember { mutableFloatStateOf((initialVolumePercent ?: 60).toFloat()) }
     var twoStepSwitch by remember { mutableStateOf(initialTwoStep) }
     var selectedEqPreset by remember { mutableStateOf(initialEqPreset) }
-    var forceLoudness by remember { mutableStateOf(initialLoudnessEnabled == true) }
+    var loudnessMode by remember { mutableStateOf(initialLoudnessEnabled) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1310,11 +1391,11 @@ private fun SaveCurrentAsRuleDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1000L, 2000L, 3000L, 5000L, 8000L).forEach { ms ->
+                    listOf(1000L, 2000L, 3000L, 5000L, 8000L, 12000L).forEach { ms ->
                         FilterChip(
                             selected = selectedDelayMs == ms,
                             onClick = { selectedDelayMs = ms },
-                            label = { Text(String.format(Locale.ROOT, "%.1fs", ms / 1000f)) }
+                            label = { Text(String.format(Locale.ROOT, "%.0fs", ms / 1000f)) }
                         )
                     }
                 }
@@ -1337,13 +1418,15 @@ private fun SaveCurrentAsRuleDialog(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("连接时开启响度增强", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = forceLoudness, onCheckedChange = { forceLoudness = it })
+                Text("连接时响度增强策略", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "保持全局", true to "强制开启", false to "强制关闭").forEach { (state, label) ->
+                        FilterChip(
+                            selected = loudnessMode == state,
+                            onClick = { loudnessMode = state },
+                            label = { Text(label) }
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1393,7 +1476,7 @@ private fun SaveCurrentAsRuleDialog(
                         if (controlVolume) volumeSlider.roundToInt() else null,
                         twoStepSwitch,
                         selectedEqPreset,
-                        if (forceLoudness) true else null
+                        loudnessMode
                     )
                 }
             ) {

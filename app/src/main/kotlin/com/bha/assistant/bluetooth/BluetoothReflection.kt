@@ -6,33 +6,39 @@ import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
 import android.bluetooth.BluetoothDevice
 import android.os.Build
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 封装对 Android A2DP 编解码器及蓝牙设备电量隐藏/系统 API 的反射调用。
- * 对所有核心方法提供 getMethod -> getDeclaredMethod 双路回退。
+ * 对所有核心方法缓存 Method 句柄，并提供 getMethod -> getDeclaredMethod 双路回退。
  */
 object BluetoothReflection {
+
+    private val methodCache = ConcurrentHashMap<String, Method>()
+
+    private fun resolveMethod(
+        cls: Class<*>,
+        name: String,
+        vararg paramTypes: Class<*>
+    ): Method {
+        val key = "${cls.name}#$name(${paramTypes.joinToString(",") { it.name }})"
+        methodCache[key]?.let { return it }
+        val method = try {
+            cls.getMethod(name, *paramTypes)
+        } catch (_: NoSuchMethodException) {
+            cls.getDeclaredMethod(name, *paramTypes).apply { isAccessible = true }
+        } catch (_: NoSuchMethodError) {
+            cls.getDeclaredMethod(name, *paramTypes).apply { isAccessible = true }
+        }
+        methodCache[key] = method
+        return method
+    }
 
     @SuppressLint("DiscouragedPrivateApi", "NewApi")
     fun getCodecStatus(a2dp: BluetoothA2dp?, device: BluetoothDevice?): BluetoothCodecStatus? {
         if (a2dp == null || device == null) return null
-        return try {
-            val method = a2dp.javaClass.getMethod("getCodecStatus", BluetoothDevice::class.java)
-            method.invoke(a2dp, device) as? BluetoothCodecStatus
-        } catch (_: NoSuchMethodException) {
-            invokeDeclaredGetCodecStatus(a2dp, device)
-        } catch (_: NoSuchMethodError) {
-            invokeDeclaredGetCodecStatus(a2dp, device)
-        }
-    }
-
-    @SuppressLint("DiscouragedPrivateApi", "NewApi")
-    private fun invokeDeclaredGetCodecStatus(
-        a2dp: BluetoothA2dp,
-        device: BluetoothDevice
-    ): BluetoothCodecStatus? {
-        val method = a2dp.javaClass.getDeclaredMethod("getCodecStatus", BluetoothDevice::class.java)
-        method.isAccessible = true
+        val method = resolveMethod(a2dp.javaClass, "getCodecStatus", BluetoothDevice::class.java)
         return method.invoke(a2dp, device) as? BluetoothCodecStatus
     }
 
@@ -43,47 +49,22 @@ object BluetoothReflection {
         config: BluetoothCodecConfig
     ) {
         if (a2dp == null || device == null) return
-        try {
-            val method = a2dp.javaClass.getMethod(
-                "setCodecConfigPreference",
-                BluetoothDevice::class.java,
-                BluetoothCodecConfig::class.java
-            )
-            method.invoke(a2dp, device, config)
-        } catch (_: NoSuchMethodException) {
-            invokeDeclaredSetCodecConfig(a2dp, device, config)
-        } catch (_: NoSuchMethodError) {
-            invokeDeclaredSetCodecConfig(a2dp, device, config)
-        }
-    }
-
-    @SuppressLint("DiscouragedPrivateApi", "NewApi")
-    private fun invokeDeclaredSetCodecConfig(
-        a2dp: BluetoothA2dp,
-        device: BluetoothDevice,
-        config: BluetoothCodecConfig
-    ) {
-        val method = a2dp.javaClass.getDeclaredMethod(
+        val method = resolveMethod(
+            a2dp.javaClass,
             "setCodecConfigPreference",
             BluetoothDevice::class.java,
             BluetoothCodecConfig::class.java
         )
-        method.isAccessible = true
         method.invoke(a2dp, device, config)
     }
 
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
     fun getBatteryLevel(device: BluetoothDevice?): Int {
         if (device == null) return -1
         return runCatching {
-            val method = device.javaClass.getMethod("getBatteryLevel")
+            val method = resolveMethod(device.javaClass, "getBatteryLevel")
             (method.invoke(device) as? Int) ?: -1
-        }.getOrElse {
-            runCatching {
-                val method = device.javaClass.getDeclaredMethod("getBatteryLevel")
-                method.isAccessible = true
-                (method.invoke(device) as? Int) ?: -1
-            }.getOrDefault(-1)
-        }
+        }.getOrDefault(-1)
     }
 
     /**

@@ -37,7 +37,9 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -64,11 +66,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.material3.AlertDialog
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,11 +80,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
-import com.bha.assistant.audio.LiveVisualizerSession
+import com.bha.assistant.audio.SharedVisualizerHub
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.FrequencyBandRange
+import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.VisualizerCardTheme
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
@@ -92,7 +96,6 @@ import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerRenderStyle
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
-import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.ui.theme.MonoMetricStyle
@@ -145,152 +148,132 @@ fun VisualizerStudioScreen(
         }
     }
 
-    val session = remember(context) { LiveVisualizerSession(context) }
-    var currentFrame by remember {
-        mutableStateOf(
-            AudioVisualFrame(
-                fftBars48 = List(48) { 0.03f },
-                waveform = List(96) { 0f },
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val runtime = remember { StudioVisualizerRuntime() }
+    val latestModules by rememberUpdatedState(workspaceConfig.modules)
+    val silentBars48 = remember { List(48) { 0.02f } }
+    val silentWave96 = remember { List(96) { 0f } }
+
+    DisposableEffect(context) {
+        onDispose { SharedVisualizerHub.release("studio") }
+    }
+
+    LaunchedEffect(lifecycleOwner, snapshot.hasRecordAudioPermission, demoPreview, workspaceConfig.studioFpsMode) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var t = 0f
+            var frameCounter = 0
+            var isLiveHardwareActive = if (snapshot.hasRecordAudioPermission && !demoPreview) {
+                SharedVisualizerHub.acquire(context, "studio")
+            } else {
+                SharedVisualizerHub.release("studio")
+                false
+            }
+            val silentFrame = AudioVisualFrame(
+                fftBars48 = silentBars48,
+                waveform = silentWave96,
                 rmsLevel = 0f,
                 peakLevel = 0f,
                 peakDbfs = -60f,
                 isSilent = true
             )
-        )
-    }
 
-    // 为每个组件独立维护平滑状态和峰值帽，使“平滑度”与“峰值衰减速度”即时独立生效
-    val moduleBarsState = remember { mutableStateMapOf<String, List<Float>>() }
-    val moduleCapsState = remember { mutableStateMapOf<String, List<Float>>() }
-    val historyFrames = remember { mutableStateListOf<List<Float>>() }
-    val envelopeHistory = remember { mutableStateListOf<Float>() }
-    var smoothedRms by remember { mutableFloatStateOf(0f) }
-    var isLiveHardwareActive by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        onDispose { session.stop() }
-    }
-
-    LaunchedEffect(snapshot.hasRecordAudioPermission, demoPreview, workspaceConfig.studioFpsMode) {
-        val globalSmoothBars = FloatArray(48) { 0.02f }
-        val smoothedWave = FloatArray(96) { 0f }
-        val perModBars = HashMap<String, FloatArray>()
-        val perModCaps = HashMap<String, FloatArray>()
-        val perModVel = HashMap<String, FloatArray>()
-        var t = 0f
-        var frameCounter = 0
-
-        if (snapshot.hasRecordAudioPermission && !demoPreview) {
-            isLiveHardwareActive = session.start()
-        } else {
-            session.stop()
-            isLiveHardwareActive = false
-        }
-
-        while (isActive) {
-            val frameIntervalMs = workspaceConfig.studioFpsMode.intervalMs
-            val dtScale = (frameIntervalMs / 16f).coerceIn(0.4f, 2.5f)
-            val rawFrame = when {
-                demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t)
-                isLiveHardwareActive -> session.readFrame() ?: AudioVisualFrame(
-                    fftBars48 = List(48) { 0.02f },
-                    waveform = List(96) { 0f },
-                    rmsLevel = 0f,
-                    peakLevel = 0f,
-                    peakDbfs = -60f,
-                    isSilent = true
-                )
-                else -> AudioVisualFrame(
-                    fftBars48 = List(48) { 0.02f },
-                    waveform = List(96) { 0f },
-                    rmsLevel = 0f,
-                    peakLevel = 0f,
-                    peakDbfs = -60f,
-                    isSilent = true
-                )
-            }
-
-            val baseSmoothList = AudioSpectrumMonitor.smoothSpectrumBars(
-                previous = globalSmoothBars,
-                target = rawFrame.fftBars48,
-                attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
-                    if (demoPreview) 0.7f else 0.36f,
-                    frameIntervalMs
-                ),
-                decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
-                    if (demoPreview) 0.4f else 0.14f,
-                    frameIntervalMs
-                )
-            )
-
-            // 更新各组件独立的平滑阻尼与峰值保持帽
-            val modules = workspaceConfig.modules
-            val activeIds = modules.map { it.id }.toSet()
-            perModBars.keys.retainAll(activeIds)
-            perModCaps.keys.retainAll(activeIds)
-            perModVel.keys.retainAll(activeIds)
-
-            for (mod in modules) {
-                val arr = perModBars.getOrPut(mod.id) { FloatArray(48) { 0.02f } }
-                val capArr = perModCaps.getOrPut(mod.id) { FloatArray(48) { 0.03f } }
-                val velArr = perModVel.getOrPut(mod.id) { FloatArray(48) { 0f } }
-
-                // smoothingFactor: 0.1(极速灵敏) .. 0.92(柔和慢落)
-                val s = mod.smoothingFactor.coerceIn(0.1f, 0.92f)
-                val baseAttack = if (demoPreview) 0.72f else (1.0f - s * 0.72f).coerceIn(0.18f, 0.75f)
-                val baseDecay = if (demoPreview) 0.45f else (0.36f - s * 0.30f).coerceIn(0.05f, 0.38f)
-
-                val smoothedForMod = AudioSpectrumMonitor.smoothSpectrumBars(
-                    previous = arr,
-                    target = rawFrame.fftBars48,
-                    attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseAttack, frameIntervalMs),
-                    decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseDecay, frameIntervalMs)
-                )
-
-                val decayAccel = 0.0010f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
-                val maxVel = 0.022f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
-                for (i in 0 until 48) {
-                    val v = smoothedForMod[i]
-                    if (v >= capArr[i]) {
-                        capArr[i] = v
-                        velArr[i] = 0f
-                    } else {
-                        velArr[i] = (velArr[i] + decayAccel).coerceAtMost(maxVel)
-                        capArr[i] = (capArr[i] - velArr[i]).coerceAtLeast(v)
+            try {
+                while (isActive) {
+                    val frameIntervalMs = workspaceConfig.studioFpsMode.intervalMs
+                    val dtScale = (frameIntervalMs / 16f).coerceIn(0.4f, 2.5f)
+                    if (!demoPreview && snapshot.hasRecordAudioPermission && !isLiveHardwareActive && frameCounter % 30 == 0) {
+                        isLiveHardwareActive = SharedVisualizerHub.acquire(context, "studio")
                     }
+                    val rawFrame = when {
+                        demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t)
+                        isLiveHardwareActive -> SharedVisualizerHub.readFrame(
+                            context = context,
+                            owner = "studio",
+                            maxAgeMs = (frameIntervalMs / 2L).coerceIn(4L, 12L)
+                        ) ?: silentFrame
+                        else -> silentFrame
+                    }
+
+                    AudioSpectrumMonitor.smoothSpectrumBarsInPlace(
+                        previous = runtime.baseSmoothBars48,
+                        target = rawFrame.fftBars48,
+                        attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                            if (demoPreview) 0.7f else 0.36f,
+                            frameIntervalMs
+                        ),
+                        decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                            if (demoPreview) 0.4f else 0.14f,
+                            frameIntervalMs
+                        )
+                    )
+
+                    val modules = latestModules
+                    val activeIds = modules.map { it.id }.toSet()
+                    runtime.retainActiveModuleIds(activeIds)
+
+                    for (mod in modules) {
+                        val arr = runtime.barsArrayFor(mod.id)
+                        val capArr = runtime.capsArrayFor(mod.id)
+                        val velArr = runtime.velocityArrayFor(mod.id)
+
+                        val s = mod.smoothingFactor.coerceIn(0.1f, 0.92f)
+                        val baseAttack = if (demoPreview) 0.72f else (1.0f - s * 0.72f).coerceIn(0.18f, 0.75f)
+                        val baseDecay = if (demoPreview) 0.45f else (0.36f - s * 0.30f).coerceIn(0.05f, 0.38f)
+
+                        AudioSpectrumMonitor.smoothSpectrumBarsInPlace(
+                            previous = arr,
+                            target = rawFrame.fftBars48,
+                            attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseAttack, frameIntervalMs),
+                            decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseDecay, frameIntervalMs)
+                        )
+
+                        val decayAccel = 0.0010f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
+                        val maxVel = 0.022f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
+                        for (i in 0 until 48) {
+                            val v = arr[i]
+                            if (v >= capArr[i]) {
+                                capArr[i] = v
+                                velArr[i] = 0f
+                            } else {
+                                velArr[i] = (velArr[i] + decayAccel).coerceAtMost(maxVel)
+                                capArr[i] = (capArr[i] - velArr[i]).coerceAtLeast(v)
+                            }
+                        }
+                    }
+
+                    val waveAlpha = AudioSpectrumMonitor.scaleAlphaForFps(0.55f, frameIntervalMs)
+                    val wLen = rawFrame.waveform.size.coerceAtMost(runtime.smoothedWave.size)
+                    runtime.waveformLen = wLen
+                    for (i in 0 until wLen) {
+                        val w = rawFrame.waveform[i]
+                        runtime.smoothedWave[i] = runtime.smoothedWave[i] * (1f - waveAlpha) + w * waveAlpha
+                    }
+
+                    val rmsAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                        if (rawFrame.rmsLevel > runtime.smoothedRms) 0.22f else 0.09f,
+                        frameIntervalMs
+                    )
+                    runtime.smoothedRms = runtime.smoothedRms * (1f - rmsAlpha) + rawFrame.rmsLevel * rmsAlpha
+                    runtime.peakLevel = rawFrame.peakLevel
+                    runtime.peakDbfs = rawFrame.peakDbfs
+
+                    val historyStride = (2.0f / dtScale).roundToInt().coerceAtLeast(1)
+                    if (frameCounter % historyStride == 0) {
+                        runtime.pushHistoryFrame(runtime.baseSmoothBars48, rawFrame.peakLevel)
+                    }
+                    val telemetryStride = (150L / frameIntervalMs).toInt().coerceAtLeast(1)
+                    if (frameCounter % telemetryStride == 0) {
+                        runtime.telemetryTick++
+                    }
+
+                    runtime.drawTick++
+                    frameCounter++
+                    t += frameIntervalMs / 1000f
+                    delay(frameIntervalMs)
                 }
-                moduleBarsState[mod.id] = smoothedForMod
-                moduleCapsState[mod.id] = capArr.toList()
+            } finally {
+                SharedVisualizerHub.release("studio")
             }
-
-            val waveAlpha = AudioSpectrumMonitor.scaleAlphaForFps(0.55f, frameIntervalMs)
-            for (i in 0 until 96) {
-                val w = rawFrame.waveform.getOrElse(i) { 0f }
-                smoothedWave[i] = smoothedWave[i] * (1f - waveAlpha) + w * waveAlpha
-            }
-
-            val rmsAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
-                if (rawFrame.rmsLevel > smoothedRms) 0.22f else 0.09f,
-                frameIntervalMs
-            )
-            smoothedRms = smoothedRms * (1f - rmsAlpha) + rawFrame.rmsLevel * rmsAlpha
-
-            currentFrame = rawFrame.copy(
-                fftBars48 = baseSmoothList,
-                waveform = smoothedWave.toList()
-            )
-
-            val historyStride = (2.0f / dtScale).roundToInt().coerceAtLeast(1)
-            if (frameCounter % historyStride == 0) {
-                historyFrames.add(baseSmoothList)
-                if (historyFrames.size > 72) historyFrames.removeAt(0)
-                envelopeHistory.add(rawFrame.peakLevel)
-                if (envelopeHistory.size > 96) envelopeHistory.removeAt(0)
-            }
-
-            frameCounter++
-            t += frameIntervalMs / 1000f
-            delay(frameIntervalMs)
         }
     }
 
@@ -395,19 +378,12 @@ fun VisualizerStudioScreen(
                                 rowModules.forEach { mod ->
                                     val cols12 = if (isCompactScreen) 12 else mod.effectiveCols12(workspaceConfig.gridColumns)
                                     val modIndex = workspaceConfig.modules.indexOfFirst { it.id == mod.id }
-                                    val modBars = moduleBarsState[mod.id] ?: currentFrame.fftBars48
-                                    val modCaps = moduleCapsState[mod.id] ?: modBars
 
                                     VisualizerModuleCard(
                                         config = mod,
                                         effectiveCols12 = cols12,
                                         isCompactScreen = isCompactScreen,
-                                        frame = currentFrame,
-                                        moduleBars48 = modBars,
-                                        peakCaps48 = modCaps,
-                                        historyFrames = historyFrames,
-                                        envelopeHistory = envelopeHistory,
-                                        smoothedNeedle = smoothedRms,
+                                        runtime = runtime,
                                         snapshot = snapshot,
                                         editMode = editLayoutMode && !isFullscreen,
                                         canMoveUp = modIndex > 0,
@@ -415,7 +391,7 @@ fun VisualizerStudioScreen(
                                         onMoveUp = { onMoveModule(mod.id, -1) },
                                         onMoveDown = { onMoveModule(mod.id, 1) },
                                         onCycleWidthCols12 = {
-                                            val steps = listOf(4, 6, 8, 12)
+                                            val steps = VisualizerLayoutOps.WIDTH_PRESETS_12.map { it.first }
                                             val curIdx = steps.indexOfFirst { it >= cols12 }.let { if (it < 0) 0 else it }
                                             val nextCols = steps[(curIdx + 1) % steps.size]
                                             onUpdateModule(mod.id) { it.copy(widthCols12 = nextCols) }
@@ -679,12 +655,7 @@ private fun VisualizerModuleCard(
     config: VisualizerModuleConfig,
     effectiveCols12: Int,
     isCompactScreen: Boolean,
-    frame: AudioVisualFrame,
-    moduleBars48: List<Float>,
-    peakCaps48: List<Float>,
-    historyFrames: List<List<Float>>,
-    envelopeHistory: List<Float>,
-    smoothedNeedle: Float,
+    runtime: StudioVisualizerRuntime,
     snapshot: BluetoothAudioSnapshot,
     editMode: Boolean,
     canMoveUp: Boolean,
@@ -699,15 +670,21 @@ private fun VisualizerModuleCard(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    var liveHeightDp by remember(config.id, config.heightDp) {
-        mutableFloatStateOf(config.heightDp.toFloat())
+    var isDraggingHeight by remember(config.id) { mutableStateOf(false) }
+    var liveHeightDp by remember(config.id) { mutableFloatStateOf(config.heightDp.toFloat()) }
+    LaunchedEffect(config.heightDp, isDraggingHeight) {
+        if (!isDraggingHeight) {
+            liveHeightDp = config.heightDp.toFloat()
+        }
     }
+    val latestHeightDp by rememberUpdatedState(config.heightDp)
+    val latestOnDragDelta by rememberUpdatedState(onDragResizeDeltaDp)
     val widthRatioLabel = VisualizerLayoutOps.WIDTH_PRESETS_12
         .firstOrNull { it.first == effectiveCols12 }?.second
         ?: "${effectiveCols12}/12"
 
     ElevatedCard(
-        modifier = modifier.animateContentSize(),
+        modifier = modifier.then(if (isDraggingHeight) Modifier else Modifier.animateContentSize()),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -788,17 +765,12 @@ private fun VisualizerModuleCard(
             }
 
             VisualizerModuleContent(
-                config = config,
-                frame = frame,
-                moduleBars48 = moduleBars48,
-                peakCaps48 = peakCaps48,
-                historyFrames = historyFrames,
-                envelopeHistory = envelopeHistory,
-                smoothedNeedle = smoothedNeedle,
-                snapshot = snapshot,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(liveHeightDp.roundToInt().dp)
+                    .height(liveHeightDp.roundToInt().dp),
+                config = config,
+                runtime = runtime,
+                snapshot = snapshot
             )
 
             if (editMode) {
@@ -810,8 +782,16 @@ private fun VisualizerModuleCard(
                         .height(28.dp)
                         .pointerInput(config.id) {
                             detectVerticalDragGestures(
+                                onDragStart = {
+                                    isDraggingHeight = true
+                                },
+                                onDragCancel = {
+                                    isDraggingHeight = false
+                                    liveHeightDp = latestHeightDp.toFloat()
+                                },
                                 onDragEnd = {
-                                    onDragResizeDeltaDp(liveHeightDp - config.heightDp)
+                                    isDraggingHeight = false
+                                    latestOnDragDelta(liveHeightDp - latestHeightDp)
                                 }
                             ) { _, dragAmount ->
                                 val deltaDp = with(density) { dragAmount.toDp().value }
@@ -981,10 +961,8 @@ private fun EditVisualizerModuleSheetContent(
         Text("组件高度：${heightDp.roundToInt()} dp", style = MonoMetricStyle)
         Slider(
             value = heightDp,
-            onValueChange = {
-                heightDp = it
-                pushUpdate()
-            },
+            onValueChange = { heightDp = it },
+            onValueChangeFinished = { pushUpdate() },
             valueRange = VisualizerLayoutOps.MIN_HEIGHT_DP.toFloat()..VisualizerLayoutOps.MAX_HEIGHT_DP.toFloat()
         )
 
@@ -1019,7 +997,8 @@ private fun EditVisualizerModuleSheetContent(
 
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
-            config.type == VisualizerWidgetType.VU_METER
+            config.type == VisualizerWidgetType.VU_METER ||
+            config.type == VisualizerWidgetType.OSCILLOSCOPE
         ) {
             Text("显示风格", style = MaterialTheme.typography.labelMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1031,6 +1010,10 @@ private fun EditVisualizerModuleSheetContent(
                     VisualizerWidgetType.RADIAL_SPECTRUM -> listOf(
                         VisualizerRenderStyle.BARS_SOLID to "向外放射",
                         VisualizerRenderStyle.MIRROR_SYMMETRIC to "双向对称放射"
+                    )
+                    VisualizerWidgetType.OSCILLOSCOPE -> listOf(
+                        VisualizerRenderStyle.CURVE_AREA to "波形+光晕填充",
+                        VisualizerRenderStyle.BARS_LED to "纯示波器线条"
                     )
                     else -> VisualizerRenderStyle.entries.map { it to it.label }
                 }
@@ -1109,10 +1092,8 @@ private fun EditVisualizerModuleSheetContent(
             )
             Slider(
                 value = gain,
-                onValueChange = {
-                    gain = it
-                    pushUpdate()
-                },
+                onValueChange = { gain = it },
+                onValueChangeFinished = { pushUpdate() },
                 valueRange = 0.4f..2.2f
             )
         }
@@ -1128,10 +1109,8 @@ private fun EditVisualizerModuleSheetContent(
             )
             Slider(
                 value = smoothing,
-                onValueChange = {
-                    smoothing = it
-                    pushUpdate()
-                },
+                onValueChange = { smoothing = it },
+                onValueChangeFinished = { pushUpdate() },
                 valueRange = 0.1f..0.92f
             )
 
@@ -1142,10 +1121,8 @@ private fun EditVisualizerModuleSheetContent(
                 )
                 Slider(
                     value = peakDecay,
-                    onValueChange = {
-                        peakDecay = it
-                        pushUpdate()
-                    },
+                    onValueChange = { peakDecay = it },
+                    onValueChangeFinished = { pushUpdate() },
                     valueRange = 0.3f..2.2f
                 )
             }
@@ -1160,42 +1137,50 @@ private fun EditVisualizerModuleSheetContent(
             )
             Slider(
                 value = lineWidth,
-                onValueChange = {
-                    lineWidth = it
-                    pushUpdate()
-                },
+                onValueChange = { lineWidth = it },
+                onValueChangeFinished = { pushUpdate() },
                 valueRange = 1.0f..4.5f
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        if (config.type != VisualizerWidgetType.VU_METER &&
+            config.type != VisualizerWidgetType.AUDIO_TELEMETRY
         ) {
-            Text("显示辅助网格 / 参考线", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = showGrid,
-                onCheckedChange = {
-                    showGrid = it
-                    pushUpdate()
-                }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("显示辅助网格 / 参考线", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = showGrid,
+                    onCheckedChange = {
+                        showGrid = it
+                        pushUpdate()
+                    }
+                )
+            }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
+            config.type == VisualizerWidgetType.WAVE_ENVELOPE
         ) {
-            Text("显示频率 / dBFS 标注", style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = showLabels,
-                onCheckedChange = {
-                    showLabels = it
-                    pushUpdate()
-                }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("显示频率 / dBFS 标注", style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = showLabels,
+                    onCheckedChange = {
+                        showLabels = it
+                        pushUpdate()
+                    }
+                )
+            }
         }
 
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK) {

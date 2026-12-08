@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bha.assistant.ui.theme.StatusWarningAccent
 
 data class HelpTopic(
     val title: String,
@@ -109,6 +110,20 @@ fun HelpInfoButton(
     }
 }
 
+@Composable
+fun AdaptiveSamplingPriorityHint(
+    adaptiveSamplingEnabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!adaptiveSamplingEnabled) return
+    Text(
+        text = "提示：当前已开启「自适应音源采样率」，播放 96/48 kHz 等音轨时会在 1.5s 内按音源采样率覆盖此处的 192 kHz（可在「设置与诊断」关闭）",
+        style = MaterialTheme.typography.labelMedium,
+        color = StatusWarningAccent,
+        modifier = modifier
+    )
+}
+
 object CodecHelpTopics {
     val lhdcQuality = HelpTopic(
         title = "LHDC 播放质量档位说明",
@@ -151,7 +166,8 @@ object CodecHelpTopics {
         bullets = listOf(
             "CD 与主流流媒体常为 44.1 kHz / 48 kHz；Hi-Res 母带常为 96 kHz / 192 kHz。",
             "若音源采样率与蓝牙输出一致（源码匹配），可避免 Android SRC 重采样带来的额外失真。",
-            "注意：部分耳机切到 192 kHz 时若信号或固件握手异常可能出现无声，此时可点击“安全默认 48kHz”快速恢复。"
+            "注意：部分耳机切到 192 kHz 时若信号或固件握手异常可能出现无声，此时可点击“安全默认 48kHz”快速恢复。",
+            "优先级冲突提示：若「设置与诊断 -> 自适应音源采样率 (需 DUMP 权限)」保持开启，后台每 1.5 秒会自动把蓝牙输出对齐为当前播放音轨的采样率——即使此处手动切换或「自动规则」锁定了 192 kHz，播放 96 kHz / 48 kHz 音乐时仍会被自动改回 96 kHz / 48 kHz。如需长期固定为 192 kHz，请关闭该自适应开关。"
         )
     )
 
@@ -172,7 +188,8 @@ object CodecHelpTopics {
             "播放中有声 (S=A, 非 -inf)：当前正在真实发声的音频应用与采样率。",
             "暂停/静音 (S=P 或 G db=-inf)：播放器切歌/暂停后尚未释放的残留轨道，不代表当前实际听到的声音。",
             "SRC 重采样：当播放器音源（如 44.1kHz 或 96kHz）与蓝牙输出采样率不一致时，系统会进行采样率转换（SRC）。",
-            "开启“自适应音源采样率”后，本应用仅采纳有声播放音轨中的最高采样率进行匹配，不会被残留静音 44.1kHz 轨道拉低。"
+            "开启“自适应音源采样率”后，本应用仅采纳有声播放音轨中的最高采样率进行匹配，不会被残留静音 44.1kHz 轨道拉低。",
+            "优先级与覆盖提醒：「连接自动规则」仅在耳机连上时执行一次，而开启「自适应音源采样率」后后台每 1.5 秒都会持续按当前有声音轨最高采样率对齐输出——会覆盖手动切换以及连接自动规则里锁定的 192 kHz（例如播放 96 kHz 歌曲时会把 192 kHz 拉回 96 kHz）。如需固定输出 192 kHz，请关闭此开关。"
         )
     )
 

@@ -165,5 +165,57 @@ class VisualizerEngineTest {
         val alpha60 = AudioSpectrumMonitor.scaleAlphaForFps(0.36f, StudioFpsMode.FPS_60.intervalMs)
         val alpha30 = AudioSpectrumMonitor.scaleAlphaForFps(0.36f, StudioFpsMode.FPS_30.intervalMs)
         assertTrue(alpha120 < alpha60 && alpha60 < alpha30)
+        assertTrue(WidgetRefreshMode.entries.all { it.shortLabel.endsWith("Hz") })
+    }
+
+    @Test
+    fun zeroAllocDspAndLayoutEdgeCases_behaveSafely() {
+        val raw = ByteArray(1024)
+        for (k in 4 until 80) {
+            raw[2 * k] = (40 - k / 3).coerceAtLeast(5).toByte()
+        }
+        val bars48 = AudioSpectrumMonitor.computeSpectrumBars(raw, 48, 96_000)
+        val arr48 = bars48.toFloatArray()
+        val out = FloatArray(32)
+        val count = AudioSpectrumMonitor.extractModuleBarsInto(
+            bars48 = arr48,
+            out = out,
+            targetCount = 32,
+            minFreqHz = 250,
+            maxFreqHz = 4000,
+            gainMultiplier = 1.4f
+        )
+        assertEquals(32, count)
+        val expected = AudioSpectrumMonitor.extractModuleBars(bars48, 32, 250, 4000, 1.4f)
+        for (i in 0 until 32) {
+            assertEquals(expected[i], out[i], 0.0001f)
+        }
+
+        val smoothBuf = FloatArray(12) { 0.5f }
+        AudioSpectrumMonitor.smoothSpectrumBarsInPlace(smoothBuf, bars48, 0.5f, 0.2f)
+        assertTrue(smoothBuf.all { it in 0f..1f })
+
+        val badConfig = VisualizerModuleConfig(
+            id = "bad",
+            type = VisualizerWidgetType.RADIAL_SPECTRUM,
+            widthCols12 = 1,
+            heightDp = 10,
+            barCount = 2,
+            gainMultiplier = 9f,
+            minFreqHz = 20_000,
+            maxFreqHz = 100
+        ).sanitized()
+        assertEquals(3, badConfig.widthCols12)
+        assertEquals(VisualizerLayoutOps.MIN_HEIGHT_DP, badConfig.heightDp)
+        assertEquals(16, badConfig.barCount)
+        assertEquals(2.5f, badConfig.gainMultiplier, 0.001f)
+        assertTrue(badConfig.maxFreqHz >= badConfig.minFreqHz + 100)
+
+        val ms = VisualizerPresets.masteringSuiteSix()
+        assertEquals(5, ms.size)
+        val ambient = VisualizerPresets.ambientDesk()
+        assertEquals(4, ambient.size)
+        assertEquals(ms, VisualizerLayoutOps.moveModule(ms, "non_existent", -1))
+        assertEquals(ms, VisualizerLayoutOps.duplicateModule(ms, "non_existent"))
     }
 }

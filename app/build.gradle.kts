@@ -13,9 +13,21 @@ android {
   defaultConfig {
     applicationId = "com.bha.assistant"
     minSdk = 29
-    targetSdk = 35
-    versionCode = 1
-    versionName = "1.0.0"
+    targetSdk = 36
+    versionCode = 2
+    versionName = "1.1.0"
+  }
+
+  signingConfigs {
+    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+    if (!ksPath.isNullOrBlank()) {
+      create("release") {
+        storeFile = file(ksPath)
+        storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+        keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+      }
+    }
   }
 
   buildTypes {
@@ -23,6 +35,7 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      signingConfigs.findByName("release")?.let { signingConfig = it }
     }
   }
 

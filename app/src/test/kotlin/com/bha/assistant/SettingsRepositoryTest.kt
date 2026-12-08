@@ -341,4 +341,39 @@ class SettingsRepositoryTest {
         assertEquals(EqPreset.HARMAN, rule?.eqPreset)
         assertEquals(true, rule?.loudnessEnabled)
     }
+
+    @Test
+    fun unknownEnumValuesAndOutOfBoundsValues_coerceSafelyWithoutWipingOtherFields() = runTest {
+        val ds = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { newPrefsFile("coerce_bounds") }
+        )
+        val keyFx = stringPreferencesKey("audio_fx_settings_json")
+        val keySettings = stringPreferencesKey("global_settings_json")
+        val keyWs = stringPreferencesKey("visualizer_workspace_json")
+
+        ds.edit { prefs ->
+            prefs[keyFx] = """{"eqEnabled":true,"eqPreset":"FUTURE_PRESET","loudnessEnabled":true,"loudnessGainMb":5000}"""
+            prefs[keySettings] = """{"earProtectionEnabled":true,"earProtectionMaxVolumePercent":5}"""
+            prefs[keyWs] = """{"gridColumns":9,"desktopWidgetStyle":"FUTURE_STYLE","modules":[]}"""
+        }
+
+        val repo = SettingsRepository(ds, backgroundScope)
+        val fx = repo.getAudioFxSettingsSnapshot()
+        assertTrue(fx.eqEnabled)
+        assertEquals(EqPreset.FLAT, fx.eqPreset)
+        assertTrue(fx.loudnessEnabled)
+        assertEquals(1500, fx.loudnessGainMb)
+
+        val gs = repo.getSettingsSnapshot()
+        assertTrue(gs.earProtectionEnabled)
+        assertEquals(15, gs.earProtectionMaxVolumePercent)
+
+        val ws = repo.getVisualizerConfigSnapshot()
+        assertEquals(3, ws.gridColumns)
+        assertEquals(WidgetVisualizerStyle.SPECTRUM_PEAK, ws.desktopWidgetStyle)
+
+        val updatedFx = repo.updateAudioFxSettings { it.copy(loudnessGainMb = 9999) }
+        assertEquals(1500, updatedFx.loudnessGainMb)
+    }
 }

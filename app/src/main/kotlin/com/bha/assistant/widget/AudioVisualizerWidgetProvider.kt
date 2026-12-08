@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
 import android.widget.RemoteViews
 import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.MainActivity
@@ -22,15 +24,14 @@ import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sin
 
-enum class VizWidgetSizeTier {
-    MINI,
-    BAR,
-    STANDARD,
-    LARGE
-}
+typealias VizWidgetSizeTier = SharedWidgetSizeTier
 
 /**
  * 桌面频谱/音频可视化小组件公共基类：
@@ -49,12 +50,6 @@ open class BaseVisualizerWidgetProvider(
         appWidgetIds: IntArray
     ) {
         val app = context.applicationContext as? BluetoothHeadsetAssistantApp
-        if (app != null &&
-            app.settingsRepository.globalSettings.value.backgroundServiceEnabled &&
-            PermissionHelper.hasBluetoothPermission(context)
-        ) {
-            CodecAutoSwitchService.start(context)
-        }
         val snapshot = app?.bluetoothRepository?.snapshot?.value ?: BluetoothAudioSnapshot()
         AudioVisualizerWidgetProvider.updateProviderWidgets(
             context = context,
@@ -63,9 +58,21 @@ open class BaseVisualizerWidgetProvider(
             fixedType = fixedType,
             defaultSizeTier = defaultSizeTier,
             snapshot = snapshot,
-            frame = null,
+            frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
             forceFull = true
         )
+        if (app != null && PermissionHelper.hasBluetoothPermission(context)) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
+                        CodecAutoSwitchService.start(context)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        }
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -84,7 +91,7 @@ open class BaseVisualizerWidgetProvider(
             fixedType = fixedType,
             defaultSizeTier = defaultSizeTier,
             snapshot = snapshot,
-            frame = null,
+            frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
             forceFull = true
         )
     }
@@ -136,19 +143,51 @@ class AudioVisualizerWidgetProvider :
             (0.45f * sin(idx * 0.22f) + 0.22f * sin(idx * 0.47f))
         }
 
+        private data class PreparedVizFrame(
+            val isLive: Boolean,
+            val bars24: List<Float>,
+            val caps24: List<Float>,
+            val waveform: List<Float>,
+            val rms: Float,
+            val peak: Float,
+            val dbfs: Float,
+            val specHistory: List<List<Float>>,
+            val envHistory: List<Float>
+        )
+
+        private val dspLock = Any()
         private val widgetSmoothBars = FloatArray(24) { 0.08f }
         private val widgetPeakCaps = FloatArray(24) { 0.08f }
         private var widgetSmoothedRms = 0.28f
+        private var wasLiveStream = false
         private val spectrogramHistory = ArrayDeque<List<Float>>()
         private val envelopeHistory = ArrayDeque<Float>()
         private val initializedWidgetIds = Collections.synchronizedSet(HashSet<Int>())
+        private val lastBadgeLiveByWidgetId = ConcurrentHashMap<Int, Boolean>()
 
         @Volatile
-        private var lastLiveBadgeFlag: Boolean? = null
+        private var lastLiveFrame: AudioVisualFrame? = null
+
+        @Volatile
+        private var lastLiveFrameMs: Long = 0L
+
+        private val staticSpecHistory: List<List<Float>> by lazy {
+            val base16 = AudioSpectrumMonitor.resampleBars(STATIC_BARS_24, 16)
+            List(24) { col ->
+                val wave = 0.65f + 0.35f * sin(col * 0.45f)
+                base16.map { v -> (v * wave).coerceIn(0.08f, 0.92f) }
+            }
+        }
+
+        fun recentLiveFrameOrNull(maxAgeMs: Long = 2000L): AudioVisualFrame? {
+            val frame = lastLiveFrame ?: return null
+            return if (SystemClock.elapsedRealtime() - lastLiveFrameMs <= maxAgeMs) frame else null
+        }
 
         fun markDeleted(appWidgetIds: IntArray) {
             for (id in appWidgetIds) {
                 initializedWidgetIds.remove(id)
+                lastBadgeLiveByWidgetId.remove(id)
             }
         }
 
@@ -163,21 +202,24 @@ class AudioVisualizerWidgetProvider :
             context: Context,
             snapshot: BluetoothAudioSnapshot,
             frame: AudioVisualFrame? = null,
-            forceFull: Boolean = (frame == null)
+            forceFull: Boolean = (frame == null),
+            wsConfigOverride: VisualizerWorkspaceConfig? = null
         ) {
+            val prepared = prepareFrameState(frame)
             val manager = AppWidgetManager.getInstance(context)
             for (spec in ALL_PROVIDERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, spec.cls))
                 if (ids.isNotEmpty()) {
-                    updateProviderWidgets(
+                    renderProviderWidgets(
                         context = context,
                         manager = manager,
                         appWidgetIds = ids,
                         fixedType = spec.fixedType,
                         defaultSizeTier = spec.defaultSizeTier,
                         snapshot = snapshot,
-                        frame = frame,
-                        forceFull = forceFull
+                        prepared = prepared,
+                        forceFull = forceFull,
+                        wsConfigOverride = wsConfigOverride
                     )
                 }
             }
@@ -191,31 +233,31 @@ class AudioVisualizerWidgetProvider :
             defaultSizeTier: VizWidgetSizeTier,
             snapshot: BluetoothAudioSnapshot,
             frame: AudioVisualFrame?,
-            forceFull: Boolean
+            forceFull: Boolean,
+            wsConfigOverride: VisualizerWorkspaceConfig? = null
         ) {
-            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
-            val wsConfig = app?.settingsRepository?.visualizerConfig?.value
-                ?: VisualizerWorkspaceConfig()
-            val activeGlobalType = wsConfig.desktopWidgetStyle.toWidgetType()
-            val renderType = fixedType ?: activeGlobalType
-            val palette = wsConfig.desktopWidgetPalette
-            val refreshMode = wsConfig.desktopRefreshMode
+            val prepared = prepareFrameState(frame)
+            renderProviderWidgets(
+                context = context,
+                manager = manager,
+                appWidgetIds = appWidgetIds,
+                fixedType = fixedType,
+                defaultSizeTier = defaultSizeTier,
+                snapshot = snapshot,
+                prepared = prepared,
+                forceFull = forceFull,
+                wsConfigOverride = wsConfigOverride
+            )
+        }
 
+        private fun prepareFrameState(frame: AudioVisualFrame?): PreparedVizFrame = synchronized(dspLock) {
             val liveFrame = frame?.takeUnless { it.isSilent }
-            val isLive = liveFrame != null
-
-            val displayBars24: List<Float>
-            val displayCaps24: List<Float>
-            val displayWaveform: List<Float>
-            val displayRms: Float
-            val displayPeak: Float
-            val displayDbfs: Float
-            val displaySpecHistory: List<List<Float>>
-            val displayEnvHistory: List<Float>
-
             if (liveFrame != null) {
+                lastLiveFrame = liveFrame
+                lastLiveFrameMs = SystemClock.elapsedRealtime()
+                wasLiveStream = true
                 val raw24 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars48, 24)
-                displayBars24 = AudioSpectrumMonitor.smoothSpectrumBars(
+                val displayBars24 = AudioSpectrumMonitor.smoothSpectrumBars(
                     previous = widgetSmoothBars,
                     target = raw24,
                     attackAlpha = 0.56f,
@@ -237,46 +279,97 @@ class AudioVisualizerWidgetProvider :
                     envelopeHistory.removeFirst()
                 }
 
-                displayCaps24 = widgetPeakCaps.toList()
-                displayWaveform = liveFrame.waveform
-                displayRms = widgetSmoothedRms
-                displayPeak = liveFrame.peakLevel
-                displayDbfs = liveFrame.peakDbfs
-                displaySpecHistory = spectrogramHistory.toList()
-                displayEnvHistory = envelopeHistory.toList()
+                PreparedVizFrame(
+                    isLive = true,
+                    bars24 = displayBars24,
+                    caps24 = widgetPeakCaps.toList(),
+                    waveform = liveFrame.waveform,
+                    rms = widgetSmoothedRms,
+                    peak = liveFrame.peakLevel,
+                    dbfs = liveFrame.peakDbfs,
+                    specHistory = spectrogramHistory.toList(),
+                    envHistory = envelopeHistory.toList()
+                )
             } else {
-                displayBars24 = STATIC_BARS_24
-                displayCaps24 = STATIC_BARS_24
-                displayWaveform = STATIC_WAVEFORM
-                displayRms = 0.42f
-                displayPeak = 0.62f
-                displayDbfs = -12.4f
-                displaySpecHistory = listOf(AudioSpectrumMonitor.resampleBars(STATIC_BARS_24, 16))
-                displayEnvHistory = STATIC_BARS_24
+                if (wasLiveStream) {
+                    wasLiveStream = false
+                    lastLiveFrame = null
+                    spectrogramHistory.clear()
+                    envelopeHistory.clear()
+                    widgetSmoothBars.fill(0.08f)
+                    widgetPeakCaps.fill(0.08f)
+                    widgetSmoothedRms = 0.28f
+                }
+                PreparedVizFrame(
+                    isLive = false,
+                    bars24 = STATIC_BARS_24,
+                    caps24 = STATIC_BARS_24,
+                    waveform = STATIC_WAVEFORM,
+                    rms = 0.42f,
+                    peak = 0.62f,
+                    dbfs = -12.4f,
+                    specHistory = staticSpecHistory,
+                    envHistory = STATIC_BARS_24
+                )
             }
+        }
 
-            val badgeStateChanged = lastLiveBadgeFlag != isLive
-            lastLiveBadgeFlag = isLive
+        private fun renderProviderWidgets(
+            context: Context,
+            manager: AppWidgetManager,
+            appWidgetIds: IntArray,
+            fixedType: VisualizerWidgetType?,
+            defaultSizeTier: VizWidgetSizeTier,
+            snapshot: BluetoothAudioSnapshot,
+            prepared: PreparedVizFrame,
+            forceFull: Boolean,
+            wsConfigOverride: VisualizerWorkspaceConfig?
+        ) {
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val wsConfig = wsConfigOverride
+                ?: app?.settingsRepository?.visualizerConfig?.value
+                ?: VisualizerWorkspaceConfig()
+            val activeGlobalType = wsConfig.desktopWidgetStyle.toWidgetType()
+            val renderType = fixedType ?: activeGlobalType
+            val palette = wsConfig.desktopWidgetPalette
+            val refreshMode = wsConfig.desktopRefreshMode
+            val isLive = prepared.isLive
+
+            val openIntent = PendingIntent.getActivity(
+                context,
+                210,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val cycleStyleIntent = widgetBroadcastIntent(
+                context, 211, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE
+            )
+            val cyclePaletteIntent = widgetBroadcastIntent(
+                context, 212, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_PALETTE
+            )
+            val cycleRefreshIntent = widgetBroadcastIntent(
+                context, 213, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE
+            )
 
             val bitmapCache = HashMap<Triple<VisualizerWidgetType, Int, Int>, Bitmap>()
 
             for (widgetId in appWidgetIds) {
                 val options = manager.getAppWidgetOptions(widgetId)
-                val sizeTier = resolveSizeTier(options, defaultSizeTier)
+                val sizeTier = WidgetSizeResolver.resolveTier(options, defaultSizeTier)
                 val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType)
                 val cacheKey = Triple(renderType, bmpW, bmpH)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
                         type = renderType,
                         palette = palette,
-                        bars24 = displayBars24,
-                        peakCaps24 = displayCaps24,
-                        waveform = displayWaveform,
-                        spectrogramHistory = displaySpecHistory,
-                        envelopeHistory = displayEnvHistory,
-                        rmsLevel = displayRms,
-                        peakLevel = displayPeak,
-                        peakDbfs = displayDbfs,
+                        bars24 = prepared.bars24,
+                        peakCaps24 = prepared.caps24,
+                        waveform = prepared.waveform,
+                        spectrogramHistory = prepared.specHistory,
+                        envelopeHistory = prepared.envHistory,
+                        rmsLevel = prepared.rms,
+                        peakLevel = prepared.peak,
+                        peakDbfs = prepared.dbfs,
                         snapshot = snapshot,
                         isLive = isLive,
                         widthPx = bmpW,
@@ -291,11 +384,14 @@ class AudioVisualizerWidgetProvider :
                     VizWidgetSizeTier.LARGE -> R.layout.widget_visualizer_large
                 }
 
+                val badgeChangedForWidget = lastBadgeLiveByWidgetId[widgetId] != isLive
+                lastBadgeLiveByWidgetId[widgetId] = isLive
+
                 val needsFullUpdate = forceFull || !initializedWidgetIds.contains(widgetId)
                 if (!needsFullUpdate) {
                     val partial = RemoteViews(context.packageName, layoutId)
                     partial.setImageViewBitmap(R.id.viz_widget_image, bitmap)
-                    if (badgeStateChanged || renderType == VisualizerWidgetType.AUDIO_TELEMETRY) {
+                    if (badgeChangedForWidget || renderType == VisualizerWidgetType.AUDIO_TELEMETRY) {
                         partial.setTextViewText(
                             R.id.viz_widget_badge,
                             buildBadgeText(renderType, isLive, snapshot, sizeTier)
@@ -310,10 +406,14 @@ class AudioVisualizerWidgetProvider :
                         renderType = renderType,
                         isFixedType = fixedType != null,
                         palette = palette,
-                        refreshLabel = refreshMode.label.substringAfter(" "),
+                        refreshLabel = refreshMode.shortLabel,
                         snapshot = snapshot,
                         isLive = isLive,
-                        bitmap = bitmap
+                        bitmap = bitmap,
+                        openIntent = openIntent,
+                        cycleStyleIntent = cycleStyleIntent,
+                        cyclePaletteIntent = cyclePaletteIntent,
+                        cycleRefreshIntent = cycleRefreshIntent
                     )
                     manager.updateAppWidget(widgetId, views)
                     initializedWidgetIds.add(widgetId)
@@ -331,7 +431,11 @@ class AudioVisualizerWidgetProvider :
             refreshLabel: String,
             snapshot: BluetoothAudioSnapshot,
             isLive: Boolean,
-            bitmap: Bitmap
+            bitmap: Bitmap,
+            openIntent: PendingIntent,
+            cycleStyleIntent: PendingIntent,
+            cyclePaletteIntent: PendingIntent,
+            cycleRefreshIntent: PendingIntent
         ): RemoteViews {
             val views = RemoteViews(context.packageName, layoutId)
             val codec = snapshot.activeCodec
@@ -356,7 +460,8 @@ class AudioVisualizerWidgetProvider :
                     val outSr = CodecTranslator.sampleRateShortName(codec.sampleRate)
                     val srcText = when {
                         !snapshot.hasDumpPermission -> "音源需 DUMP"
-                        snapshot.sourceSampleRateHz != null -> "音源 ${snapshot.sourceSampleRateHz} Hz"
+                        snapshot.sourceSampleRateHz != null ->
+                            "音源 ${CodecTranslator.sampleRateShortNameFromHz(snapshot.sourceSampleRateHz)}"
                         snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音流"
                         else -> "无活跃音频流"
                     }
@@ -386,22 +491,6 @@ class AudioVisualizerWidgetProvider :
                 views.setTextViewText(R.id.viz_widget_hint, hintText)
             }
 
-            val openIntent = PendingIntent.getActivity(
-                context,
-                210,
-                Intent(context, MainActivity::class.java),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val cycleStyleIntent = serviceIntent(
-                context, 211, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE
-            )
-            val cyclePaletteIntent = serviceIntent(
-                context, 212, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_PALETTE
-            )
-            val cycleRefreshIntent = serviceIntent(
-                context, 213, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE
-            )
-
             views.setOnClickPendingIntent(R.id.viz_widget_root, openIntent)
             views.setOnClickPendingIntent(
                 R.id.viz_widget_badge,
@@ -411,7 +500,10 @@ class AudioVisualizerWidgetProvider :
             if (sizeTier == VizWidgetSizeTier.LARGE) {
                 views.setTextViewText(R.id.viz_widget_refresh_badge, refreshLabel)
                 views.setOnClickPendingIntent(R.id.viz_widget_refresh_badge, cycleRefreshIntent)
-                views.setOnClickPendingIntent(R.id.viz_btn_cycle_style, cycleStyleIntent)
+                views.setViewVisibility(R.id.viz_btn_cycle_style, if (isFixedType) View.GONE else View.VISIBLE)
+                if (!isFixedType) {
+                    views.setOnClickPendingIntent(R.id.viz_btn_cycle_style, cycleStyleIntent)
+                }
                 views.setOnClickPendingIntent(R.id.viz_btn_cycle_palette, cyclePaletteIntent)
                 views.setOnClickPendingIntent(R.id.viz_btn_cycle_refresh, cycleRefreshIntent)
                 views.setOnClickPendingIntent(R.id.viz_btn_open_studio, openIntent)
@@ -442,20 +534,6 @@ class AudioVisualizerWidgetProvider :
             }
         }
 
-        private fun resolveSizeTier(options: Bundle?, defaultSizeTier: VizWidgetSizeTier): VizWidgetSizeTier {
-            if (options == null) return defaultSizeTier
-            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
-            val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
-            if (minW <= 0 && minH <= 0) return defaultSizeTier
-
-            return when {
-                minH >= 165 -> VizWidgetSizeTier.LARGE
-                minW < 200 && minH < 85 -> VizWidgetSizeTier.MINI
-                minH < 95 && minW >= 200 -> VizWidgetSizeTier.BAR
-                else -> VizWidgetSizeTier.STANDARD
-            }
-        }
-
         private fun resolveBitmapPx(
             options: Bundle?,
             sizeTier: VizWidgetSizeTier,
@@ -477,9 +555,9 @@ class AudioVisualizerWidgetProvider :
             }
         }
 
-        private fun serviceIntent(context: Context, requestCode: Int, action: String): PendingIntent {
-            val intent = Intent(context, CodecAutoSwitchService::class.java).setAction(action)
-            return PendingIntent.getForegroundService(
+        private fun widgetBroadcastIntent(context: Context, requestCode: Int, action: String): PendingIntent {
+            val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action)
+            return PendingIntent.getBroadcast(
                 context,
                 requestCode,
                 intent,

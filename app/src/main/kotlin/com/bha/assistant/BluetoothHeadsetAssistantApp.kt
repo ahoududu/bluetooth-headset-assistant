@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 全局应用入口，提供单例化的规则持久化仓库、音效管理器、自测音源发生器与蓝牙编码管理仓库。
@@ -38,7 +39,9 @@ class BluetoothHeadsetAssistantApp : Application() {
 
         appScope.launch {
             val initialFx = settingsRepository.getAudioFxSettingsSnapshot()
-            audioFxManager.applySettings(initialFx)
+            withContext(Dispatchers.IO) {
+                audioFxManager.applySettings(initialFx)
+            }
             bluetoothRepository.syncAudioFxAndSpatializerState()
         }
     }

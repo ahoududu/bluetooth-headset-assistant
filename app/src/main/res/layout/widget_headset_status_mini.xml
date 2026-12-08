@@ -35,7 +35,7 @@
             android:paddingVertical="2dp"
             android:text="未连"
             android:textColor="#00506E"
-            android:textSize="10sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -71,7 +71,7 @@
             android:text="应用规则"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
 
         <Button
             android:id="@+id/widget_btn_refresh"
@@ -86,6 +86,6 @@
             android:text="刷新"
             android:textAllCaps="false"
             android:textColor="#00506E"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

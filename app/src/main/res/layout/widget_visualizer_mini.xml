@@ -36,7 +36,7 @@
             android:paddingVertical="2dp"
             android:text="待机"
             android:textColor="#7DD3FC"
-            android:textSize="9.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 

@@ -66,6 +66,7 @@ import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.ui.theme.MonoMetricStyle
+import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -77,6 +78,7 @@ fun RulesScreen(
     rules: List<DeviceAutoRule>,
     appProfiles: List<AppCodecProfile>,
     settings: GlobalSettings,
+    resumeTick: Int = 0,
     onEnableBackgroundService: () -> Unit,
     onEnableAppAutoSwitch: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
@@ -96,6 +98,9 @@ fun RulesScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val hasUsagePerm = remember(resumeTick, snapshot.hasUsageStatsPermission) {
+        PermissionHelper.hasUsageStatsPermission(context)
+    }
     var editingRule by remember { mutableStateOf<DeviceAutoRule?>(null) }
     var editingAppProfile by remember { mutableStateOf<AppCodecProfile?>(null) }
     var showPasteImportDialog by remember { mutableStateOf(false) }
@@ -327,7 +332,7 @@ fun RulesScreen(
             }
         }
 
-        if (!snapshot.hasUsageStatsPermission || !settings.appAutoSwitchEnabled) {
+        if (!hasUsagePerm || !settings.appAutoSwitchEnabled) {
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -335,7 +340,7 @@ fun RulesScreen(
                 ) {
                     Text(
                         text = when {
-                            !snapshot.hasUsageStatsPermission ->
+                            !hasUsagePerm ->
                                 "当前未授予「使用情况访问权限」，无法识别前台应用（例如音乐或游戏 App）。"
                             else ->
                                 "按前台应用自动切换开关尚未打开，启用后将在切入目标 App 时自动切换预设编码。"
@@ -344,7 +349,7 @@ fun RulesScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!snapshot.hasUsageStatsPermission) {
+                        if (!hasUsagePerm) {
                             Button(onClick = onOpenUsageAccessSettings) {
                                 Text("前往授予使用权限")
                             }
@@ -386,6 +391,7 @@ fun RulesScreen(
         EditAutoRuleDialog(
             rule = targetRule,
             snapshot = snapshot,
+            adaptiveSamplingEnabled = settings.adaptiveSamplingEnabled,
             onDismiss = { editingRule = null },
             onSave = { updated ->
                 onSaveRule(updated)
@@ -398,6 +404,7 @@ fun RulesScreen(
         EditAppProfileDialog(
             profile = targetProfile,
             snapshot = snapshot,
+            adaptiveSamplingEnabled = settings.adaptiveSamplingEnabled,
             onLoadLaunchableApps = onLoadLaunchableApps,
             onDismiss = { editingAppProfile = null },
             onSave = { updated ->
@@ -572,20 +579,23 @@ private fun AppProfileCard(
 private fun EditAutoRuleDialog(
     rule: DeviceAutoRule,
     snapshot: BluetoothAudioSnapshot,
+    adaptiveSamplingEnabled: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (DeviceAutoRule) -> Unit
 ) {
     val isSameConnectedDevice = snapshot.device?.address.equals(rule.mac, ignoreCase = true)
+    val fallbackCodecs = listOf(
+        CodecConstants.SOURCE_CODEC_TYPE_SBC to "SBC",
+        CodecConstants.SOURCE_CODEC_TYPE_AAC to "AAC",
+        CodecConstants.SOURCE_CODEC_TYPE_APTX to "aptX",
+        CodecConstants.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD",
+        CodecConstants.SOURCE_CODEC_TYPE_LDAC to "LDAC",
+        CodecConstants.SOURCE_CODEC_TYPE_LC3 to "LC3"
+    )
     val availableCodecs = if (isSameConnectedDevice && snapshot.deviceSupportedCodecs.isNotEmpty()) {
         snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }
     } else {
-        listOf(
-            CodecConstants.SOURCE_CODEC_TYPE_SBC to "SBC",
-            CodecConstants.SOURCE_CODEC_TYPE_AAC to "AAC",
-            CodecConstants.SOURCE_CODEC_TYPE_APTX to "aptX",
-            CodecConstants.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD",
-            CodecConstants.SOURCE_CODEC_TYPE_LDAC to "LDAC"
-        ).let { base ->
+        fallbackCodecs.let { base ->
             if (base.any { it.first == rule.codecType }) base
             else base + (rule.codecType to rule.codecName)
         }
@@ -603,7 +613,7 @@ private fun EditAutoRuleDialog(
     var volumePercent by remember { mutableFloatStateOf((rule.targetVolumePercent ?: 60).toFloat()) }
     var twoStep by remember { mutableStateOf(rule.twoStepSwitch) }
     var selectedEqPreset by remember { mutableStateOf(rule.eqPreset) }
-    var forceLoudness by remember { mutableStateOf(rule.loudnessEnabled == true) }
+    var loudnessMode by remember { mutableStateOf(rule.loudnessEnabled) }
 
     val cap = if (isSameConnectedDevice) {
         snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == selectedCodecType }
@@ -631,13 +641,33 @@ private fun EditAutoRuleDialog(
                                 selectedCodecName = name
                                 selectedSpecific1 = 0L
                                 selectedSpecific2 = 0L
+                                val nextCap = if (isSameConnectedDevice) {
+                                    snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == type }
+                                } else null
+                                if (nextCap != null) {
+                                    if (selectedSampleRate != 0 && !nextCap.sampleRates.contains(selectedSampleRate)) {
+                                        selectedSampleRate = 0
+                                    }
+                                    if (selectedBits != 0 && !nextCap.bitsPerSample.contains(selectedBits)) {
+                                        selectedBits = 0
+                                    }
+                                    if (selectedChannel != 0 && !nextCap.channelModes.contains(selectedChannel)) {
+                                        selectedChannel = 0
+                                    }
+                                }
                             },
                             label = { Text(name) }
                         )
                     }
                 }
 
-                Text("采样率", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("采样率", style = MaterialTheme.typography.labelMedium)
+                    HelpInfoButton(topic = CodecHelpTopics.sampleRate)
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     sampleRates.forEach { sr ->
                         FilterChip(
@@ -647,6 +677,7 @@ private fun EditAutoRuleDialog(
                         )
                     }
                 }
+                AdaptiveSamplingPriorityHint(adaptiveSamplingEnabled = adaptiveSamplingEnabled)
 
                 Text("采样精度", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -768,13 +799,15 @@ private fun EditAutoRuleDialog(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("连接时启用响度增强", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = forceLoudness, onCheckedChange = { forceLoudness = it })
+                Text("连接时响度增强策略", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "保持全局", true to "强制开启", false to "强制关闭").forEach { (state, label) ->
+                        FilterChip(
+                            selected = loudnessMode == state,
+                            onClick = { loudnessMode = state },
+                            label = { Text(label) }
+                        )
+                    }
                 }
             }
         },
@@ -800,7 +833,7 @@ private fun EditAutoRuleDialog(
                             targetVolumePercent = if (controlVolume) volumePercent.roundToInt() else null,
                             twoStepSwitch = twoStep,
                             eqPreset = selectedEqPreset,
-                            loudnessEnabled = if (forceLoudness) true else null
+                            loudnessEnabled = loudnessMode
                         )
                     )
                 }
@@ -821,6 +854,7 @@ private fun EditAutoRuleDialog(
 private fun EditAppProfileDialog(
     profile: AppCodecProfile,
     snapshot: BluetoothAudioSnapshot,
+    adaptiveSamplingEnabled: Boolean = false,
     onLoadLaunchableApps: suspend () -> List<Pair<String, String>>,
     onDismiss: () -> Unit,
     onSave: (AppCodecProfile) -> Unit
@@ -834,6 +868,7 @@ private fun EditAppProfileDialog(
         launchableApps = onLoadLaunchableApps()
     }
 
+    val isNewProfile = profile.packageName.isBlank()
     val codecs = if (snapshot.deviceSupportedCodecs.isNotEmpty()) {
         snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }
     } else {
@@ -841,19 +876,27 @@ private fun EditAppProfileDialog(
             CodecConstants.SOURCE_CODEC_TYPE_LDAC to "LDAC",
             CodecConstants.SOURCE_CODEC_TYPE_AAC to "AAC",
             CodecConstants.SOURCE_CODEC_TYPE_SBC to "SBC",
-            CodecConstants.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD"
-        )
+            CodecConstants.SOURCE_CODEC_TYPE_APTX to "aptX",
+            CodecConstants.SOURCE_CODEC_TYPE_APTX_HD to "aptX HD",
+            CodecConstants.SOURCE_CODEC_TYPE_LC3 to "LC3"
+        ).let { base ->
+            if (isNewProfile || base.any { it.first == profile.codecType }) base
+            else base + (profile.codecType to profile.codecName)
+        }
     }
 
     var selectedCodecType by remember { mutableIntStateOf(profile.codecType) }
     var selectedCodecName by remember { mutableStateOf(profile.codecName) }
     var selectedSampleRate by remember { mutableIntStateOf(profile.sampleRate) }
     var selectedBits by remember { mutableIntStateOf(profile.bitsPerSample) }
+    var selectedChannel by remember { mutableIntStateOf(profile.channelMode) }
     var selectedSpecific1 by remember { mutableLongStateOf(profile.codecSpecific1) }
+    var selectedSpecific2 by remember { mutableLongStateOf(profile.codecSpecific2) }
 
     val cap = snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == selectedCodecType }
     val sampleRates = listOf(0) + (cap?.sampleRates ?: CodecConstants.ALL_SAMPLE_RATES)
     val bitDepths = listOf(0) + (cap?.bitsPerSample ?: CodecConstants.ALL_BITS_PER_SAMPLE)
+    val channels = listOf(0) + (cap?.channelModes ?: CodecConstants.ALL_CHANNEL_MODES)
 
     val filteredApps = remember(launchableApps, appSearch) {
         val q = appSearch.trim().lowercase()
@@ -865,13 +908,13 @@ private fun EditAppProfileDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (profile.packageName.isBlank()) "新建应用编码规则" else "编辑应用规则") },
+        title = { Text(if (isNewProfile) "新建应用编码规则" else "编辑应用规则") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (profile.packageName.isBlank()) {
+                if (isNewProfile) {
                     OutlinedTextField(
                         value = appSearch,
                         onValueChange = { appSearch = it },
@@ -900,7 +943,8 @@ private fun EditAppProfileDialog(
 
                 OutlinedTextField(
                     value = packageName,
-                    onValueChange = { packageName = it },
+                    onValueChange = { if (isNewProfile) packageName = it },
+                    enabled = isNewProfile,
                     label = { Text("应用包名 (packageName)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -922,13 +966,32 @@ private fun EditAppProfileDialog(
                                 selectedCodecType = type
                                 selectedCodecName = name
                                 selectedSpecific1 = 0L
+                                selectedSpecific2 = 0L
+                                val nextCap = snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == type }
+                                if (nextCap != null) {
+                                    if (selectedSampleRate != 0 && !nextCap.sampleRates.contains(selectedSampleRate)) {
+                                        selectedSampleRate = 0
+                                    }
+                                    if (selectedBits != 0 && !nextCap.bitsPerSample.contains(selectedBits)) {
+                                        selectedBits = 0
+                                    }
+                                    if (selectedChannel != 0 && !nextCap.channelModes.contains(selectedChannel)) {
+                                        selectedChannel = 0
+                                    }
+                                }
                             },
                             label = { Text(name) }
                         )
                     }
                 }
 
-                Text("采样率", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("采样率", style = MaterialTheme.typography.labelMedium)
+                    HelpInfoButton(topic = CodecHelpTopics.sampleRate)
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     sampleRates.forEach { sr ->
                         FilterChip(
@@ -938,6 +1001,7 @@ private fun EditAppProfileDialog(
                         )
                     }
                 }
+                AdaptiveSamplingPriorityHint(adaptiveSamplingEnabled = adaptiveSamplingEnabled)
 
                 Text("采样精度", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -950,6 +1014,17 @@ private fun EditAppProfileDialog(
                     }
                 }
 
+                Text("声道模式", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    channels.forEach { ch ->
+                        FilterChip(
+                            selected = selectedChannel == ch,
+                            onClick = { selectedChannel = ch },
+                            label = { Text(if (ch == 0) "默认" else CodecTranslator.channelModeName(ch)) }
+                        )
+                    }
+                }
+
                 if (CodecTranslator.isLhdc(selectedCodecName)) {
                     Text("LHDC 质量档位", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -958,6 +1033,16 @@ private fun EditAppProfileDialog(
                                 selected = CodecTranslator.matchesLhdcOption(selectedSpecific1, q),
                                 onClick = { selectedSpecific1 = q },
                                 label = { Text(CodecTranslator.lhdcQualityChipLabel(q)) }
+                            )
+                        }
+                    }
+                    Text("LHDC 延迟模式", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf(0L) + CodecConstants.LHDC_LATENCY_OPTIONS).forEach { lat ->
+                            FilterChip(
+                                selected = CodecTranslator.matchesLhdcLatencyOption(selectedSpecific2, lat),
+                                onClick = { selectedSpecific2 = lat },
+                                label = { Text(CodecTranslator.lhdcLatencyName(lat)) }
                             )
                         }
                     }
@@ -989,7 +1074,15 @@ private fun EditAppProfileDialog(
                             codecName = selectedCodecName,
                             sampleRate = selectedSampleRate,
                             bitsPerSample = selectedBits,
-                            codecSpecific1 = selectedSpecific1
+                            channelMode = selectedChannel,
+                            codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
+                                selectedCodecName,
+                                selectedSpecific1
+                            ),
+                            codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
+                                selectedCodecName,
+                                selectedSpecific2
+                            )
                         )
                     )
                 }

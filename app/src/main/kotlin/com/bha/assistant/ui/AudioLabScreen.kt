@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +75,7 @@ fun AudioLabScreen(
     audioFxSettings: AudioFxSettings,
     audioFxError: String?,
     testToneState: TestToneState,
+    onPreviewAudioFx: (AudioFxSettings) -> Unit = {},
     onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit,
     onStartTestTone: (TestSignalType, Int, Int, Float) -> Unit,
     onUpdateTestToneGain: (Float) -> Unit,
@@ -102,6 +104,7 @@ fun AudioLabScreen(
                         snapshot = snapshot,
                         settings = audioFxSettings,
                         fxError = audioFxError,
+                        onPreviewAudioFx = onPreviewAudioFx,
                         onUpdateAudioFx = onUpdateAudioFx
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -138,6 +141,7 @@ fun AudioLabScreen(
                     snapshot = snapshot,
                     settings = audioFxSettings,
                     fxError = audioFxError,
+                    onPreviewAudioFx = onPreviewAudioFx,
                     onUpdateAudioFx = onUpdateAudioFx
                 )
                 TestToneGeneratorCard(
@@ -161,10 +165,27 @@ private fun AudioFxAndSpatializerCard(
     snapshot: BluetoothAudioSnapshot,
     settings: AudioFxSettings,
     fxError: String?,
+    onPreviewAudioFx: (AudioFxSettings) -> Unit,
     onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit
 ) {
     val activeBands = AudioFxManager.resolveBandsForPreset(settings.eqPreset, settings.customBandsDb)
     val freqLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    var draggingBandIdx by remember { mutableIntStateOf(-1) }
+    val draftBands = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
+    LaunchedEffect(activeBands, draggingBandIdx) {
+        if (draggingBandIdx == -1) {
+            for (i in 0 until 5) {
+                draftBands[i] = activeBands.getOrElse(i) { 0f }
+            }
+        }
+    }
+    var isDraggingLoudness by remember { mutableStateOf(false) }
+    var draftLoudnessMb by remember { mutableFloatStateOf(settings.loudnessGainMb.toFloat()) }
+    LaunchedEffect(settings.loudnessGainMb, isDraggingLoudness) {
+        if (!isDraggingLoudness) {
+            draftLoudnessMb = settings.loudnessGainMb.toFloat()
+        }
+    }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -244,7 +265,7 @@ private fun AudioFxAndSpatializerCard(
             }
 
             freqLabels.forEachIndexed { idx, label ->
-                val db = activeBands.getOrElse(idx) { 0f }
+                val db = draftBands[idx]
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -260,15 +281,25 @@ private fun AudioFxAndSpatializerCard(
                     Slider(
                         value = db,
                         onValueChange = { newVal ->
+                            draggingBandIdx = idx
                             val snapped = (newVal * 2f).roundToInt() / 2f
+                            draftBands[idx] = snapped.coerceIn(-12f, 12f)
+                            onPreviewAudioFx(
+                                settings.copy(
+                                    eqEnabled = true,
+                                    eqPreset = EqPreset.CUSTOM,
+                                    customBandsDb = draftBands.toList()
+                                )
+                            )
+                        },
+                        onValueChangeFinished = {
+                            draggingBandIdx = -1
+                            val committed = draftBands.toList()
                             onUpdateAudioFx { cur ->
-                                val nextBands = AudioFxManager.resolveBandsForPreset(cur.eqPreset, cur.customBandsDb)
-                                    .toMutableList()
-                                nextBands[idx] = snapped.coerceIn(-12f, 12f)
                                 cur.copy(
                                     eqEnabled = true,
                                     eqPreset = EqPreset.CUSTOM,
-                                    customBandsDb = nextBands
+                                    customBandsDb = committed
                                 )
                             }
                         },
@@ -287,7 +318,7 @@ private fun AudioFxAndSpatializerCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("响度增强 (LoudnessEnhancer)", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = String.format(Locale.ROOT, "增益补偿：+%.1f dB", settings.loudnessGainMb / 100f),
+                        text = String.format(Locale.ROOT, "增益补偿：+%.1f dB", draftLoudnessMb / 100f),
                         style = MonoMetricStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -299,8 +330,17 @@ private fun AudioFxAndSpatializerCard(
             }
             if (settings.loudnessEnabled) {
                 Slider(
-                    value = settings.loudnessGainMb.toFloat(),
-                    onValueChange = { v -> onUpdateAudioFx { it.copy(loudnessGainMb = v.roundToInt()) } },
+                    value = draftLoudnessMb,
+                    onValueChange = { v ->
+                        isDraggingLoudness = true
+                        draftLoudnessMb = v
+                        onPreviewAudioFx(settings.copy(loudnessGainMb = v.roundToInt()))
+                    },
+                    onValueChangeFinished = {
+                        isDraggingLoudness = false
+                        val finalMb = draftLoudnessMb.roundToInt()
+                        onUpdateAudioFx { it.copy(loudnessGainMb = finalMb) }
+                    },
                     valueRange = 0f..1500f
                 )
             }
@@ -514,9 +554,8 @@ private fun AvSyncCalibrationCard(
             return@LaunchedEffect
         }
         val periodNs = 1_000_000_000L
-        var lastCycleIndex = -1L
         var beepPlayedCycle = -1L
-        val startNs = System.nanoTime()
+        val startNs = withFrameNanos { it }
 
         while (isActive) {
             withFrameNanos { frameTimeNs ->
@@ -525,15 +564,12 @@ private fun AvSyncCalibrationCard(
                 val inCycleNs = elapsedNs % periodNs
                 val inCycleMs = inCycleNs / 1_000_000f
 
-                if (cycle != lastCycleIndex) {
-                    lastCycleIndex = cycle
-                }
                 if (beepPlayedCycle != cycle) {
                     beepPlayedCycle = cycle
                     onPlayCalibrationBeep()
                 }
 
-                // 在音频发出后 audioLatencyOffsetMs 时触发中心高亮闪光
+                // 在周期起始基准偏移 audioLatencyOffsetMs 时触发中心高亮闪光
                 val distFromFlashMs = kotlin.math.abs(inCycleMs - audioLatencyOffsetMs)
                 flashAlpha = (1f - (distFromFlashMs / 85f)).coerceIn(0f, 1f)
                 phaseProgress = (inCycleMs / 1000f).coerceIn(0f, 1f)
@@ -592,7 +628,7 @@ private fun AvSyncCalibrationCard(
                         end = Offset(size.width, trackY),
                         strokeWidth = 4.dp.toPx()
                     )
-                    val targetX = (audioLatencyOffsetMs / 450f).coerceIn(0.05f, 0.95f) * size.width
+                    val targetX = (audioLatencyOffsetMs / 450f).coerceIn(0f, 1f) * size.width
                     drawLine(
                         color = Color(0xFF38BDF8),
                         start = Offset(targetX, 4.dp.toPx()),

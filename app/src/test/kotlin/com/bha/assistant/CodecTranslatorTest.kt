@@ -438,4 +438,84 @@ class CodecTranslatorTest {
         assertTrue(activeBars.all { it in 0f..1f })
         assertTrue(activeBars.any { it > 0.3f })
     }
+
+    @Test
+    fun sampleRateLabelsAndHiResClassification_coverFractionalRatesCleanly() {
+        assertEquals("44.1k", CodecTranslator.sampleRateShortNameFromHz(44100))
+        assertEquals("48k", CodecTranslator.sampleRateShortNameFromHz(48000))
+        assertEquals("88.2k", CodecTranslator.sampleRateShortNameFromHz(88200))
+        assertEquals("96k", CodecTranslator.sampleRateShortNameFromHz(96000))
+        assertEquals("176.4k", CodecTranslator.sampleRateShortNameFromHz(176400))
+        assertEquals("192k", CodecTranslator.sampleRateShortNameFromHz(192000))
+
+        assertFalse(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_44100))
+        assertFalse(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_48000))
+        assertTrue(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_88200))
+        assertTrue(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_96000))
+        assertTrue(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_176400))
+        assertTrue(CodecTranslator.isHiResSampleRate(CodecConstants.SAMPLE_RATE_192000))
+    }
+
+    @Test
+    fun resolveMatchedPreset_identifiesActiveScenarioAndRejectsCustomTuning() {
+        val lhdcCap = CodecCapability(
+            codecType = 15,
+            codecName = "LHDC V5",
+            sampleRates = listOf(
+                CodecConstants.SAMPLE_RATE_48000,
+                CodecConstants.SAMPLE_RATE_96000,
+                CodecConstants.SAMPLE_RATE_192000
+            ),
+            bitsPerSample = listOf(CodecConstants.BITS_PER_SAMPLE_16, CodecConstants.BITS_PER_SAMPLE_24),
+            channelModes = listOf(CodecConstants.CHANNEL_MODE_STEREO),
+            rawSampleRateMask = 0x2A,
+            rawBitsPerSampleMask = 0x3,
+            rawChannelModeMask = 0x2
+        )
+        val caps = listOf(lhdcCap)
+
+        val hiResActive = ActiveCodecInfo(
+            codecType = 15,
+            codecName = "LHDC V5",
+            sampleRate = CodecConstants.SAMPLE_RATE_192000,
+            bitsPerSample = CodecConstants.BITS_PER_SAMPLE_24,
+            channelMode = CodecConstants.CHANNEL_MODE_STEREO,
+            codecSpecific1 = 0x3088003L,
+            qualityLabel = null,
+            bitrateLabel = null,
+            isMeasuredBitrate = true
+        )
+        assertEquals(CodecQuickPreset.HI_RES, CodecTranslator.resolveMatchedPreset(caps, hiResActive))
+
+        val commuteActive = hiResActive.copy(
+            sampleRate = CodecConstants.SAMPLE_RATE_48000,
+            bitsPerSample = CodecConstants.BITS_PER_SAMPLE_16,
+            codecSpecific1 = 1L or CodecConstants.LHDC_QUALITY_FLAG
+        )
+        assertEquals(CodecQuickPreset.STABLE_COMMUTE, CodecTranslator.resolveMatchedPreset(caps, commuteActive))
+
+        val lowLatencyActive = hiResActive.copy(
+            sampleRate = CodecConstants.SAMPLE_RATE_48000,
+            bitsPerSample = CodecConstants.BITS_PER_SAMPLE_16,
+            codecSpecific1 = 0L or CodecConstants.LHDC_QUALITY_FLAG,
+            codecSpecific2 = 0x100C000L
+        )
+        assertEquals(CodecQuickPreset.LOW_LATENCY, CodecTranslator.resolveMatchedPreset(caps, lowLatencyActive))
+
+        val lowLatencyMidDelay = lowLatencyActive.copy(codecSpecific2 = CodecConstants.LHDC_LATENCY_MEDIUM)
+        assertNull(CodecTranslator.resolveMatchedPreset(caps, lowLatencyMidDelay))
+
+        val safeDefaultOption5 = hiResActive.copy(
+            sampleRate = CodecConstants.SAMPLE_RATE_48000,
+            bitsPerSample = CodecConstants.BITS_PER_SAMPLE_16,
+            codecSpecific1 = 4L or CodecConstants.LHDC_QUALITY_FLAG
+        )
+        assertEquals(CodecQuickPreset.SAFE_FALLBACK, CodecTranslator.resolveMatchedPreset(caps, safeDefaultOption5))
+
+        val customActive = hiResActive.copy(
+            sampleRate = CodecConstants.SAMPLE_RATE_96000,
+            codecSpecific1 = 2L or CodecConstants.LHDC_QUALITY_FLAG
+        )
+        assertNull(CodecTranslator.resolveMatchedPreset(caps, customActive))
+    }
 }

@@ -18,7 +18,7 @@ import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.MainActivity
 import com.bha.assistant.R
 import com.bha.assistant.audio.AudioVisualFrame
-import com.bha.assistant.audio.LiveVisualizerSession
+import com.bha.assistant.audio.SharedVisualizerHub
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
@@ -48,6 +48,9 @@ class CodecAutoSwitchService : LifecycleService() {
     @Volatile
     private var lastLiveFrame: AudioVisualFrame? = null
 
+    @Volatile
+    private var startupAborted = false
+
     override fun onCreate() {
         super.onCreate()
         notificationManager = getSystemService(NotificationManager::class.java)
@@ -59,6 +62,7 @@ class CodecAutoSwitchService : LifecycleService() {
         try {
             startForeground(NOTIFICATION_ID, buildStatusNotification(repo.snapshot.value))
         } catch (e: Exception) {
+            startupAborted = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 e is ForegroundServiceStartNotAllowedException
             ) {
@@ -68,9 +72,13 @@ class CodecAutoSwitchService : LifecycleService() {
             return
         }
 
-        if (PermissionHelper.hasBluetoothPermission(this)) {
-            repo.initializeIfPermitted()
+        if (!PermissionHelper.hasBluetoothPermission(this)) {
+            startupAborted = true
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
         }
+        repo.initializeIfPermitted()
 
         val powerManager = getSystemService(PowerManager::class.java)
         val audioManager = getSystemService(AudioManager::class.java)
@@ -138,9 +146,8 @@ class CodecAutoSwitchService : LifecycleService() {
             }
         }
 
-        // 高频桌面频谱渲染协程：复用长连接 LiveVisualizerSession，在亮屏且音乐播放时以最高 30Hz 局部更新小组件
+        // 高频桌面频谱渲染协程：复用 SharedVisualizerHub 单例会话，在亮屏且音乐播放时以最高 30Hz 局部更新小组件
         lifecycleScope.launch(Dispatchers.IO) {
-            val vizSession = LiveVisualizerSession(this@CodecAutoSwitchService)
             var wasStreaming = false
             var liveTick = 0
             try {
@@ -151,8 +158,13 @@ class CodecAutoSwitchService : LifecycleService() {
                     val isPlaying = audioManager?.isMusicActive == true
 
                     if (isScreenOn && hasVizWidgets && hasRecordPerm && isPlaying) {
-                        val started = vizSession.start()
-                        val frame = if (started) vizSession.readFrame() else null
+                        val interval = app.settingsRepository.visualizerConfig.value
+                            .desktopRefreshMode.intervalMs.coerceIn(30L, 1000L)
+                        val frame = SharedVisualizerHub.readFrame(
+                            context = this@CodecAutoSwitchService,
+                            owner = "widget_service",
+                            maxAgeMs = (interval / 3L).coerceIn(6L, 16L)
+                        )
                         if (frame != null) {
                             lastLiveFrame = frame
                             wasStreaming = true
@@ -165,15 +177,13 @@ class CodecAutoSwitchService : LifecycleService() {
                                 forceFull = forceFull
                             )
                         }
-                        val interval = app.settingsRepository.visualizerConfig.value
-                            .desktopRefreshMode.intervalMs.coerceIn(30L, 1000L)
                         delay(interval)
                     } else {
                         if (wasStreaming) {
                             wasStreaming = false
                             liveTick = 0
                             lastLiveFrame = null
-                            vizSession.stop()
+                            SharedVisualizerHub.release("widget_service")
                             if (hasVizWidgets) {
                                 AudioVisualizerWidgetProvider.updateAll(
                                     context = this@CodecAutoSwitchService,
@@ -183,21 +193,35 @@ class CodecAutoSwitchService : LifecycleService() {
                                 )
                             }
                         } else {
-                            vizSession.stop()
+                            SharedVisualizerHub.release("widget_service")
                         }
                         delay(if (isScreenOn && hasVizWidgets) 320L else 1200L)
                     }
                 }
             } finally {
-                vizSession.stop()
+                SharedVisualizerHub.release("widget_service")
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        if (startupAborted) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val app = application as BluetoothHeadsetAssistantApp
-        when (intent?.action) {
+        if (intent == null) {
+            lifecycleScope.launch {
+                val settings = app.settingsRepository.getSettingsSnapshot()
+                if (!settings.backgroundServiceEnabled) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            return START_STICKY
+        }
+        when (intent.action) {
             ACTION_STOP_SERVICE -> {
                 lifecycleScope.launch {
                     app.settingsRepository.updateGlobalSettings { it.copy(backgroundServiceEnabled = false) }
@@ -233,62 +257,62 @@ class CodecAutoSwitchService : LifecycleService() {
             ACTION_WIDGET_CYCLE_VIZ_STYLE -> {
                 lifecycleScope.launch {
                     val styles = WidgetVisualizerStyle.entries
-                    app.settingsRepository.updateVisualizerConfig { cur ->
+                    val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
                         val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
                         cur.copy(desktopWidgetStyle = styles[nextIdx])
                     }
                     AudioVisualizerWidgetProvider.updateAll(
                         context = this@CodecAutoSwitchService,
                         snapshot = app.bluetoothRepository.snapshot.value,
-                        frame = null,
-                        forceFull = true
+                        frame = lastLiveFrame,
+                        forceFull = true,
+                        wsConfigOverride = updatedCfg
                     )
                 }
             }
             ACTION_WIDGET_CYCLE_VIZ_PALETTE -> {
                 lifecycleScope.launch {
                     val palettes = VisualizerPalette.entries
-                    app.settingsRepository.updateVisualizerConfig { cur ->
+                    val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
                         val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
                         cur.copy(desktopWidgetPalette = palettes[nextIdx])
                     }
                     AudioVisualizerWidgetProvider.updateAll(
                         context = this@CodecAutoSwitchService,
                         snapshot = app.bluetoothRepository.snapshot.value,
-                        frame = null,
-                        forceFull = true
+                        frame = lastLiveFrame,
+                        forceFull = true,
+                        wsConfigOverride = updatedCfg
                     )
                 }
             }
             ACTION_WIDGET_CYCLE_REFRESH_MODE -> {
                 lifecycleScope.launch {
                     val modes = WidgetRefreshMode.entries
-                    var nextMode = WidgetRefreshMode.HIGH_20HZ
-                    app.settingsRepository.updateVisualizerConfig { cur ->
+                    val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
                         val nextIdx = (modes.indexOf(cur.desktopRefreshMode) + 1) % modes.size
-                        nextMode = modes[nextIdx]
-                        cur.copy(desktopRefreshMode = nextMode)
+                        cur.copy(desktopRefreshMode = modes[nextIdx])
                     }
                     Toast.makeText(
                         this@CodecAutoSwitchService,
-                        "桌面频谱刷新率：${nextMode.label}",
+                        "桌面频谱刷新率：${updatedCfg.desktopRefreshMode.label}",
                         Toast.LENGTH_SHORT
                     ).show()
                     AudioVisualizerWidgetProvider.updateAll(
                         context = this@CodecAutoSwitchService,
                         snapshot = app.bluetoothRepository.snapshot.value,
-                        frame = null,
-                        forceFull = true
+                        frame = lastLiveFrame,
+                        forceFull = true,
+                        wsConfigOverride = updatedCfg
                     )
                 }
             }
-            ACTION_WIDGET_VOL_DOWN -> {
-                val cur = app.bluetoothRepository.snapshot.value.device?.mediaVolumePercent ?: 50
-                app.bluetoothRepository.setMediaVolumePercent((cur - 8).coerceAtLeast(0))
-            }
-            ACTION_WIDGET_VOL_UP -> {
-                val cur = app.bluetoothRepository.snapshot.value.device?.mediaVolumePercent ?: 50
-                app.bluetoothRepository.setMediaVolumePercent((cur + 8).coerceAtMost(100))
+            ACTION_WIDGET_VOL_DOWN, ACTION_WIDGET_VOL_UP -> {
+                val am = getSystemService(AudioManager::class.java)
+                val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+                val cur = am?.let { (it.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / maxVol } ?: 50
+                val delta = if (intent.action == ACTION_WIDGET_VOL_DOWN) -8 else 8
+                app.bluetoothRepository.setMediaVolumePercent((cur + delta).coerceIn(0, 100))
             }
         }
         return START_STICKY
@@ -401,6 +425,10 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_VOL_UP = "com.bha.assistant.ACTION_WIDGET_VOL_UP"
 
         fun start(context: Context) {
+            if (!PermissionHelper.hasBluetoothPermission(context)) {
+                showRecoveryAlertNotification(context)
+                return
+            }
             val intent = Intent(context, CodecAutoSwitchService::class.java)
             try {
                 context.startForegroundService(intent)
@@ -417,7 +445,9 @@ class CodecAutoSwitchService : LifecycleService() {
             context.stopService(Intent(context, CodecAutoSwitchService::class.java))
         }
 
+        @android.annotation.SuppressLint("MissingPermission")
         fun showRecoveryAlertNotification(context: Context) {
+            if (!PermissionHelper.hasNotificationPermission(context)) return
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             nm.createNotificationChannel(
                 NotificationChannel(
