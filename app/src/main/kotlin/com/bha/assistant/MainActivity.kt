@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -44,12 +45,14 @@ import com.bha.assistant.ui.CodecViewModel
 import com.bha.assistant.ui.DashboardScreen
 import com.bha.assistant.ui.RulesScreen
 import com.bha.assistant.ui.SettingsScreen
+import com.bha.assistant.ui.VisualizerStudioScreen
 import com.bha.assistant.ui.theme.BluetoothHeadsetAssistantTheme
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.launch
 
 private enum class MainTab(val title: String) {
     DASHBOARD("状态与切换"),
+    VISUALIZER("频谱工作台"),
     RULES("自动规则"),
     SETTINGS("设置与诊断")
 }
@@ -210,8 +213,10 @@ private fun BluetoothHeadsetAssistantRoot(
     val rules by viewModel.rules.collectAsStateWithLifecycle()
     val appProfiles by viewModel.appProfiles.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val visualizerConfig by viewModel.visualizerConfig.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
+    var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
 
@@ -229,39 +234,49 @@ private fun BluetoothHeadsetAssistantRoot(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.app_name)) },
-                actions = {
-                    IconButton(onClick = { viewModel.refreshNow() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新蓝牙编码状态"
-                        )
+            if (!(currentTab == MainTab.VISUALIZER && isVisualizerFullscreen)) {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.app_name)) },
+                    actions = {
+                        IconButton(onClick = { viewModel.refreshNow() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新蓝牙编码状态"
+                            )
+                        }
                     }
-                }
-            )
+                )
+            }
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = currentTab == MainTab.DASHBOARD,
-                    onClick = { currentTab = MainTab.DASHBOARD },
-                    icon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
-                    label = { Text(MainTab.DASHBOARD.title) }
-                )
-                NavigationBarItem(
-                    selected = currentTab == MainTab.RULES,
-                    onClick = { currentTab = MainTab.RULES },
-                    icon = { Icon(Icons.Rounded.AutoMode, contentDescription = null) },
-                    label = { Text(MainTab.RULES.title) }
-                )
-                NavigationBarItem(
-                    selected = currentTab == MainTab.SETTINGS,
-                    onClick = { currentTab = MainTab.SETTINGS },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    label = { Text(MainTab.SETTINGS.title) }
-                )
+            if (!(currentTab == MainTab.VISUALIZER && isVisualizerFullscreen)) {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentTab == MainTab.DASHBOARD,
+                        onClick = { currentTab = MainTab.DASHBOARD },
+                        icon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
+                        label = { Text(MainTab.DASHBOARD.title) }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == MainTab.VISUALIZER,
+                        onClick = { currentTab = MainTab.VISUALIZER },
+                        icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
+                        label = { Text(MainTab.VISUALIZER.title) }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == MainTab.RULES,
+                        onClick = { currentTab = MainTab.RULES },
+                        icon = { Icon(Icons.Rounded.AutoMode, contentDescription = null) },
+                        label = { Text(MainTab.RULES.title) }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == MainTab.SETTINGS,
+                        onClick = { currentTab = MainTab.SETTINGS },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        label = { Text(MainTab.SETTINGS.title) }
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -293,6 +308,23 @@ private fun BluetoothHeadsetAssistantRoot(
                         uiScope.launch {
                             snackbarHostState.showSnackbar("已保存该耳机的连接自动切换规则")
                         }
+                    }
+                )
+                MainTab.VISUALIZER -> VisualizerStudioScreen(
+                    snapshot = snapshot,
+                    workspaceConfig = visualizerConfig,
+                    isFullscreen = isVisualizerFullscreen,
+                    onToggleFullscreen = { isVisualizerFullscreen = it },
+                    onRequestRecordAudioPermission = onRequestRecordAudioPermission,
+                    onSetGridColumns = { viewModel.setVisualizerColumns(it) },
+                    onApplyPreset = { viewModel.applyVisualizerPreset(it) },
+                    onAddModule = { viewModel.addVisualizerModule(it) },
+                    onDuplicateModule = { viewModel.duplicateVisualizerModule(it) },
+                    onRemoveModule = { viewModel.removeVisualizerModule(it) },
+                    onMoveModule = { id, delta -> viewModel.moveVisualizerModule(id, delta) },
+                    onUpdateModule = { id, transform -> viewModel.updateVisualizerModule(id, transform) },
+                    onUpdateDesktopWidgetStyle = { style, palette ->
+                        viewModel.updateDesktopWidgetStyle(style, palette)
                     }
                 )
                 MainTab.RULES -> RulesScreen(

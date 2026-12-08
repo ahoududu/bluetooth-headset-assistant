@@ -3,72 +3,330 @@ package com.bha.assistant.audio
 import android.content.Context
 import android.media.audiofx.Visualizer
 import com.bha.assistant.util.PermissionHelper
+import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * 基于 Android Visualizer (session 0 全局混音) 的安全频谱采样与 FFT 频段归一化工具。
+ * 单帧完整音频可视化数据包（同时包含 FFT 频谱、锁相时域波形以及 RMS/Peak 电平）。
+ */
+data class AudioVisualFrame(
+    val fftBars48: List<Float>,
+    val waveform: List<Float>,
+    val rmsLevel: Float,
+    val peakLevel: Float,
+    val peakDbfs: Float,
+    val isSilent: Boolean
+)
+
+/**
+ * 基于 Android Visualizer (session 0 全局混音) 的双路音频可视化 DSP 引擎。
+ * - 使用最高 1024 点采样缓冲提高低频分辨率；
+ * - 按实时采样率将有效人耳频段（50 Hz ~ 18 kHz）对数映射，避免高采样率混音下高频空转；
+ * - 采用带噪底门限的 dB 映射 + 轻度空间 3 点滤波 + 非对称时间平滑，呈现接近 foobar2000 的顺滑动态。
  */
 object AudioSpectrumMonitor {
 
-    fun computeSpectrumBars(fftBytes: ByteArray, barCount: Int): List<Float> {
+    private const val DEFAULT_MIXER_SAMPLE_RATE_HZ = 48_000
+    private const val MIN_DB = -44.0
+    private const val MAX_DB = 5.0
+    const val BASE_MIN_FREQ_HZ = 50.0
+    const val BASE_MAX_FREQ_HZ = 18000.0
+
+    fun computeSpectrumBars(
+        fftBytes: ByteArray,
+        barCount: Int,
+        sampleRateHz: Int = DEFAULT_MIXER_SAMPLE_RATE_HZ
+    ): List<Float> {
         if (barCount <= 0) return emptyList()
         if (fftBytes.size < 4) return List(barCount) { 0f }
 
         val binCount = fftBytes.size / 2
-        if (binCount <= 1) return List(barCount) { 0f }
+        if (binCount <= 2) return List(barCount) { 0f }
 
-        val magnitudes = FloatArray(binCount)
-        magnitudes[0] = kotlin.math.abs(fftBytes[0].toInt()).toFloat()
+        val magnitudes = DoubleArray(binCount)
+        magnitudes[0] = abs(fftBytes[0].toInt()).toDouble()
         for (k in 1 until binCount) {
             val re = fftBytes[2 * k].toDouble()
             val im = fftBytes[2 * k + 1].toDouble()
-            magnitudes[k] = hypot(re, im).toFloat()
+            magnitudes[k] = hypot(re, im)
         }
 
+        val effectiveSr = sampleRateHz.coerceIn(16_000, 384_000)
+        val binHz = effectiveSr.toDouble() / fftBytes.size
         val maxUsableBin = (binCount - 1).coerceAtLeast(1)
-        val result = ArrayList<Float>(barCount)
 
+        // 将人耳可听与音乐主要能量区间（~50Hz 到 18kHz）映射至全部柱状条
+        val minFreqHz = maxOf(50.0, binHz * 0.9)
+        val maxFreqHz = minOf(18_000.0, effectiveSr * 0.44).coerceAtLeast(minFreqHz * 4.0)
+
+        val rawBars = DoubleArray(barCount)
         for (i in 0 until barCount) {
-            // 对数频段映射，让低频鼓点与中高频人声/泛音分布更均衡
-            val startFrac = i.toDouble() / barCount
-            val endFrac = (i + 1).toDouble() / barCount
-            val startBin = (1 + ((maxUsableBin - 1) * startFrac.pow(1.6))).toInt()
-                .coerceIn(1, maxUsableBin)
-            val endBin = (1 + ((maxUsableBin - 1) * endFrac.pow(1.6))).toInt()
-                .coerceIn(startBin, maxUsableBin)
+            val fLow = minFreqHz * (maxFreqHz / minFreqHz).pow(i.toDouble() / barCount)
+            val fHigh = minFreqHz * (maxFreqHz / minFreqHz).pow((i + 1).toDouble() / barCount)
+            val fCenter = sqrt(fLow * fHigh)
 
-            var peak = 0f
-            for (b in startBin..endBin) {
-                if (magnitudes[b] > peak) peak = magnitudes[b]
+            val lowBinF = (fLow / binHz).coerceIn(1.0, maxUsableBin.toDouble())
+            val highBinF = (fHigh / binHz).coerceIn(lowBinF, maxUsableBin.toDouble())
+            val centerBinF = (fCenter / binHz).coerceIn(1.0, maxUsableBin.toDouble())
+
+            val bandMag = if (highBinF - lowBinF < 1.0) {
+                // 低频区间 bins 稀疏时做线性插值，避免前几根柱子完全重复
+                val idx0 = centerBinF.toInt().coerceIn(1, maxUsableBin)
+                val idx1 = (idx0 + 1).coerceAtMost(maxUsableBin)
+                val frac = centerBinF - idx0
+                magnitudes[idx0] * (1.0 - frac) + magnitudes[idx1] * frac
+            } else {
+                val bStart = lowBinF.toInt().coerceIn(1, maxUsableBin)
+                val bEnd = highBinF.toInt().coerceIn(bStart, maxUsableBin)
+                var sumSq = 0.0
+                val count = (bEnd - bStart + 1).coerceAtLeast(1)
+                for (b in bStart..bEnd) {
+                    sumSq += magnitudes[b] * magnitudes[b]
+                }
+                sqrt(sumSq / count)
             }
 
-            // 对数压缩归一化至 0..1
-            val normalized = (ln(1.0 + peak.toDouble()) / ln(1.0 + 110.0))
-                .toFloat()
-                .coerceIn(0f, 1f)
-            result.add(normalized)
+            if (bandMag < 0.7) {
+                rawBars[i] = 0.0
+                continue
+            }
+
+            val rawDb = 20.0 * log10((bandMag / 128.0).coerceAtLeast(1e-4))
+            // 轻微粉红噪声斜率补偿，平衡低频能量集中与高频泛音可读性
+            val tiltDb = (i.toDouble() / (barCount - 1).coerceAtLeast(1)) * 5.5
+            val compensatedDb = rawDb + tiltDb
+            val linear = ((compensatedDb - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0.0, 1.0)
+            rawBars[i] = linear.pow(1.18)
         }
-        return result
+
+        // 轻度 3 点空间滤波（[0.16, 0.68, 0.16]），让频谱轮廓自然连贯而非毛刺乱跳
+        if (barCount < 3) {
+            return rawBars.map { it.toFloat() }
+        }
+        return List(barCount) { idx ->
+            val left = rawBars[(idx - 1).coerceAtLeast(0)]
+            val center = rawBars[idx]
+            val right = rawBars[(idx + 1).coerceAtMost(barCount - 1)]
+            val blended = left * 0.16 + center * 0.68 + right * 0.16
+            blended.toFloat().coerceIn(0f, 1f)
+        }
     }
 
     /**
-     * 抓取单帧频谱（用于桌面小组件按低频周期刷新，用完即释放，避免常驻占用硬件会话）。
+     * 对连续两帧频谱执行非对称攻防平滑（上冲适度响应，下落柔和阻尼），消除帧间剧烈闪烁。
      */
-    fun captureSingleFrameBars(context: Context, barCount: Int = 16): List<Float>? {
+    fun smoothSpectrumBars(
+        previous: FloatArray,
+        target: List<Float>,
+        attackAlpha: Float = 0.38f,
+        decayAlpha: Float = 0.15f
+    ): List<Float> {
+        val count = minOf(previous.size, target.size)
+        for (i in 0 until count) {
+            val t = target[i].coerceIn(0f, 1f)
+            val cur = previous[i]
+            val alpha = if (t > cur) attackAlpha else decayAlpha
+            val next = cur + (t - cur) * alpha
+            previous[i] = if (next < 0.008f && t < 0.008f) 0f else next.coerceIn(0f, 1f)
+        }
+        return previous.toList()
+    }
+
+    /**
+     * 将 8 位无符号 PCM 波形（0..255，中心 128）转为带迟滞锁相触发的 [-1, 1] 波形窗口。
+     */
+    fun computeWaveformSamples(rawWave: ByteArray, sampleCount: Int = 96): List<Float> {
+        if (sampleCount <= 0) return emptyList()
+        if (rawWave.isEmpty()) return List(sampleCount) { 0f }
+
+        val signed = FloatArray(rawWave.size) { idx ->
+            ((rawWave[idx].toInt() and 0xFF) - 128) / 128f
+        }
+
+        // 带迟滞门限的上升沿零交叉触发：先低于 -0.04 再穿过 +0.01，避免微弱底噪导致触发点乱跳
+        val maxSearch = (signed.size / 2).coerceAtLeast(1)
+        var armed = false
+        var triggerIdx = 0
+        for (i in 0 until maxSearch) {
+            val v = signed[i]
+            if (v <= -0.04f) {
+                armed = true
+            } else if (armed && i > 0 && signed[i - 1] <= 0.01f && v > 0.01f) {
+                triggerIdx = i
+                break
+            }
+        }
+
+        // 截取适中窗口长度（最多 256 采样点）展示 2~4 个完整周期，防止长缓冲压缩成锯齿毛刺
+        val remaining = (signed.size - triggerIdx).coerceAtLeast(1)
+        val windowLen = remaining.coerceAtMost(256)
+        val out = ArrayList<Float>(sampleCount)
+        for (i in 0 until sampleCount) {
+            val srcPos = triggerIdx + ((i.toFloat() / sampleCount) * windowLen).toInt()
+                .coerceIn(0, remaining - 1)
+            out.add(signed[srcPos].coerceIn(-1f, 1f))
+        }
+        return out
+    }
+
+    /**
+     * 计算当前波形帧的 RMS 能量（0..1）、瞬时峰值（0..1）与 dBFS 电平（-60..0 dB）。
+     */
+    fun computeAudioLevels(rawWave: ByteArray): Triple<Float, Float, Float> {
+        if (rawWave.isEmpty()) return Triple(0f, 0f, -60f)
+        var sumSq = 0.0
+        var peak = 0f
+        for (b in rawWave) {
+            val v = abs(((b.toInt() and 0xFF) - 128) / 128f)
+            sumSq += v * v
+            if (v > peak) peak = v
+        }
+        val rms = sqrt(sumSq / rawWave.size).toFloat().coerceIn(0f, 1f)
+        val peakClamped = peak.coerceIn(0f, 1f)
+        val dbfs = if (peakClamped < 0.001f) {
+            -60f
+        } else {
+            (20f * log10(peakClamped)).coerceIn(-60f, 0f)
+        }
+        return Triple(rms, peakClamped, dbfs)
+    }
+
+    /**
+     * 按模块自定义频段范围、增益倍率并重采样为目标柱数。
+     */
+    fun extractModuleBars(
+        bars48: List<Float>,
+        targetCount: Int,
+        minFreqHz: Int = 50,
+        maxFreqHz: Int = 18000,
+        gainMultiplier: Float = 1.0f
+    ): List<Float> {
+        if (targetCount <= 0) return emptyList()
+        if (bars48.isEmpty()) return List(targetCount) { 0f }
+
+        val minF = minFreqHz.toDouble().coerceIn(BASE_MIN_FREQ_HZ, BASE_MAX_FREQ_HZ - 100.0)
+        val maxF = maxFreqHz.toDouble().coerceIn(minF + 100.0, BASE_MAX_FREQ_HZ)
+        val totalSpan = kotlin.math.ln(BASE_MAX_FREQ_HZ / BASE_MIN_FREQ_HZ)
+        val startFrac = (kotlin.math.ln(minF / BASE_MIN_FREQ_HZ) / totalSpan).coerceIn(0.0, 0.95)
+        val endFrac = (kotlin.math.ln(maxF / BASE_MIN_FREQ_HZ) / totalSpan).coerceIn(startFrac + 0.04, 1.0)
+
+        val startIdx = (startFrac * (bars48.size - 1)).toInt().coerceIn(0, bars48.lastIndex)
+        val endIdx = (endFrac * (bars48.size - 1)).toInt().coerceIn(startIdx, bars48.lastIndex)
+        val sliced = bars48.subList(startIdx, endIdx + 1)
+
+        val resampled = if (sliced.size == targetCount) {
+            sliced
+        } else if (sliced.size < targetCount) {
+            // 窄频段放大显示时使用线性插值保证丝滑过渡
+            List(targetCount) { idx ->
+                val pos = (idx.toFloat() / (targetCount - 1).coerceAtLeast(1)) * (sliced.size - 1)
+                val i0 = pos.toInt().coerceIn(0, sliced.lastIndex)
+                val i1 = (i0 + 1).coerceAtMost(sliced.lastIndex)
+                val frac = pos - i0
+                sliced[i0] * (1f - frac) + sliced[i1] * frac
+            }
+        } else {
+            resampleBars(sliced, targetCount)
+        }
+
+        val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
+        return if (gain == 1.0f) resampled else resampled.map { (it * gain).coerceIn(0f, 1f) }
+    }
+
+    /**
+     * 将 48 段细粒度频谱重采样为指定柱数（16/24/32/48），使用均值保持平滑。
+     */
+    fun resampleBars(bars: List<Float>, targetCount: Int): List<Float> {
+        if (targetCount <= 0) return emptyList()
+        if (bars.isEmpty()) return List(targetCount) { 0f }
+        if (bars.size == targetCount) return bars
+        return List(targetCount) { idx ->
+            val start = (idx * bars.size) / targetCount
+            val end = (((idx + 1) * bars.size) / targetCount)
+                .coerceAtLeast(start + 1)
+                .coerceAtMost(bars.size)
+            var sum = 0f
+            for (k in start until end) {
+                sum += bars[k]
+            }
+            (sum / (end - start)).coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * 生成流畅的演示音频帧，便于用户在未放歌或未授权麦克风时预览并自由编排布局。
+     */
+    fun generateDemoFrame(timeSec: Float): AudioVisualFrame {
+        val bars = List(48) { idx ->
+            val norm = idx / 47f
+            val bass = (1f - norm) * (0.42f + 0.30f * sin(timeSec * 3.6f + idx * 0.14f))
+            val mid = (0.28f + 0.22f * sin(timeSec * 5.2f - idx * 0.24f)) * (1f - abs(norm - 0.45f))
+            val high = 0.12f + 0.10f * sin(timeSec * 7.4f + idx * 0.38f)
+            (bass * 0.62f + mid * 0.55f + high).coerceIn(0.04f, 0.92f)
+        }
+        val wave = List(96) { idx ->
+            val t = idx / 96f * 6.283f * 2.5f
+            (0.50f * sin(t + timeSec * 4.5f) + 0.26f * sin(t * 2.0f - timeSec * 6f) +
+                0.14f * sin(t * 3.5f + timeSec * 9f)).coerceIn(-0.92f, 0.92f)
+        }
+        val rms = (0.40f + 0.20f * sin(timeSec * 3.1f)).coerceIn(0.15f, 0.82f)
+        val peak = (rms + 0.16f).coerceIn(0.25f, 0.94f)
+        val dbfs = (20f * log10(peak)).coerceIn(-60f, 0f)
+        return AudioVisualFrame(
+            fftBars48 = bars,
+            waveform = wave,
+            rmsLevel = rms,
+            peakLevel = peak,
+            peakDbfs = dbfs,
+            isSilent = false
+        )
+    }
+
+    fun buildFrame(
+        fftBytes: ByteArray,
+        waveBytes: ByteArray,
+        sampleRateHz: Int = DEFAULT_MIXER_SAMPLE_RATE_HZ
+    ): AudioVisualFrame {
+        val bars48 = computeSpectrumBars(fftBytes, 48, sampleRateHz)
+        val wave = computeWaveformSamples(waveBytes, 96)
+        val (rms, peak, dbfs) = computeAudioLevels(waveBytes)
+        val isSilent = peak < 0.012f && bars48.all { it < 0.02f }
+        return AudioVisualFrame(
+            fftBars48 = bars48,
+            waveform = wave,
+            rmsLevel = rms,
+            peakLevel = peak,
+            peakDbfs = dbfs,
+            isSilent = isSilent
+        )
+    }
+
+    fun captureSingleFrame(context: Context): AudioVisualFrame? {
         if (!PermissionHelper.hasRecordAudioPermission(context)) return null
         var visualizer: Visualizer? = null
         return try {
             visualizer = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val targetSize = range[1].coerceAtMost(256).coerceAtLeast(range[0])
+            val targetSize = range[1].coerceAtMost(1024).coerceAtLeast(range[0])
             visualizer.captureSize = targetSize
+            visualizer.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+            val srHz = (visualizer.samplingRate / 1000).takeIf { it in 8_000..384_000 }
+                ?: DEFAULT_MIXER_SAMPLE_RATE_HZ
             visualizer.enabled = true
             val fft = ByteArray(targetSize)
-            val status = visualizer.getFft(fft)
-            if (status == Visualizer.SUCCESS) {
-                computeSpectrumBars(fft, barCount)
+            val wave = ByteArray(targetSize)
+            val fftOk = visualizer.getFft(fft) == Visualizer.SUCCESS
+            val waveOk = visualizer.getWaveForm(wave) == Visualizer.SUCCESS
+            if (fftOk || waveOk) {
+                buildFrame(
+                    if (fftOk) fft else ByteArray(0),
+                    if (waveOk) wave else ByteArray(0),
+                    sampleRateHz = srHz
+                )
             } else {
                 null
             }
@@ -82,14 +340,13 @@ object AudioSpectrumMonitor {
 }
 
 /**
- * 供应用内首页 60fps Canvas 使用的可释放 Visualizer 会话封装。
+ * 供应用内 60fps 可视化工作台与首页使用的可释放 Visualizer 会话封装。
  */
-class LiveVisualizerSession(
-    private val context: Context,
-    private val barCount: Int = 24
-) {
+class LiveVisualizerSession(private val context: Context) {
     private var visualizer: Visualizer? = null
-    private var buffer = ByteArray(256)
+    private var fftBuffer = ByteArray(1024)
+    private var waveBuffer = ByteArray(1024)
+    private var sampleRateHz: Int = 48_000
 
     fun start(): Boolean {
         if (!PermissionHelper.hasRecordAudioPermission(context)) return false
@@ -97,10 +354,13 @@ class LiveVisualizerSession(
         return runCatching {
             val v = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val size = range[1].coerceAtMost(256).coerceAtLeast(range[0])
+            val size = range[1].coerceAtMost(1024).coerceAtLeast(range[0])
             v.captureSize = size
+            v.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+            sampleRateHz = (v.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
             v.enabled = true
-            buffer = ByteArray(size)
+            fftBuffer = ByteArray(size)
+            waveBuffer = ByteArray(size)
             visualizer = v
             true
         }.getOrElse {
@@ -109,14 +369,23 @@ class LiveVisualizerSession(
         }
     }
 
-    fun readBars(): List<Float>? {
+    fun readFrame(): AudioVisualFrame? {
         val v = visualizer ?: return null
         return runCatching {
-            if (v.getFft(buffer) == Visualizer.SUCCESS) {
-                AudioSpectrumMonitor.computeSpectrumBars(buffer, barCount)
+            val fftOk = v.getFft(fftBuffer) == Visualizer.SUCCESS
+            val waveOk = v.getWaveForm(waveBuffer) == Visualizer.SUCCESS
+            if (fftOk || waveOk) {
+                AudioSpectrumMonitor.buildFrame(
+                    if (fftOk) fftBuffer else ByteArray(0),
+                    if (waveOk) waveBuffer else ByteArray(0),
+                    sampleRateHz = sampleRateHz
+                )
             } else null
         }.getOrNull()
     }
+
+    fun readBars(barCount: Int = 24): List<Float>? =
+        readFrame()?.let { AudioSpectrumMonitor.resampleBars(it.fftBars48, barCount) }
 
     fun stop() {
         runCatching { visualizer?.enabled = false }

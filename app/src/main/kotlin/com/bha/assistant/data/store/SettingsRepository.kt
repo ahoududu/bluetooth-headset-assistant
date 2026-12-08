@@ -10,6 +10,7 @@ import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.RulesBackupPayload
+import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,6 +45,7 @@ class SettingsRepository internal constructor(
     private val keyRules = stringPreferencesKey("device_auto_rules_json")
     private val keyAppProfiles = stringPreferencesKey("app_codec_profiles_json")
     private val keySettings = stringPreferencesKey("global_settings_json")
+    private val keyVisualizerConfig = stringPreferencesKey("visualizer_workspace_json")
 
     val deviceRules: StateFlow<List<DeviceAutoRule>> = dataStore.data
         .map { prefs -> decodeRules(prefs[keyRules]) }
@@ -57,6 +59,10 @@ class SettingsRepository internal constructor(
         .map { prefs -> decodeSettings(prefs[keySettings]) }
         .stateIn(scope, SharingStarted.Eagerly, GlobalSettings())
 
+    val visualizerConfig: StateFlow<VisualizerWorkspaceConfig> = dataStore.data
+        .map { prefs -> decodeVisualizerConfig(prefs[keyVisualizerConfig]) }
+        .stateIn(scope, SharingStarted.Eagerly, VisualizerWorkspaceConfig())
+
     suspend fun getRulesSnapshot(): List<DeviceAutoRule> =
         decodeRules(dataStore.data.first()[keyRules])
 
@@ -65,6 +71,9 @@ class SettingsRepository internal constructor(
 
     suspend fun getSettingsSnapshot(): GlobalSettings =
         decodeSettings(dataStore.data.first()[keySettings])
+
+    suspend fun getVisualizerConfigSnapshot(): VisualizerWorkspaceConfig =
+        decodeVisualizerConfig(dataStore.data.first()[keyVisualizerConfig])
 
     suspend fun findRuleByMac(mac: String): DeviceAutoRule? {
         val target = mac.lowercase(Locale.ROOT)
@@ -191,6 +200,13 @@ class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun updateVisualizerConfig(transform: (VisualizerWorkspaceConfig) -> VisualizerWorkspaceConfig) {
+        dataStore.edit { prefs ->
+            val updated = transform(decodeVisualizerConfig(prefs[keyVisualizerConfig]))
+            prefs[keyVisualizerConfig] = json.encodeToString(updated)
+        }
+    }
+
     private fun decodeRules(raw: String?): List<DeviceAutoRule> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<DeviceAutoRule>>(raw) }
@@ -207,5 +223,11 @@ class SettingsRepository internal constructor(
         if (raw.isNullOrBlank()) return GlobalSettings()
         return runCatching { json.decodeFromString<GlobalSettings>(raw) }
             .getOrDefault(GlobalSettings())
+    }
+
+    private fun decodeVisualizerConfig(raw: String?): VisualizerWorkspaceConfig {
+        if (raw.isNullOrBlank()) return VisualizerWorkspaceConfig()
+        return runCatching { json.decodeFromString<VisualizerWorkspaceConfig>(raw) }
+            .getOrDefault(VisualizerWorkspaceConfig())
     }
 }

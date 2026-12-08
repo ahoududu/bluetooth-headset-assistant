@@ -7,6 +7,7 @@ import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.bluetooth.SrcMatchStatus
 import com.bha.assistant.data.model.ActiveAudioTrack
+import com.bha.assistant.data.model.ActiveCodecInfo
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecPresetRequest
 import org.junit.Assert.assertEquals
@@ -276,7 +277,7 @@ class CodecTranslatorTest {
               Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)
               1 Tracks of which 1 are active
                 Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT
-                       1932    yes    44100/  1041       0       0 I  0x000 00000005 00000003 192000 13   f  0
+                       1932    yes    44100/  1041       0       0 A  0x000 00000005 00000003 192000 13   f  0
               1 Effect Chains
 
             - Output thread 0xb400007240505590, name AudioOut_6A5, tid 5237, type 0 (MIXER):
@@ -402,10 +403,26 @@ class CodecTranslatorTest {
         assertEquals(CodecConstants.LHDC_QUALITY_FLAG, lowLat?.codecSpecific1)
         assertEquals(CodecConstants.LHDC_LATENCY_LOW, lowLat?.codecSpecific2)
 
-        val safe = CodecTranslator.buildPresetRequest(CodecQuickPreset.SAFE_FALLBACK, caps, null)
-        assertEquals(CodecConstants.SAMPLE_RATE_48000, safe?.sampleRate)
-        assertEquals(0L, safe?.codecSpecific1)
-        assertEquals(0L, safe?.codecSpecific2)
+        val activeLhdc = ActiveCodecInfo(
+            codecType = 15,
+            codecName = "LHDC V5",
+            sampleRate = CodecConstants.SAMPLE_RATE_192000,
+            bitsPerSample = CodecConstants.BITS_PER_SAMPLE_24,
+            channelMode = CodecConstants.CHANNEL_MODE_STEREO,
+            codecSpecific1 = 4L or CodecConstants.LHDC_QUALITY_FLAG,
+            qualityLabel = null,
+            bitrateLabel = null,
+            isMeasuredBitrate = true
+        )
+        val safeOnLhdc = CodecTranslator.buildPresetRequest(CodecQuickPreset.SAFE_FALLBACK, caps, activeLhdc)
+        assertEquals(15, safeOnLhdc?.codecType)
+        assertEquals(CodecConstants.SAMPLE_RATE_48000, safeOnLhdc?.sampleRate)
+        assertEquals(0L, safeOnLhdc?.codecSpecific1)
+        assertEquals(0L, safeOnLhdc?.codecSpecific2)
+
+        val safeToSbc = CodecTranslator.buildPresetRequest(CodecQuickPreset.SAFE_FALLBACK, caps, null)
+        assertEquals(0, safeToSbc?.codecType)
+        assertEquals(CodecConstants.SAMPLE_RATE_44100, safeToSbc?.sampleRate)
     }
 
     @Test

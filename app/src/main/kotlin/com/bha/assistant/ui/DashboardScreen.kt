@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.LiveVisualizerSession
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecQuickPreset
@@ -893,7 +894,7 @@ private fun LiveSpectrumCard(
     var bars by remember { mutableStateOf(IDLE_WAVE_BARS) }
     var liveCaptureWorking by remember { mutableStateOf(false) }
 
-    val session = remember(context) { LiveVisualizerSession(context, barCount = 24) }
+    val session = remember(context) { LiveVisualizerSession(context) }
 
     DisposableEffect(hasRecordPerm) {
         onDispose { session.stop() }
@@ -914,18 +915,14 @@ private fun LiveSpectrumCard(
         }
         val smoothed = FloatArray(24) { 0.1f }
         while (isActive) {
-            val raw = session.readBars()
+            val raw = session.readBars(24)
             if (raw != null && raw.any { it > 0.03f }) {
-                for (i in smoothed.indices) {
-                    val target = raw.getOrElse(i) { 0.08f }.coerceIn(0.08f, 1f)
-                    // 上升快、下落平滑，实现流畅 60fps 阻尼效果
-                    smoothed[i] = if (target > smoothed[i]) {
-                        smoothed[i] * 0.35f + target * 0.65f
-                    } else {
-                        smoothed[i] * 0.82f + target * 0.18f
-                    }
-                }
-                bars = smoothed.toList()
+                bars = AudioSpectrumMonitor.smoothSpectrumBars(
+                    previous = smoothed,
+                    target = raw,
+                    attackAlpha = 0.36f,
+                    decayAlpha = 0.14f
+                ).mapIndexed { i, v -> v.coerceAtLeast(IDLE_WAVE_BARS[i] * 0.35f) }
             } else {
                 for (i in smoothed.indices) {
                     smoothed[i] = (smoothed[i] * 0.88f).coerceAtLeast(IDLE_WAVE_BARS[i] * 0.45f)

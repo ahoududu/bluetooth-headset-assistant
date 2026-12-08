@@ -46,6 +46,7 @@ object PermissionHelper {
 
     fun hasUsageStatsPermission(context: Context): Boolean {
         val appOps = context.getSystemService(AppOpsManager::class.java) ?: return false
+        @Suppress("DEPRECATION")
         val mode = appOps.unsafeCheckOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
             Process.myUid(),

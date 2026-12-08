@@ -22,6 +22,7 @@ import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.ConnectionState
+import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
@@ -121,13 +122,13 @@ class CodecAutoSwitchService : LifecycleService() {
                     PermissionHelper.hasRecordAudioPermission(this@CodecAutoSwitchService) &&
                     audioManager?.isMusicActive == true
                 ) {
-                    val bars = withContext(Dispatchers.IO) {
-                        AudioSpectrumMonitor.captureSingleFrameBars(this@CodecAutoSwitchService, 16)
+                    val frame = withContext(Dispatchers.IO) {
+                        AudioSpectrumMonitor.captureSingleFrame(this@CodecAutoSwitchService)
                     }
                     AudioVisualizerWidgetProvider.updateAll(
                         this@CodecAutoSwitchService,
                         repo.snapshot.value,
-                        bars
+                        frame
                     )
                 }
 
@@ -175,6 +176,20 @@ class CodecAutoSwitchService : LifecycleService() {
             }
             ACTION_WIDGET_SAFE_FALLBACK -> {
                 app.bluetoothRepository.applyQuickPreset(CodecQuickPreset.SAFE_FALLBACK)
+            }
+            ACTION_WIDGET_CYCLE_VIZ_STYLE -> {
+                lifecycleScope.launch {
+                    val styles = WidgetVisualizerStyle.entries
+                    app.settingsRepository.updateVisualizerConfig { cur ->
+                        val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
+                        cur.copy(desktopWidgetStyle = styles[nextIdx])
+                    }
+                    AudioVisualizerWidgetProvider.updateAll(
+                        this@CodecAutoSwitchService,
+                        app.bluetoothRepository.snapshot.value,
+                        null
+                    )
+                }
             }
         }
         return START_STICKY
@@ -280,6 +295,7 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_PRESET_HIRES = "com.bha.assistant.ACTION_WIDGET_PRESET_HIRES"
         const val ACTION_WIDGET_PRESET_LOW_LATENCY = "com.bha.assistant.ACTION_WIDGET_PRESET_LOW_LATENCY"
         const val ACTION_WIDGET_SAFE_FALLBACK = "com.bha.assistant.ACTION_WIDGET_SAFE_FALLBACK"
+        const val ACTION_WIDGET_CYCLE_VIZ_STYLE = "com.bha.assistant.ACTION_WIDGET_CYCLE_VIZ_STYLE"
 
         fun start(context: Context) {
             val intent = Intent(context, CodecAutoSwitchService::class.java)

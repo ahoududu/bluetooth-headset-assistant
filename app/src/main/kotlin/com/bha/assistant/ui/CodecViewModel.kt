@@ -13,9 +13,17 @@ import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.GlobalSettings
+import com.bha.assistant.data.model.VisualizerLayoutOps
+import com.bha.assistant.data.model.VisualizerModuleConfig
+import com.bha.assistant.data.model.VisualizerPalette
+import com.bha.assistant.data.model.VisualizerPresets
+import com.bha.assistant.data.model.VisualizerWidgetType
+import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
+import com.bha.assistant.widget.AudioVisualizerWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -37,6 +45,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     val rules: StateFlow<List<DeviceAutoRule>> = settingsRepo.deviceRules
     val appProfiles: StateFlow<List<AppCodecProfile>> = settingsRepo.appProfiles
     val settings: StateFlow<GlobalSettings> = settingsRepo.globalSettings
+    val visualizerConfig: StateFlow<VisualizerWorkspaceConfig> = settingsRepo.visualizerConfig
     val statusMessages: SharedFlow<String> = bluetoothRepo.statusMessages
     val pendingCdmAssociation: SharedFlow<BluetoothDevice> = bluetoothRepo.pendingCdmAssociation
 
@@ -360,6 +369,98 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun updateGlobalSettings(transform: (GlobalSettings) -> GlobalSettings) {
         viewModelScope.launch {
             settingsRepo.updateGlobalSettings(transform)
+        }
+    }
+
+    fun setVisualizerColumns(columns: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { it.copy(gridColumns = columns.coerceIn(1, 3)) }
+        }
+    }
+
+    fun applyVisualizerPreset(presetId: Int) {
+        val modules = when (presetId) {
+            0 -> VisualizerPresets.foobarClassicFour()
+            1 -> VisualizerPresets.masteringSuiteSix()
+            2 -> VisualizerPresets.hiResAnalyzer()
+            else -> VisualizerPresets.ambientDesk()
+        }
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { it.copy(modules = modules) }
+        }
+    }
+
+    fun addVisualizerModule(type: VisualizerWidgetType) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(modules = VisualizerLayoutOps.addModule(cfg.modules, type))
+            }
+        }
+    }
+
+    fun duplicateVisualizerModule(id: String) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(modules = VisualizerLayoutOps.duplicateModule(cfg.modules, id))
+            }
+        }
+    }
+
+    fun removeVisualizerModule(id: String) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(modules = VisualizerLayoutOps.removeModule(cfg.modules, id))
+            }
+        }
+    }
+
+    fun moveVisualizerModule(id: String, delta: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(modules = VisualizerLayoutOps.moveModule(cfg.modules, id, delta))
+            }
+        }
+    }
+
+    fun updateVisualizerModule(
+        id: String,
+        transform: (VisualizerModuleConfig) -> VisualizerModuleConfig
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(
+                    modules = cfg.modules.map { mod ->
+                        if (mod.id == id) {
+                            val updated = transform(mod)
+                            updated.copy(
+                                widthSpan = updated.widthSpan.coerceIn(1, 3),
+                                widthCols12 = if (updated.widthCols12 == 0) 0 else updated.widthCols12.coerceIn(3, 12),
+                                heightDp = updated.heightDp.coerceIn(
+                                    VisualizerLayoutOps.MIN_HEIGHT_DP,
+                                    VisualizerLayoutOps.MAX_HEIGHT_DP
+                                )
+                            )
+                        } else mod
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateDesktopWidgetStyle(
+        style: WidgetVisualizerStyle,
+        palette: VisualizerPalette
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig {
+                it.copy(desktopWidgetStyle = style, desktopWidgetPalette = palette)
+            }
+            AudioVisualizerWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                frame = null
+            )
+            bluetoothRepo.emitStatusMessage("已同步桌面频谱小组件样式：${style.label}")
         }
     }
 }

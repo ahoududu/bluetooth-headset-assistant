@@ -7,6 +7,10 @@ import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.GlobalSettings
+import com.bha.assistant.data.model.VisualizerPalette
+import com.bha.assistant.data.model.VisualizerPresets
+import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.data.store.SettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -253,5 +257,33 @@ class SettingsRepositoryTest {
 
         repo2.deleteAppProfile("com.netease.cloudmusic")
         assertNull(repo2.findAppProfile("com.netease.cloudmusic"))
+    }
+
+    @Test
+    fun visualizerWorkspaceConfig_persistsModulesGridAndDesktopWidgetStyle() = runTest {
+        val ds = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { newPrefsFile("visualizer_ws") }
+        )
+        val repo = SettingsRepository(ds, backgroundScope)
+
+        val defaultWs = repo.getVisualizerConfigSnapshot()
+        assertEquals(2, defaultWs.gridColumns)
+        assertEquals(4, defaultWs.modules.size)
+
+        repo.updateVisualizerConfig {
+            VisualizerWorkspaceConfig(
+                gridColumns = 3,
+                modules = VisualizerPresets.hiResAnalyzer(),
+                desktopWidgetStyle = WidgetVisualizerStyle.SPECTROGRAM,
+                desktopWidgetPalette = VisualizerPalette.THERMAL_FIRE
+            )
+        }
+
+        val saved = repo.getVisualizerConfigSnapshot()
+        assertEquals(3, saved.gridColumns)
+        assertEquals(3, saved.modules.size)
+        assertEquals(WidgetVisualizerStyle.SPECTROGRAM, saved.desktopWidgetStyle)
+        assertEquals(VisualizerPalette.THERMAL_FIRE, saved.desktopWidgetPalette)
     }
 }
