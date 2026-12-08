@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/stat_sys_data_bluetooth"
+        android:shortcutId="shortcut_hires"
+        android:shortcutLongLabel="@string/shortcut_hires_long"
+        android:shortcutShortLabel="@string/shortcut_hires_short">
+        <intent
+            android:action="com.bha.assistant.SHORTCUT_HIRES"
+            android:targetClass="com.bha.assistant.MainActivity"
+            android:targetPackage="com.bha.assistant" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/stat_sys_data_bluetooth"
+        android:shortcutId="shortcut_low_latency"
+        android:shortcutLongLabel="@string/shortcut_low_latency_long"
+        android:shortcutShortLabel="@string/shortcut_low_latency_short">
+        <intent
+            android:action="com.bha.assistant.SHORTCUT_LOW_LATENCY"
+            android:targetClass="com.bha.assistant.MainActivity"
+            android:targetPackage="com.bha.assistant" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/ic_media_play"
+        android:shortcutId="shortcut_visualizer"
+        android:shortcutLongLabel="@string/shortcut_visualizer_long"
+        android:shortcutShortLabel="@string/shortcut_visualizer_short">
+        <intent
+            android:action="com.bha.assistant.SHORTCUT_VISUALIZER"
+            android:targetClass="com.bha.assistant.MainActivity"
+            android:targetPackage="com.bha.assistant" />
+    </shortcut>
+</shortcuts>

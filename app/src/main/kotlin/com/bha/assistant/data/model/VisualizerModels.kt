@@ -96,16 +96,56 @@ enum class FrequencyBandRange(
 }
 
 /**
- * 系统桌面频谱小组件支持的展示样式。
+ * 系统桌面频谱小组件支持的展示样式（全面覆盖工作台全部 10 款组件）。
  */
 @Serializable
 enum class WidgetVisualizerStyle(val label: String) {
     SPECTRUM_PEAK("频谱柱状+峰值帽"),
+    MUSICAL_SPECTRUM("音阶和声频谱"),
+    MIRROR_WAVE_BARS("镜像律动声波"),
     OSCILLOSCOPE("实时示波器波形"),
+    LISSAJOUS_PHASE("李萨如相位仪"),
     SPECTROGRAM("频谱瀑布热力图"),
-    VU_LEVELS("双通道电平条"),
+    VU_LEVELS("模拟指针 VU 表"),
     RADIAL_SPECTRUM("环形雷达频谱"),
-    WAVE_ENVELOPE("滚动波形包络")
+    WAVE_ENVELOPE("滚动波形包络"),
+    AUDIO_TELEMETRY("编码与多音源看板");
+
+    fun toWidgetType(): VisualizerWidgetType = when (this) {
+        SPECTRUM_PEAK -> VisualizerWidgetType.SPECTRUM_PEAK
+        MUSICAL_SPECTRUM -> VisualizerWidgetType.MUSICAL_SPECTRUM
+        MIRROR_WAVE_BARS -> VisualizerWidgetType.MIRROR_WAVE_BARS
+        OSCILLOSCOPE -> VisualizerWidgetType.OSCILLOSCOPE
+        LISSAJOUS_PHASE -> VisualizerWidgetType.LISSAJOUS_PHASE
+        SPECTROGRAM -> VisualizerWidgetType.SPECTROGRAM
+        VU_LEVELS -> VisualizerWidgetType.VU_METER
+        RADIAL_SPECTRUM -> VisualizerWidgetType.RADIAL_SPECTRUM
+        WAVE_ENVELOPE -> VisualizerWidgetType.WAVE_ENVELOPE
+        AUDIO_TELEMETRY -> VisualizerWidgetType.AUDIO_TELEMETRY
+    }
+}
+
+/**
+ * 桌面频谱小组件实时刷新率档位（仅亮屏且音乐播放时启用高频渲染）。
+ */
+@Serializable
+enum class WidgetRefreshMode(val label: String, val intervalMs: Long) {
+    ULTRA_30HZ("高刷 30Hz", 33L),
+    HIGH_20HZ("流畅 20Hz", 50L),
+    SMOOTH_12HZ("均衡 12Hz", 80L),
+    BALANCED_6HZ("省电 6Hz", 160L),
+    ECO_2HZ("超省电 2Hz", 500L)
+}
+
+/**
+ * 应用内「频谱工作台」动画画面帧率档位（可在高刷屏上以 90/120 FPS 平滑插值渲染）。
+ */
+@Serializable
+enum class StudioFpsMode(val label: String, val shortLabel: String, val intervalMs: Long) {
+    FPS_120("120 FPS (极速高刷)", "120 FPS", 8L),
+    FPS_90("90 FPS (高刷)", "90 FPS", 11L),
+    FPS_60("60 FPS (标准)", "60 FPS", 16L),
+    FPS_30("30 FPS (省电)", "30 FPS", 33L)
 }
 
 /**
@@ -151,7 +191,9 @@ data class VisualizerWorkspaceConfig(
     val gridColumns: Int = 2,
     val modules: List<VisualizerModuleConfig> = VisualizerPresets.foobarClassicFour(),
     val desktopWidgetStyle: WidgetVisualizerStyle = WidgetVisualizerStyle.SPECTRUM_PEAK,
-    val desktopWidgetPalette: VisualizerPalette = VisualizerPalette.CYBER_CYAN
+    val desktopWidgetPalette: VisualizerPalette = VisualizerPalette.CYBER_CYAN,
+    val desktopRefreshMode: WidgetRefreshMode = WidgetRefreshMode.HIGH_20HZ,
+    val studioFpsMode: StudioFpsMode = StudioFpsMode.FPS_90
 )
 
 object VisualizerPresets {

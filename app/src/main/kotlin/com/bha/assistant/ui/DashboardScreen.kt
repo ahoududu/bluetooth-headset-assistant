@@ -1,7 +1,6 @@
 package com.bha.assistant.ui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -54,8 +53,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -64,16 +61,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.bha.assistant.audio.AudioSpectrumMonitor
-import com.bha.assistant.audio.LiveVisualizerSession
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
@@ -85,19 +74,14 @@ import com.bha.assistant.data.model.CodecError
 import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.EqPreset
+import com.bha.assistant.data.model.HfpCallState
+import com.bha.assistant.data.model.LeAudioState
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import com.bha.assistant.ui.theme.StatusConnectedAccent
 import com.bha.assistant.ui.theme.StatusWarningAccent
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import java.util.Locale
 import kotlin.math.roundToInt
-
-private val IDLE_WAVE_BARS = listOf(
-    0.16f, 0.24f, 0.36f, 0.28f, 0.44f, 0.56f, 0.38f, 0.62f,
-    0.48f, 0.32f, 0.52f, 0.42f, 0.58f, 0.46f, 0.34f, 0.50f,
-    0.40f, 0.28f, 0.44f, 0.36f, 0.26f, 0.32f, 0.22f, 0.16f
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -107,7 +91,6 @@ fun DashboardScreen(
     connectedDevices: List<Pair<String, String>>,
     existingRules: List<DeviceAutoRule>,
     onRequestPermissions: () -> Unit,
-    onRequestRecordAudioPermission: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
     onRefresh: () -> Unit,
     onSelectActiveDevice: (String) -> Unit,
@@ -122,7 +105,7 @@ fun DashboardScreen(
     onApplyDraftBatch: () -> Unit,
     onResetDraft: () -> Unit,
     onSetMediaVolume: (Int) -> Unit,
-    onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean) -> Unit
+    onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean, eqPreset: EqPreset?, loudnessEnabled: Boolean?) -> Unit
 ) {
     var instantCodecSwitch by remember { mutableStateOf(true) }
     var showSaveRuleDialog by remember { mutableStateOf(false) }
@@ -159,6 +142,12 @@ fun DashboardScreen(
                     if (showCdmBanner) {
                         CdmAuthCard(onRequestCdmAssociation)
                     }
+                    if (snapshot.isHighResSuspendedForCall || snapshot.hfpState == HfpCallState.AUDIO_ACTIVE) {
+                        HfpCallBanner(snapshot.hfpDeviceName)
+                    }
+                    if (snapshot.leAudioState == LeAudioState.CONNECTED) {
+                        LeAudioConnectedBanner(snapshot.leAudioDeviceName)
+                    }
                     DeviceAndCodecTelemetryCard(
                         snapshot = snapshot,
                         hasExistingRule = existingRules.any {
@@ -166,10 +155,6 @@ fun DashboardScreen(
                         },
                         onSetMediaVolume = onSetMediaVolume,
                         onOpenSaveRuleDialog = { showSaveRuleDialog = true }
-                    )
-                    LiveSpectrumCard(
-                        snapshot = snapshot,
-                        onRequestRecordAudioPermission = onRequestRecordAudioPermission
                     )
                     SupportedCapabilitiesCard(snapshot = snapshot)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -275,6 +260,12 @@ fun DashboardScreen(
                         ) {
                             CdmAuthCard(onRequestCdmAssociation)
                         }
+                        if (snapshot.isHighResSuspendedForCall || snapshot.hfpState == HfpCallState.AUDIO_ACTIVE) {
+                            HfpCallBanner(snapshot.hfpDeviceName)
+                        }
+                        if (snapshot.leAudioState == LeAudioState.CONNECTED) {
+                            LeAudioConnectedBanner(snapshot.leAudioDeviceName)
+                        }
 
                         DeviceAndCodecTelemetryCard(
                             snapshot = snapshot,
@@ -302,11 +293,6 @@ fun DashboardScreen(
                             onResetDraft = onResetDraft
                         )
 
-                        LiveSpectrumCard(
-                            snapshot = snapshot,
-                            onRequestRecordAudioPermission = onRequestRecordAudioPermission
-                        )
-
                         SupportedCapabilitiesCard(snapshot = snapshot)
                     }
                 }
@@ -329,12 +315,60 @@ fun DashboardScreen(
             initialDelayMs = prevRule?.executionDelayMs ?: 3000L,
             initialVolumePercent = prevRule?.targetVolumePercent,
             initialTwoStep = prevRule?.twoStepSwitch ?: false,
+            initialEqPreset = prevRule?.eqPreset,
+            initialLoudnessEnabled = prevRule?.loudnessEnabled,
             onDismiss = { showSaveRuleDialog = false },
-            onConfirm = { delayMs, vol, twoStep ->
-                onSaveAutoRule(delayMs, vol, twoStep)
+            onConfirm = { delayMs, vol, twoStep, eqPreset, loudness ->
+                onSaveAutoRule(delayMs, vol, twoStep, eqPreset, loudness)
                 showSaveRuleDialog = false
             }
         )
+    }
+}
+
+@Composable
+private fun HfpCallBanner(deviceName: String?) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "HFP 通话/语音占线：高清编码暂挂",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "${deviceName ?: "当前耳机"} 正在通过免提通话链路传输语音，挂断后应用将延迟 1.2s 自动重检并恢复高清编码。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeAudioConnectedBanner(deviceName: String?) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "检测到 LE Audio / LC3 链路已连接",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "当前活跃 LE Audio 设备：${deviceName ?: "已连接"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
     }
 }
 
@@ -883,159 +917,6 @@ private fun QuickPresetsCard(onApplyQuickPreset: (CodecQuickPreset) -> Unit) {
 }
 
 @Composable
-private fun LiveSpectrumCard(
-    snapshot: BluetoothAudioSnapshot,
-    onRequestRecordAudioPermission: () -> Unit
-) {
-    val context = LocalContext.current
-    val hasRecordPerm = snapshot.hasRecordAudioPermission
-    val hasActiveAudio = snapshot.sourceTracks.any { it.isPlaying && it.isAudible } ||
-        snapshot.sourceSampleRateHz != null
-    var bars by remember { mutableStateOf(IDLE_WAVE_BARS) }
-    var liveCaptureWorking by remember { mutableStateOf(false) }
-
-    val session = remember(context) { LiveVisualizerSession(context) }
-
-    DisposableEffect(hasRecordPerm) {
-        onDispose { session.stop() }
-    }
-
-    LaunchedEffect(hasRecordPerm, hasActiveAudio) {
-        if (!hasRecordPerm) {
-            session.stop()
-            liveCaptureWorking = false
-            bars = IDLE_WAVE_BARS
-            return@LaunchedEffect
-        }
-        val started = session.start()
-        liveCaptureWorking = started
-        if (!started) {
-            bars = IDLE_WAVE_BARS
-            return@LaunchedEffect
-        }
-        val smoothed = FloatArray(24) { 0.1f }
-        while (isActive) {
-            val raw = session.readBars(24)
-            if (raw != null && raw.any { it > 0.03f }) {
-                bars = AudioSpectrumMonitor.smoothSpectrumBars(
-                    previous = smoothed,
-                    target = raw,
-                    attackAlpha = 0.36f,
-                    decayAlpha = 0.14f
-                ).mapIndexed { i, v -> v.coerceAtLeast(IDLE_WAVE_BARS[i] * 0.35f) }
-            } else {
-                for (i in smoothed.indices) {
-                    smoothed[i] = (smoothed[i] * 0.88f).coerceAtLeast(IDLE_WAVE_BARS[i] * 0.45f)
-                }
-                bars = smoothed.toList()
-            }
-            delay(16L)
-        }
-    }
-
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text("音频状态与实时频谱", style = MaterialTheme.typography.titleMedium)
-                    HelpInfoButton(topic = CodecHelpTopics.visualizerPermission)
-                }
-                Surface(
-                    color = if (hasRecordPerm && liveCaptureWorking && hasActiveAudio) {
-                        MaterialTheme.colorScheme.tertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = when {
-                            !hasRecordPerm -> "静态模式"
-                            hasActiveAudio && liveCaptureWorking -> "60fps 实时"
-                            else -> "待机波形"
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-
-            val barBrush = Brush.verticalGradient(
-                colors = listOf(
-                    Color(0xFF2DD4BF),
-                    MaterialTheme.colorScheme.primary
-                )
-            )
-            Surface(
-                color = Color(0xFF0E1D2B),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(76.dp)
-            ) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    val count = bars.size
-                    val gap = 6.dp.toPx()
-                    val barWidth = ((size.width - gap * (count - 1)) / count).coerceAtLeast(4f)
-                    val radius = barWidth / 2f
-                    bars.forEachIndexed { index, amp ->
-                        val h = (size.height * amp.coerceIn(0.08f, 1f))
-                        val x = index * (barWidth + gap)
-                        val y = size.height - h
-                        drawRoundRect(
-                            brush = barBrush,
-                            topLeft = Offset(x, y),
-                            size = Size(barWidth, h),
-                            cornerRadius = CornerRadius(radius, radius),
-                            alpha = if (hasRecordPerm) 0.95f else 0.45f
-                        )
-                    }
-                }
-            }
-
-            if (!hasRecordPerm) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "授权录音权限后可读取全局混音频谱（不录制声音）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(onClick = onRequestRecordAudioPermission) {
-                        Text("开启实时频谱")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MetricBox(
     label: String,
     value: String,
@@ -1399,19 +1280,26 @@ private fun SaveCurrentAsRuleDialog(
     initialDelayMs: Long,
     initialVolumePercent: Int?,
     initialTwoStep: Boolean,
+    initialEqPreset: EqPreset?,
+    initialLoudnessEnabled: Boolean?,
     onDismiss: () -> Unit,
-    onConfirm: (delayMs: Long, targetVolume: Int?, twoStep: Boolean) -> Unit
+    onConfirm: (delayMs: Long, targetVolume: Int?, twoStep: Boolean, eqPreset: EqPreset?, loudnessEnabled: Boolean?) -> Unit
 ) {
     var selectedDelayMs by remember { mutableLongStateOf(initialDelayMs) }
     var controlVolume by remember { mutableStateOf(initialVolumePercent != null) }
     var volumeSlider by remember { mutableFloatStateOf((initialVolumePercent ?: 60).toFloat()) }
     var twoStepSwitch by remember { mutableStateOf(initialTwoStep) }
+    var selectedEqPreset by remember { mutableStateOf(initialEqPreset) }
+    var forceLoudness by remember { mutableStateOf(initialLoudnessEnabled == true) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("保存自动切换规则") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = "当「$deviceName」连接时，将自动应用当前选中的「$codecName」及参数组合。",
                     style = MaterialTheme.typography.bodyMedium
@@ -1429,6 +1317,33 @@ private fun SaveCurrentAsRuleDialog(
                             label = { Text(String.format(Locale.ROOT, "%.1fs", ms / 1000f)) }
                         )
                     }
+                }
+                Text(
+                    text = "联动 EQ 预设（可选）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedEqPreset == null,
+                        onClick = { selectedEqPreset = null },
+                        label = { Text("保持全局 EQ") }
+                    )
+                    EqPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedEqPreset == preset,
+                            onClick = { selectedEqPreset = preset },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("连接时开启响度增强", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = forceLoudness, onCheckedChange = { forceLoudness = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1476,7 +1391,9 @@ private fun SaveCurrentAsRuleDialog(
                     onConfirm(
                         selectedDelayMs,
                         if (controlVolume) volumeSlider.roundToInt() else null,
-                        twoStepSwitch
+                        twoStepSwitch,
+                        selectedEqPreset,
+                        if (forceLoudness) true else null
                     )
                 }
             ) {

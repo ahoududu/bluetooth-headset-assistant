@@ -214,4 +214,37 @@ object CodecHelpTopics {
         title = "实时频谱可视化（录音权限说明）",
         summary = "Android 的 Visualizer 频谱接口要求声明 RECORD_AUDIO 权限才能读取系统全局混音（audio session 0）的 FFT 频谱数据。本应用不会录制、保存或上传任何麦克风/音频文件；若暂不授权，首页与桌面小组件仍会自动降级为音频采样率与码率静态卡片。"
     )
+
+    val earProtection = HelpTopic(
+        title = "连接防炸耳保护说明",
+        summary = "开启后，每当蓝牙耳机连接瞬间检测到系统媒体音量高于设定的安全阈值，应用会在约 0.5 秒内分步平稳压低音量至安全上限，避免高音量突响伤害听力。"
+    )
+
+    val eqAndSpatializer = HelpTopic(
+        title = "AudioFX 均衡器与空间音频",
+        summary = "优先使用 Android 9+ 高精度 5 段 DynamicsProcessing（不可用时自动回退标准 Equalizer），搭配响度增强与 Android 13+ 空间音频（Spatializer）状态读取。",
+        bullets = listOf(
+            "不同手机 ROM 对全局混音 session 0 的音效开放程度不同，如提示受限可尝试在系统音效设置中关闭冲突音效后重试。",
+            "Harman 风格微抬低频与高频并保持中频清澈；人声清晰适合播客与通话类内容。"
+        )
+    )
+
+    val testToneAndAvSync = HelpTopic(
+        title = "内置音源发生器与视听延迟校准",
+        summary = "无需切换第三方音乐 App，直接在应用内生成高解析音频流与高精度节拍脉冲：",
+        bullets = listOf(
+            "测试音源：支持 44.1~192kHz / 16-24bit 输出，可立即验证 AudioFlinger 音源采样率探测与左右声道分离/反相。",
+            "视听延迟校准：系统发出“滴”声脉冲后，延迟设定的毫秒数在屏幕中心高亮闪烁。拖动延迟补偿滑块直到耳朵听到的声音与眼睛看到的闪光完全重合，此时滑块读数即为真实蓝牙音频端到端延迟。"
+        )
+    )
+
+    val externalAutomation = HelpTopic(
+        title = "外部自动化联动广播 (Tasker / MacroDroid)",
+        summary = "开启“允许外部控制广播”后，Tasker、MacroDroid 或小米自动连招可通过发送显式/隐式广播一键切换编码预设、触发设备规则或切换 EQ 曲线。",
+        bullets = listOf(
+            "切换编码预设：Action = com.bha.assistant.action.APPLY_PRESET，Extra: preset = HI_RES / STABLE_COMMUTE / LOW_LATENCY / SAFE_FALLBACK",
+            "应用设备规则：Action = com.bha.assistant.action.APPLY_DEVICE_RULE，可选 Extra: mac",
+            "切换 EQ 预设：Action = com.bha.assistant.action.SET_EQ_PRESET，Extra: eq_preset = FLAT / BASS_BOOST / VOCAL_CLEAR / HARMAN"
+        )
+    )
 }

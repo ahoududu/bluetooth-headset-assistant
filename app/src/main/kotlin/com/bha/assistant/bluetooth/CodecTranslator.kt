@@ -1,6 +1,7 @@
 package com.bha.assistant.bluetooth
 
 import com.bha.assistant.data.model.ActiveCodecInfo
+import com.bha.assistant.data.model.CodecAuditRecord
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecPresetRequest
 
@@ -502,4 +503,107 @@ object CodecTranslator {
         } else {
             cap.channelModes.firstOrNull() ?: 0
         }
+
+    fun formatPresetSummary(
+        request: CodecPresetRequest,
+        deviceCodecs: List<CodecCapability>
+    ): String {
+        val name = deviceCodecs.firstOrNull { it.codecType == request.codecType }?.codecName
+            ?: defaultCodecName(request.codecType)
+        val parts = mutableListOf(name)
+        if (request.sampleRate != 0) parts.add(sampleRateShortName(request.sampleRate))
+        if (request.bitsPerSample != 0) parts.add(bitsPerSampleName(request.bitsPerSample))
+        if (isLdac(name) && request.codecSpecific1 != 0L) {
+            parts.add(ldacQualityName(request.codecSpecific1))
+        } else if (isLhdc(name) && request.codecSpecific1 != 0L) {
+            parts.add(lhdcQualityChipLabel(request.codecSpecific1))
+        }
+        if (isLhdc(name) && request.codecSpecific2 != 0L) {
+            parts.add(lhdcLatencyName(request.codecSpecific2))
+        }
+        return parts.joinToString(" • ")
+    }
+
+    fun formatActiveSummary(active: ActiveCodecInfo?): String {
+        if (active == null) return "未读取到生效编码"
+        val parts = mutableListOf(
+            active.codecName,
+            sampleRateShortName(active.sampleRate),
+            bitsPerSampleName(active.bitsPerSample)
+        )
+        if (isLdac(active.codecName) && active.codecSpecific1 != 0L) {
+            parts.add(ldacQualityName(active.codecSpecific1))
+        } else if (isLhdc(active.codecName) && active.codecSpecific1 != 0L) {
+            parts.add(lhdcQualityChipLabel(active.codecSpecific1))
+        }
+        if (isLhdc(active.codecName) && active.codecSpecific2 != 0L) {
+            parts.add(lhdcLatencyName(active.codecSpecific2))
+        }
+        return parts.joinToString(" • ")
+    }
+
+    /**
+     * 比对切换请求与 200ms 后实际回读的协议栈配置，判断固件是否进行了降级或回退。
+     */
+    fun evaluateNegotiationOutcome(
+        requested: CodecPresetRequest,
+        actual: ActiveCodecInfo?,
+        deviceCodecs: List<CodecCapability>,
+        triggerSource: String,
+        timestampMs: Long
+    ): CodecAuditRecord {
+        val reqSummary = formatPresetSummary(requested, deviceCodecs)
+        val actSummary = formatActiveSummary(actual)
+        if (actual == null) {
+            return CodecAuditRecord(
+                timestampMs = timestampMs,
+                triggerSource = triggerSource,
+                requestedSummary = reqSummary,
+                actualSummary = actSummary,
+                isDowngradedOrFallback = true,
+                note = "未读取到回读状态（可能设备已断开）"
+            )
+        }
+
+        val issues = mutableListOf<String>()
+        if (actual.codecType != requested.codecType) {
+            val reqName = deviceCodecs.firstOrNull { it.codecType == requested.codecType }?.codecName
+                ?: defaultCodecName(requested.codecType)
+            issues.add("编码回退: $reqName → ${actual.codecName}")
+        } else {
+            if (requested.sampleRate != 0 && actual.sampleRate != requested.sampleRate) {
+                issues.add("采样率变更: ${sampleRateShortName(requested.sampleRate)} → ${sampleRateShortName(actual.sampleRate)}")
+            }
+            if (requested.bitsPerSample != 0 && actual.bitsPerSample != requested.bitsPerSample) {
+                issues.add("位深变更: ${bitsPerSampleName(requested.bitsPerSample)} → ${bitsPerSampleName(actual.bitsPerSample)}")
+            }
+            if (requested.channelMode != 0 && actual.channelMode != requested.channelMode) {
+                issues.add("声道变更: ${channelModeName(requested.channelMode)} → ${channelModeName(actual.channelMode)}")
+            }
+            if (requested.codecSpecific1 != 0L) {
+                val qMatch = if (isLhdc(actual.codecName)) {
+                    matchesLhdcOption(actual.codecSpecific1, requested.codecSpecific1)
+                } else {
+                    actual.codecSpecific1 == requested.codecSpecific1
+                }
+                if (!qMatch) {
+                    issues.add("质量档位被固件调整")
+                }
+            }
+            if (requested.codecSpecific2 != 0L &&
+                !matchesLhdcLatencyOption(actual.codecSpecific2, requested.codecSpecific2)
+            ) {
+                issues.add("延迟模式被固件忽略/调整")
+            }
+        }
+
+        return CodecAuditRecord(
+            timestampMs = timestampMs,
+            triggerSource = triggerSource,
+            requestedSummary = reqSummary,
+            actualSummary = actSummary,
+            isDowngradedOrFallback = issues.isNotEmpty(),
+            note = if (issues.isEmpty()) "完全生效" else issues.joinToString("；")
+        )
+    }
 }

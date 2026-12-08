@@ -20,14 +20,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -38,8 +41,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.GlobalSettings
+import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.ui.theme.MonoMetricStyle
+import com.bha.assistant.ui.theme.StatusConnectedAccent
+import com.bha.assistant.ui.theme.StatusWarningAccent
 import com.bha.assistant.util.PermissionHelper
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -47,11 +59,14 @@ fun SettingsScreen(
     settings: GlobalSettings,
     snapshot: BluetoothAudioSnapshot,
     associatedMacs: Set<String>,
+    visualizerConfig: VisualizerWorkspaceConfig = VisualizerWorkspaceConfig(),
     onSetBackgroundService: (Boolean) -> Unit,
     onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
+    onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?) -> Unit = { _, _ -> },
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
+    onResetAudioRoutingSafely: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -159,6 +174,64 @@ fun SettingsScreen(
                     onCheckedChange = { v -> onUpdateSettings { it.copy(adaptiveSamplingEnabled = v) } }
                 )
 
+                HorizontalDivider()
+
+                SettingSwitchRow(
+                    title = "连接防炸耳保护",
+                    subtitle = "耳机连接瞬间若媒体音量高于安全阈值，将在 0.5 秒内平稳压低至安全上限",
+                    checked = settings.earProtectionEnabled,
+                    helpTopic = CodecHelpTopics.earProtection,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(earProtectionEnabled = v) } }
+                )
+                if (settings.earProtectionEnabled) {
+                    Text(
+                        text = "安全音量上限：${settings.earProtectionMaxVolumePercent}%",
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Slider(
+                        value = settings.earProtectionMaxVolumePercent.toFloat(),
+                        onValueChange = { v ->
+                            onUpdateSettings { it.copy(earProtectionMaxVolumePercent = v.roundToInt()) }
+                        },
+                        valueRange = 20f..90f
+                    )
+                }
+
+                HorizontalDivider()
+
+                SettingSwitchRow(
+                    title = "允许外部自动化广播 (Tasker / MacroDroid)",
+                    subtitle = "开启后可通过外部自动化广播切换编码预设、触发规则或切换 EQ 曲线",
+                    checked = settings.externalControlEnabled,
+                    helpTopic = CodecHelpTopics.externalAutomation,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(externalControlEnabled = v) } }
+                )
+                if (settings.externalControlEnabled) {
+                    val sampleCmd = "adb shell am broadcast -a com.bha.assistant.action.APPLY_PRESET -n com.bha.assistant/.receiver.ExternalCommandReceiver --es preset HI_RES"
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(sampleCmd, style = MonoMetricStyle)
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("ext_cmd", sampleCmd))
+                                    onShowMessage("已复制外部控制测试命令")
+                                }
+                            ) {
+                                Text("复制广播命令示例")
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = MaterialTheme.shapes.medium,
@@ -226,7 +299,7 @@ fun SettingsScreen(
                     HelpInfoButton(topic = CodecHelpTopics.visualizerPermission)
                 }
                 Text(
-                    text = "可在系统桌面长按添加「蓝牙耳机状态与快切」和「蓝牙音频状态与频谱」两类小组件，也可在控制中心编辑添加「蓝牙编码助手」快捷磁贴。",
+                    text = "桌面小组件已全面支持多种尺寸预设（2×1 / 4×1 / 2×2 / 4×2 / 4×3 及自由拖拽缩放）：包含 4 种尺寸的「耳机状态」、4 种尺寸的「全能频谱」以及全部 10 款独立频谱/电平/声场小组件；控制中心也可添加「蓝牙编码助手」快捷磁贴。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -244,6 +317,41 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                HorizontalDivider()
+
+                Text("桌面频谱小组件刷新率（仅亮屏放歌时生效）", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    WidgetRefreshMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = visualizerConfig.desktopRefreshMode == mode,
+                            onClick = { onUpdateVisualizerRefresh(mode, null) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
+                Text("频谱工作台画面帧率（支持高刷插值平滑）", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StudioFpsMode.entries.forEach { fps ->
+                        FilterChip(
+                            selected = visualizerConfig.studioFpsMode == fps,
+                            onClick = { onUpdateVisualizerRefresh(null, fps) },
+                            label = { Text(fps.shortLabel) }
+                        )
+                    }
+                }
+                Text(
+                    text = "注：Android 系统 Visualizer 底层硬件采样上限通常约 20Hz，工作台 90/120 FPS 会做帧间时间阻尼插值实现高刷顺滑效果；桌面小组件最高支持 30Hz (33ms)，若桌面想省电可调至 12Hz/6Hz。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -253,22 +361,37 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text("系统环境与诊断信息", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text("蓝牙全链路诊断与审计日志", style = MaterialTheme.typography.titleMedium)
+                    }
+                    OutlinedButton(onClick = onResetAudioRoutingSafely) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("异常无声重置")
+                    }
                 }
                 Text(
                     text = "系统版本：Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
-                        "蓝牙连接权限：${if (hasBluetoothPerm) "已授权" else "未授权"}\n" +
+                        "蓝牙连接权限：${if (hasBluetoothPerm) "已授权" else "未授权"}  •  " +
                         "通知权限：${if (hasNotificationPerm) "已授权" else "未授权"}\n" +
-                        "实时频谱权限：${if (hasRecordPerm) "已授权" else "未授权"}\n" +
-                        "使用情况访问权限：${if (hasUsagePerm) "已授权" else "未授权"}\n" +
+                        "频谱录音权限：${if (hasRecordPerm) "已授权" else "未授权"}  •  " +
+                        "使用访问权限：${if (hasUsagePerm) "已授权" else "未授权"}\n" +
+                        "HFP 通话链路：${snapshot.hfpState.label}${snapshot.hfpDeviceName?.let { " ($it)" }.orEmpty()}\n" +
+                        "LE Audio / LC3：${snapshot.leAudioState.label}${snapshot.leAudioDeviceName?.let { " ($it)" }.orEmpty()}\n" +
+                        "AVRCP 音量步进：${snapshot.avrcpAbsoluteVolumeHint}\n" +
+                        "AudioFX 引擎：${snapshot.audioFxEngineName}  •  空间音频：${snapshot.spatializerStatus.immersiveLevelLabel}\n" +
                         "已伴侣设备关联 (CDM) MAC 数量：${associatedMacs.size}",
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -284,6 +407,53 @@ fun SettingsScreen(
                         text = "最近状态提示：$err",
                         style = MonoMetricStyle,
                         color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (snapshot.negotiationAuditLogs.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("编码协商审计日志（请求 vs 200ms 回读）", style = MaterialTheme.typography.titleSmall)
+                    val tf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                    snapshot.negotiationAuditLogs.take(8).forEach { log ->
+                        Surface(
+                            color = if (log.isDowngradedOrFallback) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${tf.format(Date(log.timestampMs))} [${log.triggerSource}] • ${log.note}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (log.isDowngradedOrFallback) StatusWarningAccent else StatusConnectedAccent
+                                )
+                                Text(
+                                    text = "请求: ${log.requestedSummary}",
+                                    style = MonoMetricStyle
+                                )
+                                Text(
+                                    text = "实际: ${log.actualSummary}",
+                                    style = MonoMetricStyle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (snapshot.connectionHistory.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("最近连接与链路事件", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = snapshot.connectionHistory.take(8).joinToString("\n"),
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

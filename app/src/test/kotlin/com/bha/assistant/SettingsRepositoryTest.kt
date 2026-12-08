@@ -5,7 +5,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.data.model.AppCodecProfile
+import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerPresets
@@ -285,5 +287,58 @@ class SettingsRepositoryTest {
         assertEquals(3, saved.modules.size)
         assertEquals(WidgetVisualizerStyle.SPECTROGRAM, saved.desktopWidgetStyle)
         assertEquals(VisualizerPalette.THERMAL_FIRE, saved.desktopWidgetPalette)
+    }
+
+    @Test
+    fun audioFxSettingsAndRuleEqAndEarProtection_persistCleanly() = runTest {
+        val ds = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { newPrefsFile("audiofx_settings") }
+        )
+        val repo = SettingsRepository(ds, backgroundScope)
+
+        assertEquals(AudioFxSettings(), repo.getAudioFxSettingsSnapshot())
+
+        repo.updateAudioFxSettings {
+            it.copy(
+                eqEnabled = true,
+                eqPreset = EqPreset.CUSTOM,
+                customBandsDb = listOf(4f, 2f, 0f, 1.5f, 3f),
+                loudnessEnabled = true,
+                loudnessGainMb = 900
+            )
+        }
+        val fx = repo.getAudioFxSettingsSnapshot()
+        assertTrue(fx.eqEnabled)
+        assertEquals(EqPreset.CUSTOM, fx.eqPreset)
+        assertEquals(listOf(4f, 2f, 0f, 1.5f, 3f), fx.customBandsDb)
+        assertTrue(fx.loudnessEnabled)
+        assertEquals(900, fx.loudnessGainMb)
+
+        repo.updateGlobalSettings {
+            it.copy(
+                earProtectionEnabled = true,
+                earProtectionMaxVolumePercent = 48,
+                externalControlEnabled = true
+            )
+        }
+        val gs = repo.getSettingsSnapshot()
+        assertTrue(gs.earProtectionEnabled)
+        assertEquals(48, gs.earProtectionMaxVolumePercent)
+        assertTrue(gs.externalControlEnabled)
+
+        repo.upsertRule(
+            DeviceAutoRule(
+                mac = "11:22:33:44:55:66",
+                deviceName = "Studio Buds",
+                codecType = CodecConstants.SOURCE_CODEC_TYPE_LDAC,
+                codecName = "LDAC",
+                eqPreset = EqPreset.HARMAN,
+                loudnessEnabled = true
+            )
+        )
+        val rule = repo.findRuleByMac("11:22:33:44:55:66")
+        assertEquals(EqPreset.HARMAN, rule?.eqPreset)
+        assertEquals(true, rule?.loudnessEnabled)
     }
 }

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.bha.assistant.data.model.AppCodecProfile
+import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.RulesBackupPayload
@@ -46,6 +47,7 @@ class SettingsRepository internal constructor(
     private val keyAppProfiles = stringPreferencesKey("app_codec_profiles_json")
     private val keySettings = stringPreferencesKey("global_settings_json")
     private val keyVisualizerConfig = stringPreferencesKey("visualizer_workspace_json")
+    private val keyAudioFxSettings = stringPreferencesKey("audio_fx_settings_json")
 
     val deviceRules: StateFlow<List<DeviceAutoRule>> = dataStore.data
         .map { prefs -> decodeRules(prefs[keyRules]) }
@@ -63,6 +65,10 @@ class SettingsRepository internal constructor(
         .map { prefs -> decodeVisualizerConfig(prefs[keyVisualizerConfig]) }
         .stateIn(scope, SharingStarted.Eagerly, VisualizerWorkspaceConfig())
 
+    val audioFxSettings: StateFlow<AudioFxSettings> = dataStore.data
+        .map { prefs -> decodeAudioFx(prefs[keyAudioFxSettings]) }
+        .stateIn(scope, SharingStarted.Eagerly, AudioFxSettings())
+
     suspend fun getRulesSnapshot(): List<DeviceAutoRule> =
         decodeRules(dataStore.data.first()[keyRules])
 
@@ -74,6 +80,9 @@ class SettingsRepository internal constructor(
 
     suspend fun getVisualizerConfigSnapshot(): VisualizerWorkspaceConfig =
         decodeVisualizerConfig(dataStore.data.first()[keyVisualizerConfig])
+
+    suspend fun getAudioFxSettingsSnapshot(): AudioFxSettings =
+        decodeAudioFx(dataStore.data.first()[keyAudioFxSettings])
 
     suspend fun findRuleByMac(mac: String): DeviceAutoRule? {
         val target = mac.lowercase(Locale.ROOT)
@@ -207,6 +216,13 @@ class SettingsRepository internal constructor(
         }
     }
 
+    suspend fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings) {
+        dataStore.edit { prefs ->
+            val updated = transform(decodeAudioFx(prefs[keyAudioFxSettings]))
+            prefs[keyAudioFxSettings] = json.encodeToString(updated)
+        }
+    }
+
     private fun decodeRules(raw: String?): List<DeviceAutoRule> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<DeviceAutoRule>>(raw) }
@@ -229,5 +245,11 @@ class SettingsRepository internal constructor(
         if (raw.isNullOrBlank()) return VisualizerWorkspaceConfig()
         return runCatching { json.decodeFromString<VisualizerWorkspaceConfig>(raw) }
             .getOrDefault(VisualizerWorkspaceConfig())
+    }
+
+    private fun decodeAudioFx(raw: String?): AudioFxSettings {
+        if (raw.isNullOrBlank()) return AudioFxSettings()
+        return runCatching { json.decodeFromString<AudioFxSettings>(raw) }
+            .getOrDefault(AudioFxSettings())
     }
 }

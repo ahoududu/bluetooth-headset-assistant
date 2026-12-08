@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
@@ -41,6 +42,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.data.model.AppCodecProfile
+import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.ui.AudioLabScreen
 import com.bha.assistant.ui.CodecViewModel
 import com.bha.assistant.ui.DashboardScreen
 import com.bha.assistant.ui.RulesScreen
@@ -48,14 +51,20 @@ import com.bha.assistant.ui.SettingsScreen
 import com.bha.assistant.ui.VisualizerStudioScreen
 import com.bha.assistant.ui.theme.BluetoothHeadsetAssistantTheme
 import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class MainTab(val title: String) {
     DASHBOARD("状态与切换"),
     VISUALIZER("频谱工作台"),
+    AUDIO_LAB("调音与自测"),
     RULES("自动规则"),
     SETTINGS("设置与诊断")
 }
+
+private const val ACTION_SHORTCUT_HIRES = "com.bha.assistant.SHORTCUT_HIRES"
+private const val ACTION_SHORTCUT_LOW_LATENCY = "com.bha.assistant.SHORTCUT_LOW_LATENCY"
+private const val ACTION_SHORTCUT_VISUALIZER = "com.bha.assistant.SHORTCUT_VISUALIZER"
 
 class MainActivity : ComponentActivity() {
 
@@ -132,9 +141,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val shortcutActionState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        shortcutActionState.value = intent?.action
 
         if (!PermissionHelper.hasBluetoothPermission(this)) {
             bluetoothPermissionLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
@@ -144,6 +156,8 @@ class MainActivity : ComponentActivity() {
             BluetoothHeadsetAssistantTheme {
                 BluetoothHeadsetAssistantRoot(
                     viewModel = viewModel,
+                    shortcutAction = shortcutActionState.value,
+                    onConsumeShortcutAction = { shortcutActionState.value = null },
                     onRequestBluetoothPermissions = {
                         bluetoothPermissionLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
                     },
@@ -187,6 +201,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shortcutActionState.value = intent.action
+    }
+
     override fun onStart() {
         super.onStart()
         viewModel.onAppStartOrResume()
@@ -198,6 +218,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BluetoothHeadsetAssistantRoot(
     viewModel: CodecViewModel,
+    shortcutAction: String?,
+    onConsumeShortcutAction: () -> Unit,
     onRequestBluetoothPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
@@ -214,11 +236,35 @@ private fun BluetoothHeadsetAssistantRoot(
     val appProfiles by viewModel.appProfiles.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val visualizerConfig by viewModel.visualizerConfig.collectAsStateWithLifecycle()
+    val audioFxSettings by viewModel.audioFxSettings.collectAsStateWithLifecycle()
+    val audioFxError by viewModel.audioFxError.collectAsStateWithLifecycle()
+    val testToneState by viewModel.testToneState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+
+    LaunchedEffect(shortcutAction) {
+        when (shortcutAction) {
+            ACTION_SHORTCUT_VISUALIZER -> {
+                currentTab = MainTab.VISUALIZER
+                onConsumeShortcutAction()
+            }
+            ACTION_SHORTCUT_HIRES -> {
+                currentTab = MainTab.DASHBOARD
+                delay(450L)
+                viewModel.applyQuickPreset(CodecQuickPreset.HI_RES)
+                onConsumeShortcutAction()
+            }
+            ACTION_SHORTCUT_LOW_LATENCY -> {
+                currentTab = MainTab.DASHBOARD
+                delay(450L)
+                viewModel.applyQuickPreset(CodecQuickPreset.LOW_LATENCY)
+                onConsumeShortcutAction()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.statusMessages.collect { msg ->
@@ -265,6 +311,12 @@ private fun BluetoothHeadsetAssistantRoot(
                         label = { Text(MainTab.VISUALIZER.title) }
                     )
                     NavigationBarItem(
+                        selected = currentTab == MainTab.AUDIO_LAB,
+                        onClick = { currentTab = MainTab.AUDIO_LAB },
+                        icon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
+                        label = { Text(MainTab.AUDIO_LAB.title) }
+                    )
+                    NavigationBarItem(
                         selected = currentTab == MainTab.RULES,
                         onClick = { currentTab = MainTab.RULES },
                         icon = { Icon(Icons.Rounded.AutoMode, contentDescription = null) },
@@ -288,7 +340,6 @@ private fun BluetoothHeadsetAssistantRoot(
                     connectedDevices = connectedDevices,
                     existingRules = rules,
                     onRequestPermissions = onRequestBluetoothPermissions,
-                    onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onOpenBluetoothSettings = onOpenBluetoothSettings,
                     onRefresh = { viewModel.refreshNow() },
                     onSelectActiveDevice = { viewModel.selectActiveDevice(it) },
@@ -303,8 +354,8 @@ private fun BluetoothHeadsetAssistantRoot(
                     onApplyDraftBatch = { viewModel.applyDraftBatch() },
                     onResetDraft = { viewModel.resetDraftToActive() },
                     onSetMediaVolume = { viewModel.setMediaVolume(it) },
-                    onSaveAutoRule = { delayMs, vol, twoStep ->
-                        viewModel.saveRuleFromCurrentOrDraft(delayMs, vol, twoStep)
+                    onSaveAutoRule = { delayMs, vol, twoStep, eqPreset, loudness ->
+                        viewModel.saveRuleFromCurrentOrDraft(delayMs, vol, twoStep, eqPreset, loudness)
                         uiScope.launch {
                             snackbarHostState.showSnackbar("已保存该耳机的连接自动切换规则")
                         }
@@ -323,9 +374,28 @@ private fun BluetoothHeadsetAssistantRoot(
                     onRemoveModule = { viewModel.removeVisualizerModule(it) },
                     onMoveModule = { id, delta -> viewModel.moveVisualizerModule(id, delta) },
                     onUpdateModule = { id, transform -> viewModel.updateVisualizerModule(id, transform) },
-                    onUpdateDesktopWidgetStyle = { style, palette ->
-                        viewModel.updateDesktopWidgetStyle(style, palette)
+                    onUpdateDesktopWidgetStyle = { style, palette, refreshMode ->
+                        viewModel.updateDesktopWidgetStyle(style, palette, refreshMode)
+                    },
+                    onCycleStudioFps = {
+                        val modes = StudioFpsMode.entries
+                        val nextIdx = (modes.indexOf(visualizerConfig.studioFpsMode) + 1) % modes.size
+                        viewModel.updateVisualizerRefreshSettings(studioFpsMode = modes[nextIdx])
                     }
+                )
+                MainTab.AUDIO_LAB -> AudioLabScreen(
+                    snapshot = snapshot,
+                    audioFxSettings = audioFxSettings,
+                    audioFxError = audioFxError,
+                    testToneState = testToneState,
+                    onUpdateAudioFx = { viewModel.updateAudioFxSettings(it) },
+                    onStartTestTone = { type, sr, bits, gain ->
+                        viewModel.startTestTone(type, sr, bits, gain)
+                    },
+                    onUpdateTestToneGain = { viewModel.updateTestToneGain(it) },
+                    onStopTestTone = { viewModel.stopTestTone() },
+                    onPlayCalibrationBeep = { viewModel.playCalibrationBeep() },
+                    onRefreshProbe = { viewModel.refreshNow() }
                 )
                 MainTab.RULES -> RulesScreen(
                     snapshot = snapshot,
@@ -372,11 +442,16 @@ private fun BluetoothHeadsetAssistantRoot(
                     settings = settings,
                     snapshot = snapshot,
                     associatedMacs = viewModel.getAssociatedMacs(),
+                    visualizerConfig = visualizerConfig,
                     onSetBackgroundService = { viewModel.setBackgroundServiceEnabled(it) },
                     onUpdateSettings = { viewModel.updateGlobalSettings(it) },
+                    onUpdateVisualizerRefresh = { desktopMode, studioMode ->
+                        viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode)
+                    },
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onOpenUsageAccessSettings = onOpenUsageAccessSettings,
+                    onResetAudioRoutingSafely = { viewModel.resetAudioRoutingSafely() },
                     onShowMessage = { msg ->
                         uiScope.launch { snackbarHostState.showSnackbar(msg) }
                     }

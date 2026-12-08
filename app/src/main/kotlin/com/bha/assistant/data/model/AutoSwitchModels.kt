@@ -3,6 +3,31 @@ package com.bha.assistant.data.model
 import kotlinx.serialization.Serializable
 
 /**
+ * 音频均衡器（EQ）内置预设与自定义曲线枚举（5 段中心频率：60 / 230 / 910 / 3600 / 14000 Hz）。
+ */
+@Serializable
+enum class EqPreset(val label: String, val bandsDb: List<Float>) {
+    FLAT("原声 (Flat)", listOf(0f, 0f, 0f, 0f, 0f)),
+    BASS_BOOST("低频增强", listOf(5.0f, 3.5f, 0.5f, -0.5f, 1.0f)),
+    VOCAL_CLEAR("人声清晰", listOf(-1.5f, 0.5f, 3.5f, 4.0f, 1.5f)),
+    HARMAN("Harman 风格", listOf(3.5f, 1.5f, -0.5f, 2.0f, 3.0f)),
+    CUSTOM("自定义曲线", listOf(0f, 0f, 0f, 0f, 0f))
+}
+
+/**
+ * 全局 AudioFX 音效配置。
+ */
+@Serializable
+data class AudioFxSettings(
+    val eqEnabled: Boolean = false,
+    val eqPreset: EqPreset = EqPreset.FLAT,
+    val customBandsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val loudnessEnabled: Boolean = false,
+    val loudnessGainMb: Int = 600,
+    val useDynamicsProcessing: Boolean = true
+)
+
+/**
  * 针对单个蓝牙设备（按 MAC 地址区分）的自动切换规则。
  */
 @Serializable
@@ -19,7 +44,9 @@ data class DeviceAutoRule(
     val codecSpecific2: Long = 0L,
     val executionDelayMs: Long = 3000L,
     val targetVolumePercent: Int? = null,
-    val twoStepSwitch: Boolean = false
+    val twoStepSwitch: Boolean = false,
+    val eqPreset: EqPreset? = null,
+    val loudnessEnabled: Boolean? = null
 )
 
 /**
@@ -60,5 +87,8 @@ data class GlobalSettings(
     val preventDuplicateApply: Boolean = true,
     val showSwitchNotification: Boolean = true,
     val adaptiveSamplingEnabled: Boolean = false,
-    val appAutoSwitchEnabled: Boolean = false
+    val appAutoSwitchEnabled: Boolean = false,
+    val earProtectionEnabled: Boolean = false,
+    val earProtectionMaxVolumePercent: Int = 55,
+    val externalControlEnabled: Boolean = false
 )

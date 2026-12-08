@@ -80,6 +80,46 @@ data class ActiveCodecInfo(
 )
 
 /**
+ * HFP 通话/语音占线状态。
+ */
+enum class HfpCallState(val label: String) {
+    IDLE("空闲"),
+    AUDIO_ACTIVE("通话/语音占线")
+}
+
+/**
+ * LE Audio / LC3 链路状态。
+ */
+enum class LeAudioState(val label: String) {
+    UNSUPPORTED("系统不支持"),
+    DISCONNECTED("未连接"),
+    CONNECTED("LE Audio / LC3 已连接")
+}
+
+/**
+ * Android 13+ 空间音频与头部追踪状态。
+ */
+data class SpatializerStatus(
+    val isSupported: Boolean = false,
+    val isAvailable: Boolean = false,
+    val isEnabled: Boolean = false,
+    val isHeadTrackerAvailable: Boolean = false,
+    val immersiveLevelLabel: String = "系统未支持"
+)
+
+/**
+ * 编解码器切换请求与 200ms 协议栈回读实际协商结果的审计条目。
+ */
+data class CodecAuditRecord(
+    val timestampMs: Long,
+    val triggerSource: String,
+    val requestedSummary: String,
+    val actualSummary: String,
+    val isDowngradedOrFallback: Boolean,
+    val note: String
+)
+
+/**
  * 向蓝牙协议栈下发的新编解码器配置请求。
  */
 data class CodecPresetRequest(
@@ -102,6 +142,16 @@ data class BluetoothAudioSnapshot(
     val phoneSupportedCodecNames: List<String> = emptyList(),
     val sourceTracks: List<ActiveAudioTrack> = emptyList(),
     val sourceSampleRateHz: Int? = null,
+    val hfpState: HfpCallState = HfpCallState.IDLE,
+    val hfpDeviceName: String? = null,
+    val isHighResSuspendedForCall: Boolean = false,
+    val leAudioState: LeAudioState = LeAudioState.UNSUPPORTED,
+    val leAudioDeviceName: String? = null,
+    val avrcpAbsoluteVolumeHint: String = "未检测到",
+    val spatializerStatus: SpatializerStatus = SpatializerStatus(),
+    val audioFxEngineName: String = "未启用",
+    val negotiationAuditLogs: List<CodecAuditRecord> = emptyList(),
+    val connectionHistory: List<String> = emptyList(),
     val hasDumpPermission: Boolean = false,
     val hasRecordAudioPermission: Boolean = false,
     val hasUsageStatsPermission: Boolean = false,

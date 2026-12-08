@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothLeAudio
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
@@ -15,14 +17,18 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.bha.assistant.audio.AudioFxManager
 import com.bha.assistant.data.model.ActiveCodecInfo
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.BluetoothDeviceSummary
+import com.bha.assistant.data.model.CodecAuditRecord
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecError
 import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.HfpCallState
+import com.bha.assistant.data.model.LeAudioState
 import com.bha.assistant.data.store.SettingsRepository
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -38,14 +44,19 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.reflect.InvocationTargetException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.LinkedHashMap
+import java.util.Locale
 
 /**
- * 蓝牙编解码器中央仓库：负责 A2DP 代理生命周期、状态广播监听、编码参数读写以及连接自动切换调度。
+ * 蓝牙编解码器中央仓库：负责 A2DP / HFP / LE Audio 代理生命周期、状态广播监听、
+ * 编码参数读写、协商审计日志、防炸耳保护以及连接自动切换调度。
  */
 class BluetoothCodecRepository(
     private val context: Context,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val audioFxManager: AudioFxManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -59,6 +70,8 @@ class BluetoothCodecRepository(
     val companionAuthHelper = CompanionAuthHelper(context)
 
     private var a2dpProxy: BluetoothA2dp? = null
+    private var headsetProxy: BluetoothHeadset? = null
+    private var leAudioProxy: BluetoothProfile? = null
     private val connectedDevices = LinkedHashMap<String, BluetoothDevice>()
     private var selectableConfigsRaw: List<BluetoothCodecConfig> = emptyList()
     private var currentCodecConfigRaw: BluetoothCodecConfig? = null
@@ -70,7 +83,14 @@ class BluetoothCodecRepository(
 
     private var autoSwitchJob: Job? = null
     private var pendingReadbackJob: Job? = null
+    private var callRestoreJob: Job? = null
+    private var volumeRampJob: Job? = null
     private var lastHandledForegroundPkg: String? = null
+    private var preCallTargetRequest: CodecPresetRequest? = null
+
+    private val auditLogs = ArrayDeque<CodecAuditRecord>()
+    private val historyEvents = ArrayDeque<String>()
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
     private val _snapshot = MutableStateFlow(
         BluetoothAudioSnapshot(
@@ -98,12 +118,24 @@ class BluetoothCodecRepository(
     private val profileListener = object : BluetoothProfile.ServiceListener {
         @SuppressLint("MissingPermission")
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
-            if (profile != BluetoothProfile.A2DP || proxy !is BluetoothA2dp) return
-            a2dpProxy = proxy
             if (!PermissionHelper.hasBluetoothPermission(context)) {
                 emitNoPermission()
                 return
             }
+            when (profile) {
+                BluetoothProfile.HEADSET -> {
+                    headsetProxy = proxy as? BluetoothHeadset
+                    syncHfpSnapshotFromProxy()
+                    return
+                }
+                BluetoothProfile.LE_AUDIO -> {
+                    leAudioProxy = proxy
+                    syncLeAudioSnapshotFromProxy()
+                    return
+                }
+            }
+            if (profile != BluetoothProfile.A2DP || proxy !is BluetoothA2dp) return
+            a2dpProxy = proxy
             val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
             connectedDevices.clear()
             devices.forEach { dev ->
@@ -135,8 +167,10 @@ class BluetoothCodecRepository(
         }
 
         override fun onServiceDisconnected(profile: Int) {
-            if (profile == BluetoothProfile.A2DP) {
-                a2dpProxy = null
+            when (profile) {
+                BluetoothProfile.A2DP -> a2dpProxy = null
+                BluetoothProfile.HEADSET -> headsetProxy = null
+                BluetoothProfile.LE_AUDIO -> leAudioProxy = null
             }
         }
     }
@@ -183,6 +217,8 @@ class BluetoothCodecRepository(
 
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    val devLabel = device?.name ?: device?.address ?: "蓝牙设备"
+                    appendHistory("A2DP 已连接：$devLabel")
                     if (device != null && device.address != null) {
                         // 将最新连接的耳机放到队首作为当前首选设备
                         val previous = connectedDevices.toMap()
@@ -191,6 +227,7 @@ class BluetoothCodecRepository(
                         previous.forEach { (mac, dev) ->
                             if (mac != device.address) connectedDevices[mac] = dev
                         }
+                        applyEarProtectionIfNeeded(ruleTargetVolumePercent = null)
                         scheduleAutoSwitchForDevice(device)
                     } else {
                         scope.launch {
@@ -201,7 +238,11 @@ class BluetoothCodecRepository(
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     autoSwitchJob?.cancel()
+                    callRestoreJob?.cancel()
                     lastHandledForegroundPkg = null
+                    preCallTargetRequest = null
+                    val devLabel = device?.name ?: device?.address ?: "蓝牙设备"
+                    appendHistory("A2DP 已断开：$devLabel")
                     if (device?.address != null) {
                         connectedDevices.remove(device.address)
                     }
@@ -215,12 +256,33 @@ class BluetoothCodecRepository(
                             deviceSupportedCodecs = emptyList(),
                             sourceTracks = emptyList(),
                             sourceSampleRateHz = null,
+                            isHighResSuspendedForCall = false,
                             lastError = null,
                             lastUpdatedAtMs = System.currentTimeMillis()
                         )
                     } else {
                         refreshCodecStatus()
                     }
+                }
+            }
+        }
+    }
+
+    private val hfpAndLeAudioReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (!PermissionHelper.hasBluetoothPermission(context)) return
+            when (intent?.action) {
+                BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothHeadset.STATE_AUDIO_DISCONNECTED)
+                    val dev = extractBluetoothDevice(intent)
+                    handleHfpAudioStateChange(state, dev)
+                }
+                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                    syncHfpSnapshotFromProxy()
+                }
+                "android.bluetooth.action.LE_AUDIO_CONNECTION_STATE_CHANGED" -> {
+                    syncLeAudioSnapshotFromProxy()
                 }
             }
         }
@@ -258,8 +320,16 @@ class BluetoothCodecRepository(
         if (!proxyRequested || a2dpProxy == null) {
             proxyRequested = true
             adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+            adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runCatching {
+                    adapter.getProfileProxy(context, profileListener, BluetoothProfile.LE_AUDIO)
+                }
+            }
         } else {
             refreshCodecStatus()
+            syncHfpSnapshotFromProxy()
+            syncLeAudioSnapshotFromProxy()
         }
     }
 
@@ -275,6 +345,12 @@ class BluetoothCodecRepository(
         proxyRequested = true
         privilegedErrorReported = false
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+        adapter.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                adapter.getProfileProxy(context, profileListener, BluetoothProfile.LE_AUDIO)
+            }
+        }
     }
 
     fun getActiveDevice(): BluetoothDevice? = connectedDevices.values.firstOrNull()
@@ -402,13 +478,14 @@ class BluetoothCodecRepository(
     }
 
     /**
-     * 下发编解码器参数配置并在 200ms 后回读协议栈最终生效结果。
+     * 下发编解码器参数配置并在 200ms 后回读协议栈最终生效结果，记录到协商审计日志。
      */
     @SuppressLint("MissingPermission", "NewApi")
     fun applyCodec(
         request: CodecPresetRequest,
         isAutoSwitch: Boolean = false,
-        twoStepOverride: Boolean? = null
+        twoStepOverride: Boolean? = null,
+        triggerSource: String = if (isAutoSwitch) "自动规则" else "手动切换"
     ) {
         if (!PermissionHelper.hasBluetoothPermission(context)) {
             emitNoPermission()
@@ -484,6 +561,17 @@ class BluetoothCodecRepository(
                 delay(200L)
                 val msg = if (isAutoSwitch) "已自动切换至 $codecLabel" else "已下发 $codecLabel 配置"
                 refreshCodecStatus(notifyMessage = if (settings.showSwitchNotification) msg else null)
+                val audit = CodecTranslator.evaluateNegotiationOutcome(
+                    requested = effectiveRequest,
+                    actual = _snapshot.value.activeCodec,
+                    deviceCodecs = _snapshot.value.deviceSupportedCodecs,
+                    triggerSource = triggerSource,
+                    timestampMs = System.currentTimeMillis()
+                )
+                appendAuditRecord(audit)
+                if (audit.isDowngradedOrFallback) {
+                    appendHistory("${triggerSource}被固件调整：${audit.note}")
+                }
                 if (isAutoSwitch) {
                     _autoSwitchApplied.tryEmit((device.name ?: device.address) to codecLabel)
                 }
@@ -593,7 +681,7 @@ class BluetoothCodecRepository(
         }
     }
 
-    fun applyQuickPreset(preset: CodecQuickPreset) {
+    fun applyQuickPreset(preset: CodecQuickPreset, triggerSource: String = "快捷预设") {
         val snap = _snapshot.value
         val request = CodecTranslator.buildPresetRequest(
             preset = preset,
@@ -604,7 +692,35 @@ class BluetoothCodecRepository(
             _statusMessages.tryEmit("请先连接支持编码读取的蓝牙音频设备")
             return
         }
-        applyCodec(request = request, isAutoSwitch = false)
+        applyCodec(request = request, isAutoSwitch = false, triggerSource = triggerSource)
+    }
+
+    /**
+     * 出现异常无声或编码卡死时一键安全重置：恢复普通媒体路由、重绑 A2DP 代理并切至安全 48kHz 默认参数。
+     */
+    fun resetAudioRoutingSafely() {
+        runCatching {
+            audioManager?.mode = AudioManager.MODE_NORMAL
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                audioManager?.clearCommunicationDevice()
+            }
+        }
+        appendHistory("执行异常无声安全重置与重新路由")
+        rebindA2dpProxy()
+        scope.launch {
+            delay(450L)
+            applyQuickPreset(CodecQuickPreset.SAFE_FALLBACK, triggerSource = "安全重置")
+            _statusMessages.tryEmit("已执行安全音频重置（重绑 A2DP 并回退 48kHz 安全参数）")
+        }
+    }
+
+    fun syncAudioFxAndSpatializerState() {
+        val spStatus = audioFxManager?.querySpatializerStatus() ?: _snapshot.value.spatializerStatus
+        val fxEngine = audioFxManager?.activeEngineName?.value ?: _snapshot.value.audioFxEngineName
+        _snapshot.value = _snapshot.value.copy(
+            spatializerStatus = spStatus,
+            audioFxEngineName = fxEngine
+        )
     }
 
     suspend fun onForegroundAppChanged(packageName: String) {
@@ -669,7 +785,31 @@ class BluetoothCodecRepository(
 
     private fun applyRuleInternal(device: BluetoothDevice, rule: DeviceAutoRule) {
         if (getActiveDevice()?.address != device.address) return
-        rule.targetVolumePercent?.let { setMediaVolumePercent(it) }
+        val settings = settingsRepository.globalSettings.value
+        val safeVolume = AudioFxManager.resolveSafeConnectionVolume(
+            currentVolumePercent = readMediaVolumePercent(),
+            earProtectionEnabled = settings.earProtectionEnabled,
+            maxSafeVolumePercent = settings.earProtectionMaxVolumePercent,
+            ruleTargetVolumePercent = rule.targetVolumePercent
+        )
+        if (safeVolume != null) {
+            setMediaVolumeSmoothly(safeVolume)
+        }
+        // 若规则绑定了默认 EQ 或响度开关，随规则一并下发并生效
+        if (rule.eqPreset != null || rule.loudnessEnabled != null) {
+            scope.launch {
+                settingsRepository.updateAudioFxSettings { cur ->
+                    val nextEq = rule.eqPreset ?: cur.eqPreset
+                    cur.copy(
+                        eqEnabled = rule.eqPreset != null || cur.eqEnabled,
+                        eqPreset = nextEq,
+                        loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled
+                    )
+                }
+                audioFxManager?.applySettings(settingsRepository.getAudioFxSettingsSnapshot())
+                syncAudioFxAndSpatializerState()
+            }
+        }
         applyCodec(
             request = CodecPresetRequest(
                 codecType = rule.codecType,
@@ -680,8 +820,159 @@ class BluetoothCodecRepository(
                 codecSpecific2 = rule.codecSpecific2
             ),
             isAutoSwitch = true,
-            twoStepOverride = rule.twoStepSwitch
+            twoStepOverride = rule.twoStepSwitch,
+            triggerSource = "自动规则"
         )
+    }
+
+    private fun applyEarProtectionIfNeeded(ruleTargetVolumePercent: Int?) {
+        val settings = settingsRepository.globalSettings.value
+        if (!settings.earProtectionEnabled) return
+        val currentVol = readMediaVolumePercent()
+        val safeVol = AudioFxManager.resolveSafeConnectionVolume(
+            currentVolumePercent = currentVol,
+            earProtectionEnabled = true,
+            maxSafeVolumePercent = settings.earProtectionMaxVolumePercent,
+            ruleTargetVolumePercent = ruleTargetVolumePercent
+        ) ?: return
+        if (safeVol < currentVol) {
+            setMediaVolumeSmoothly(safeVol)
+            appendHistory("防炸耳保护：音量 $currentVol% 平稳降至 $safeVol%")
+            _statusMessages.tryEmit("防炸耳保护：已将耳机音量平稳压低至 $safeVol%")
+        }
+    }
+
+    private fun setMediaVolumeSmoothly(targetPercent: Int) {
+        val current = readMediaVolumePercent()
+        if (current <= targetPercent) {
+            setMediaVolumePercent(targetPercent)
+            return
+        }
+        volumeRampJob?.cancel()
+        volumeRampJob = scope.launch {
+            val steps = AudioFxManager.computeSmoothVolumeSteps(current, targetPercent, stepCount = 4)
+            for (stepPercent in steps) {
+                setMediaVolumePercent(stepPercent)
+                delay(120L)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun handleHfpAudioStateChange(audioState: Int, device: BluetoothDevice?) {
+        val devLabel = device?.name ?: device?.address ?: _snapshot.value.device?.name
+        when (audioState) {
+            BluetoothHeadset.STATE_AUDIO_CONNECTED,
+            BluetoothHeadset.STATE_AUDIO_CONNECTING -> {
+                callRestoreJob?.cancel()
+                val active = _snapshot.value.activeCodec
+                if (active != null && preCallTargetRequest == null) {
+                    preCallTargetRequest = CodecPresetRequest(
+                        codecType = active.codecType,
+                        sampleRate = active.sampleRate,
+                        bitsPerSample = active.bitsPerSample,
+                        channelMode = active.channelMode,
+                        codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
+                            active.codecName,
+                            active.codecSpecific1
+                        ),
+                        codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
+                            active.codecName,
+                            active.codecSpecific2
+                        )
+                    )
+                }
+                appendHistory("进入通话/语音（HFP），高清编码暂挂")
+                _snapshot.value = _snapshot.value.copy(
+                    hfpState = HfpCallState.AUDIO_ACTIVE,
+                    hfpDeviceName = devLabel,
+                    isHighResSuspendedForCall = true
+                )
+                _statusMessages.tryEmit("通话/语音占线：高清编码已暂挂，挂断后将自动重检恢复")
+            }
+            BluetoothHeadset.STATE_AUDIO_DISCONNECTED -> {
+                appendHistory("通话/语音结束，准备重检并恢复高清编码")
+                _snapshot.value = _snapshot.value.copy(
+                    hfpState = HfpCallState.IDLE,
+                    hfpDeviceName = devLabel,
+                    isHighResSuspendedForCall = false
+                )
+                val restoreTarget = preCallTargetRequest
+                preCallTargetRequest = null
+                callRestoreJob?.cancel()
+                callRestoreJob = scope.launch {
+                    delay(1200L)
+                    refreshCodecStatus()
+                    val current = _snapshot.value.activeCodec
+                    if (restoreTarget != null && current != null && !CodecTranslator.isSameConfig(
+                            currentType = current.codecType,
+                            currentSampleRate = current.sampleRate,
+                            currentBitsPerSample = current.bitsPerSample,
+                            currentChannelMode = current.channelMode,
+                            currentSpecific1 = current.codecSpecific1,
+                            target = restoreTarget,
+                            currentSpecific2 = current.codecSpecific2
+                        )
+                    ) {
+                        applyCodec(
+                            request = restoreTarget,
+                            isAutoSwitch = true,
+                            triggerSource = "通话恢复"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun syncHfpSnapshotFromProxy() {
+        val proxy = headsetProxy ?: return
+        val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
+        val activeAudioDev = devices.firstOrNull { runCatching { proxy.isAudioConnected(it) }.getOrDefault(false) }
+        val hfpState = if (activeAudioDev != null) HfpCallState.AUDIO_ACTIVE else HfpCallState.IDLE
+        _snapshot.value = _snapshot.value.copy(
+            hfpState = hfpState,
+            hfpDeviceName = (activeAudioDev ?: devices.firstOrNull())?.let { it.name ?: it.address },
+            isHighResSuspendedForCall = hfpState == HfpCallState.AUDIO_ACTIVE
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun syncLeAudioSnapshotFromProxy() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            _snapshot.value = _snapshot.value.copy(
+                leAudioState = LeAudioState.UNSUPPORTED,
+                leAudioDeviceName = null
+            )
+            return
+        }
+        val proxy = leAudioProxy as? BluetoothLeAudio ?: run {
+            _snapshot.value = _snapshot.value.copy(
+                leAudioState = LeAudioState.DISCONNECTED,
+                leAudioDeviceName = null
+            )
+            return
+        }
+        val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
+        val first = devices.firstOrNull()
+        _snapshot.value = _snapshot.value.copy(
+            leAudioState = if (first != null) LeAudioState.CONNECTED else LeAudioState.DISCONNECTED,
+            leAudioDeviceName = first?.let { it.name ?: it.address }
+        )
+    }
+
+    private fun appendAuditRecord(record: CodecAuditRecord) {
+        auditLogs.addFirst(record)
+        while (auditLogs.size > 20) auditLogs.removeLast()
+        _snapshot.value = _snapshot.value.copy(negotiationAuditLogs = auditLogs.toList())
+    }
+
+    private fun appendHistory(event: String) {
+        val stamped = "${timeFormat.format(Date())}  $event"
+        historyEvents.addFirst(stamped)
+        while (historyEvents.size > 20) historyEvents.removeLast()
+        _snapshot.value = _snapshot.value.copy(connectionHistory = historyEvents.toList())
     }
 
     @SuppressLint("MissingPermission", "NewApi")
@@ -764,18 +1055,31 @@ class BluetoothCodecRepository(
         )
 
         val hasDump = AudioFlingerProbe.hasDumpPermission(context)
-        _snapshot.value = BluetoothAudioSnapshot(
+        val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
+        val isFixed = audioManager?.isVolumeFixed == true
+        val avrcpHint = when {
+            isFixed -> "固定电平输出（手机音量不可调）"
+            maxVol >= 100 -> "支持精细步进 (0..$maxVol，AVRCP 绝对音量)"
+            maxVol > 0 -> "标准音量步进 (0..$maxVol)"
+            else -> "未知"
+        }
+        val cur = _snapshot.value
+        _snapshot.value = cur.copy(
             connectionState = ConnectionState.CONNECTED,
             device = summary,
             activeCodec = activeInfo,
             deviceSupportedCodecs = capabilities,
             phoneSupportedCodecNames = localNames,
-            sourceTracks = if (hasDump) _snapshot.value.sourceTracks else emptyList(),
-            sourceSampleRateHz = if (hasDump) _snapshot.value.sourceSampleRateHz else null,
+            sourceTracks = if (hasDump) cur.sourceTracks else emptyList(),
+            sourceSampleRateHz = if (hasDump) cur.sourceSampleRateHz else null,
+            avrcpAbsoluteVolumeHint = avrcpHint,
+            spatializerStatus = audioFxManager?.querySpatializerStatus() ?: cur.spatializerStatus,
+            audioFxEngineName = audioFxManager?.activeEngineName?.value ?: cur.audioFxEngineName,
+            negotiationAuditLogs = auditLogs.toList(),
+            connectionHistory = historyEvents.toList(),
             hasDumpPermission = hasDump,
             hasRecordAudioPermission = PermissionHelper.hasRecordAudioPermission(context),
             hasUsageStatsPermission = PermissionHelper.hasUsageStatsPermission(context),
-            activeForegroundApp = _snapshot.value.activeForegroundApp,
             lastError = null,
             lastUpdatedAtMs = System.currentTimeMillis()
         )
@@ -855,6 +1159,18 @@ class BluetoothCodecRepository(
             },
             ContextCompat.RECEIVER_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            context,
+            hfpAndLeAudioReceiver,
+            IntentFilter().apply {
+                addAction(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED)
+                addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    addAction("android.bluetooth.action.LE_AUDIO_CONNECTION_STATE_CHANGED")
+                }
+            },
+            ContextCompat.RECEIVER_EXPORTED
+        )
     }
 
     private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
@@ -869,16 +1185,29 @@ class BluetoothCodecRepository(
     fun release() {
         autoSwitchJob?.cancel()
         pendingReadbackJob?.cancel()
+        callRestoreJob?.cancel()
+        volumeRampJob?.cancel()
         if (receiversRegistered) {
             runCatching { context.unregisterReceiver(bluetoothStateReceiver) }
             runCatching { context.unregisterReceiver(a2dpConnectionReceiver) }
             runCatching { context.unregisterReceiver(mediaAndBatteryReceiver) }
+            runCatching { context.unregisterReceiver(hfpAndLeAudioReceiver) }
             receiversRegistered = false
         }
         a2dpProxy?.let { proxy ->
             runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.A2DP, proxy) }
         }
+        headsetProxy?.let { proxy ->
+            runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HEADSET, proxy) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            leAudioProxy?.let { proxy ->
+                runCatching { bluetoothAdapter?.closeProfileProxy(BluetoothProfile.LE_AUDIO, proxy) }
+            }
+        }
         a2dpProxy = null
+        headsetProxy = null
+        leAudioProxy = null
         proxyRequested = false
     }
 }

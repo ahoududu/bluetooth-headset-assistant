@@ -1,0 +1,97 @@
+package com.bha.assistant.receiver
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.bha.assistant.BluetoothHeadsetAssistantApp
+import com.bha.assistant.bluetooth.CodecQuickPreset
+import com.bha.assistant.data.model.EqPreset
+import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * 供 Tasker / MacroDroid / 小米自动连招等外部自动化工具触发的广播接收器（受全局开关保护）。
+ */
+class ExternalCommandReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        if (action !in SUPPORTED_ACTIONS) return
+
+        val app = context.applicationContext as? BluetoothHeadsetAssistantApp ?: return
+        val pendingResult = goAsync()
+
+        CoroutineScope(Dispatchers.Main.immediate).launch {
+            try {
+                val settings = app.settingsRepository.getSettingsSnapshot()
+                if (!settings.externalControlEnabled) {
+                    return@launch
+                }
+
+                when (action) {
+                    ACTION_APPLY_PRESET -> {
+                        if (!PermissionHelper.hasBluetoothPermission(context)) return@launch
+                        val preset = parsePreset(intent.getStringExtra(EXTRA_PRESET)) ?: return@launch
+                        app.bluetoothRepository.initializeIfPermitted()
+                        delay(300L)
+                        app.bluetoothRepository.applyQuickPreset(preset, triggerSource = "外部广播")
+                    }
+                    ACTION_APPLY_DEVICE_RULE -> {
+                        if (!PermissionHelper.hasBluetoothPermission(context)) return@launch
+                        app.bluetoothRepository.initializeIfPermitted()
+                        delay(300L)
+                        val targetMac = intent.getStringExtra(EXTRA_MAC)
+                        if (!targetMac.isNullOrBlank()) {
+                            app.bluetoothRepository.selectActiveDevice(targetMac)
+                            delay(150L)
+                        }
+                        app.bluetoothRepository.executeSavedRuleNow()
+                    }
+                    ACTION_SET_EQ_PRESET -> {
+                        val eqPreset = parseEqPreset(intent.getStringExtra(EXTRA_EQ_PRESET)) ?: return@launch
+                        app.settingsRepository.updateAudioFxSettings { cur ->
+                            cur.copy(
+                                eqEnabled = true,
+                                eqPreset = eqPreset,
+                                customBandsDb = if (eqPreset == EqPreset.CUSTOM) cur.customBandsDb else eqPreset.bandsDb
+                            )
+                        }
+                        app.audioFxManager.applySettings(app.settingsRepository.getAudioFxSettingsSnapshot())
+                        app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                    }
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_APPLY_PRESET = "com.bha.assistant.action.APPLY_PRESET"
+        const val ACTION_APPLY_DEVICE_RULE = "com.bha.assistant.action.APPLY_DEVICE_RULE"
+        const val ACTION_SET_EQ_PRESET = "com.bha.assistant.action.SET_EQ_PRESET"
+
+        const val EXTRA_PRESET = "preset"
+        const val EXTRA_MAC = "mac"
+        const val EXTRA_EQ_PRESET = "eq_preset"
+
+        private val SUPPORTED_ACTIONS = setOf(
+            ACTION_APPLY_PRESET,
+            ACTION_APPLY_DEVICE_RULE,
+            ACTION_SET_EQ_PRESET
+        )
+
+        fun parsePreset(raw: String?): CodecQuickPreset? {
+            val norm = raw?.trim()?.uppercase() ?: return null
+            return CodecQuickPreset.entries.firstOrNull { it.name == norm }
+        }
+
+        fun parseEqPreset(raw: String?): EqPreset? {
+            val norm = raw?.trim()?.uppercase() ?: return null
+            return EqPreset.entries.firstOrNull { it.name == norm }
+        }
+    }
+}

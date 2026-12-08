@@ -5,6 +5,9 @@ import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
 import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerWidgetType
+import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.data.model.WidgetRefreshMode
+import com.bha.assistant.data.model.WidgetVisualizerStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -145,5 +148,22 @@ class VisualizerEngineTest {
         assertEquals(24, boostedHigh.size)
         assertTrue(boostedHigh.max() > 0.55f)
         assertTrue(boostedHigh.all { it in 0f..1f })
+    }
+
+    @Test
+    fun widgetVisualizerStylesAndRefreshModes_coverAllTenTypesAndSmoothIntervals() {
+        val mapped = WidgetVisualizerStyle.entries.map { it.toWidgetType() }.toSet()
+        assertEquals(VisualizerWidgetType.entries.toSet(), mapped)
+        assertEquals(10, WidgetVisualizerStyle.entries.size)
+        assertEquals(5, WidgetRefreshMode.entries.size)
+        assertEquals(4, StudioFpsMode.entries.size)
+        assertTrue(WidgetRefreshMode.ULTRA_30HZ.intervalMs <= 35L)
+        assertTrue(WidgetRefreshMode.HIGH_20HZ.intervalMs <= 50L)
+        assertTrue(StudioFpsMode.FPS_120.intervalMs <= 10L)
+
+        val alpha120 = AudioSpectrumMonitor.scaleAlphaForFps(0.36f, StudioFpsMode.FPS_120.intervalMs)
+        val alpha60 = AudioSpectrumMonitor.scaleAlphaForFps(0.36f, StudioFpsMode.FPS_60.intervalMs)
+        val alpha30 = AudioSpectrumMonitor.scaleAlphaForFps(0.36f, StudioFpsMode.FPS_30.intervalMs)
+        assertTrue(alpha120 < alpha60 && alpha60 < alpha30)
     }
 }

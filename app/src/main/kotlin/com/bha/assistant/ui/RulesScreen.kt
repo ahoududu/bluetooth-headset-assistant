@@ -63,6 +63,7 @@ import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.launch
@@ -474,6 +475,8 @@ private fun RuleCard(
                 add(String.format(Locale.ROOT, "延迟 %.1fs", rule.executionDelayMs / 1000f))
                 rule.targetVolumePercent?.let { add("音量 $it%") }
                 if (rule.twoStepSwitch) add("两步切换")
+                rule.eqPreset?.let { add("EQ: ${it.label}") }
+                if (rule.loudnessEnabled == true) add("响度增强")
             }.joinToString("  |  ")
             Text(
                 text = extras,
@@ -599,6 +602,8 @@ private fun EditAutoRuleDialog(
     var controlVolume by remember { mutableStateOf(rule.targetVolumePercent != null) }
     var volumePercent by remember { mutableFloatStateOf((rule.targetVolumePercent ?: 60).toFloat()) }
     var twoStep by remember { mutableStateOf(rule.twoStepSwitch) }
+    var selectedEqPreset by remember { mutableStateOf(rule.eqPreset) }
+    var forceLoudness by remember { mutableStateOf(rule.loudnessEnabled == true) }
 
     val cap = if (isSameConnectedDevice) {
         snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == selectedCodecType }
@@ -747,6 +752,30 @@ private fun EditAutoRuleDialog(
                     }
                     Switch(checked = twoStep, onCheckedChange = { twoStep = it })
                 }
+
+                Text("联动默认 EQ 预设", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedEqPreset == null,
+                        onClick = { selectedEqPreset = null },
+                        label = { Text("保持全局 EQ") }
+                    )
+                    EqPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = selectedEqPreset == preset,
+                            onClick = { selectedEqPreset = preset },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("连接时启用响度增强", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = forceLoudness, onCheckedChange = { forceLoudness = it })
+                }
             }
         },
         confirmButton = {
@@ -769,7 +798,9 @@ private fun EditAutoRuleDialog(
                             ),
                             executionDelayMs = delayMs,
                             targetVolumePercent = if (controlVolume) volumePercent.roundToInt() else null,
-                            twoStepSwitch = twoStep
+                            twoStepSwitch = twoStep,
+                            eqPreset = selectedEqPreset,
+                            loudnessEnabled = if (forceLoudness) true else null
                         )
                     )
                 }

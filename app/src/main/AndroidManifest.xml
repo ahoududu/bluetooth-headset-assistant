@@ -63,6 +63,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -81,6 +84,17 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".receiver.ExternalCommandReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.bha.assistant.action.APPLY_PRESET" />
+                <action android:name="com.bha.assistant.action.APPLY_DEVICE_RULE" />
+                <action android:name="com.bha.assistant.action.SET_EQ_PRESET" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".service.CodecQuickTileService"
             android:exported="true"
@@ -91,6 +105,31 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <!-- 蓝牙耳机状态小组件（4 种初始尺寸预设，均支持横竖自由缩放） -->
+        <receiver
+            android:name=".widget.HeadsetStatusMiniWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_headset_status_mini_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_headset_status_mini_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.HeadsetStatusBarWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_headset_status_bar_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_headset_status_bar_info" />
+        </receiver>
 
         <receiver
             android:name=".widget.HeadsetStatusWidgetProvider"
@@ -105,6 +144,43 @@
         </receiver>
 
         <receiver
+            android:name=".widget.HeadsetStatusLargeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_headset_status_large_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_headset_status_large_info" />
+        </receiver>
+
+        <!-- 全能可切换桌面频谱小组件（4 种尺寸配置） -->
+        <receiver
+            android:name=".widget.AudioVisualizerMiniWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_audio_visualizer_mini_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_audio_visualizer_mini_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AudioVisualizerBarWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_audio_visualizer_bar_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_audio_visualizer_bar_info" />
+        </receiver>
+
+        <receiver
             android:name=".widget.AudioVisualizerWidgetProvider"
             android:exported="true"
             android:label="@string/widget_audio_visualizer_name">
@@ -114,6 +190,139 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_audio_visualizer_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AudioVisualizerLargeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_audio_visualizer_large_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_audio_visualizer_large_info" />
+        </receiver>
+
+        <!-- 全面覆盖工作台 10 款独立桌面频谱/音频可视化小组件 -->
+        <receiver
+            android:name=".widget.SpectrumPeakWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_spectrum_peak_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_spectrum_peak_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MusicalSpectrumWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_musical_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_musical_spectrum_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MirrorWaveWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_mirror_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_mirror_wave_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.OscilloscopeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_oscilloscope_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_oscilloscope_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.LissajousPhaseWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_lissajous_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_lissajous_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SpectrogramWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_spectrogram_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_spectrogram_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.VuMeterWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_vu_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_vu_meter_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.RadialSpectrumWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_radial_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_radial_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.WaveEnvelopeWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_envelope_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_wave_envelope_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.AudioTelemetryWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_viz_telemetry_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_viz_telemetry_info" />
         </receiver>
     </application>
 

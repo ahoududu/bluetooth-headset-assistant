@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_dark_card_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -22,7 +22,7 @@
             android:maxLines="1"
             android:text="音频状态与频谱"
             android:textColor="#E2F1FA"
-            android:textSize="14sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -31,10 +31,10 @@
             android:layout_height="wrap_content"
             android:background="@drawable/widget_dark_badge_bg"
             android:paddingHorizontal="8dp"
-            android:paddingVertical="3dp"
+            android:paddingVertical="2dp"
             android:text="待机"
             android:textColor="#7DD3FC"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -42,7 +42,7 @@
         android:id="@+id/viz_widget_metrics"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="3dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="蓝牙采样率 / 音源采样率"
@@ -53,7 +53,7 @@
         android:id="@+id/viz_widget_image"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
         android:contentDescription="音频频谱波形"
         android:scaleType="fitXY" />
@@ -65,7 +65,7 @@
         android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="点击打开蓝牙耳机助手"
+        android:text="点击打开频谱工作台"
         android:textColor="#7DD3FC"
-        android:textSize="11sp" />
+        android:textSize="10.5sp" />
 </LinearLayout>

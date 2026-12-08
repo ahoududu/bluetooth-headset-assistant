@@ -92,6 +92,8 @@ import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerRenderStyle
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.delay
@@ -114,7 +116,8 @@ fun VisualizerStudioScreen(
     onRemoveModule: (String) -> Unit,
     onMoveModule: (String, Int) -> Unit,
     onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
-    onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette) -> Unit
+    onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode) -> Unit,
+    onCycleStudioFps: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -168,7 +171,7 @@ fun VisualizerStudioScreen(
         onDispose { session.stop() }
     }
 
-    LaunchedEffect(snapshot.hasRecordAudioPermission, demoPreview) {
+    LaunchedEffect(snapshot.hasRecordAudioPermission, demoPreview, workspaceConfig.studioFpsMode) {
         val globalSmoothBars = FloatArray(48) { 0.02f }
         val smoothedWave = FloatArray(96) { 0f }
         val perModBars = HashMap<String, FloatArray>()
@@ -185,6 +188,8 @@ fun VisualizerStudioScreen(
         }
 
         while (isActive) {
+            val frameIntervalMs = workspaceConfig.studioFpsMode.intervalMs
+            val dtScale = (frameIntervalMs / 16f).coerceIn(0.4f, 2.5f)
             val rawFrame = when {
                 demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t)
                 isLiveHardwareActive -> session.readFrame() ?: AudioVisualFrame(
@@ -208,8 +213,14 @@ fun VisualizerStudioScreen(
             val baseSmoothList = AudioSpectrumMonitor.smoothSpectrumBars(
                 previous = globalSmoothBars,
                 target = rawFrame.fftBars48,
-                attackAlpha = if (demoPreview) 0.7f else 0.36f,
-                decayAlpha = if (demoPreview) 0.4f else 0.14f
+                attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                    if (demoPreview) 0.7f else 0.36f,
+                    frameIntervalMs
+                ),
+                decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                    if (demoPreview) 0.4f else 0.14f,
+                    frameIntervalMs
+                )
             )
 
             // 更新各组件独立的平滑阻尼与峰值保持帽
@@ -226,18 +237,18 @@ fun VisualizerStudioScreen(
 
                 // smoothingFactor: 0.1(极速灵敏) .. 0.92(柔和慢落)
                 val s = mod.smoothingFactor.coerceIn(0.1f, 0.92f)
-                val attackAlpha = if (demoPreview) 0.72f else (1.0f - s * 0.72f).coerceIn(0.18f, 0.75f)
-                val decayAlpha = if (demoPreview) 0.45f else (0.36f - s * 0.30f).coerceIn(0.05f, 0.38f)
+                val baseAttack = if (demoPreview) 0.72f else (1.0f - s * 0.72f).coerceIn(0.18f, 0.75f)
+                val baseDecay = if (demoPreview) 0.45f else (0.36f - s * 0.30f).coerceIn(0.05f, 0.38f)
 
                 val smoothedForMod = AudioSpectrumMonitor.smoothSpectrumBars(
                     previous = arr,
                     target = rawFrame.fftBars48,
-                    attackAlpha = attackAlpha,
-                    decayAlpha = decayAlpha
+                    attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseAttack, frameIntervalMs),
+                    decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseDecay, frameIntervalMs)
                 )
 
-                val decayAccel = 0.0010f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f)
-                val maxVel = 0.022f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f)
+                val decayAccel = 0.0010f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
+                val maxVel = 0.022f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
                 for (i in 0 until 48) {
                     val v = smoothedForMod[i]
                     if (v >= capArr[i]) {
@@ -252,23 +263,25 @@ fun VisualizerStudioScreen(
                 moduleCapsState[mod.id] = capArr.toList()
             }
 
+            val waveAlpha = AudioSpectrumMonitor.scaleAlphaForFps(0.55f, frameIntervalMs)
             for (i in 0 until 96) {
                 val w = rawFrame.waveform.getOrElse(i) { 0f }
-                smoothedWave[i] = smoothedWave[i] * 0.45f + w * 0.55f
+                smoothedWave[i] = smoothedWave[i] * (1f - waveAlpha) + w * waveAlpha
             }
 
-            smoothedRms = if (rawFrame.rmsLevel > smoothedRms) {
-                smoothedRms * 0.78f + rawFrame.rmsLevel * 0.22f
-            } else {
-                smoothedRms * 0.91f + rawFrame.rmsLevel * 0.09f
-            }
+            val rmsAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
+                if (rawFrame.rmsLevel > smoothedRms) 0.22f else 0.09f,
+                frameIntervalMs
+            )
+            smoothedRms = smoothedRms * (1f - rmsAlpha) + rawFrame.rmsLevel * rmsAlpha
 
             currentFrame = rawFrame.copy(
                 fftBars48 = baseSmoothList,
                 waveform = smoothedWave.toList()
             )
 
-            if (frameCounter % 2 == 0) {
+            val historyStride = (2.0f / dtScale).roundToInt().coerceAtLeast(1)
+            if (frameCounter % historyStride == 0) {
                 historyFrames.add(baseSmoothList)
                 if (historyFrames.size > 72) historyFrames.removeAt(0)
                 envelopeHistory.add(rawFrame.peakLevel)
@@ -276,8 +289,8 @@ fun VisualizerStudioScreen(
             }
 
             frameCounter++
-            t += 0.016f
-            delay(16L)
+            t += frameIntervalMs / 1000f
+            delay(frameIntervalMs)
         }
     }
 
@@ -303,6 +316,8 @@ fun VisualizerStudioScreen(
                     demoPreview = demoPreview,
                     editLayoutMode = editLayoutMode,
                     desktopStyle = workspaceConfig.desktopWidgetStyle,
+                    desktopRefreshMode = workspaceConfig.desktopRefreshMode,
+                    studioFpsMode = workspaceConfig.studioFpsMode,
                     onToggleDemo = { demoPreview = it },
                     onToggleEditMode = { editLayoutMode = !editLayoutMode },
                     onEnterFullscreen = {
@@ -312,7 +327,8 @@ fun VisualizerStudioScreen(
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onApplyPreset = onApplyPreset,
                     onOpenAddModule = { showAddModuleSheet = true },
-                    onOpenDesktopSync = { showDesktopSyncDialog = true }
+                    onOpenDesktopSync = { showDesktopSyncDialog = true },
+                    onCycleStudioFps = onCycleStudioFps
                 )
             }
 
@@ -507,9 +523,10 @@ fun VisualizerStudioScreen(
         DesktopWidgetStyleDialog(
             currentStyle = workspaceConfig.desktopWidgetStyle,
             currentPalette = workspaceConfig.desktopWidgetPalette,
+            currentRefreshMode = workspaceConfig.desktopRefreshMode,
             onDismiss = { showDesktopSyncDialog = false },
-            onApply = { style, palette ->
-                onUpdateDesktopWidgetStyle(style, palette)
+            onApply = { style, palette, refreshMode ->
+                onUpdateDesktopWidgetStyle(style, palette, refreshMode)
                 showDesktopSyncDialog = false
             }
         )
@@ -547,13 +564,16 @@ private fun PinnedStudioControlBar(
     demoPreview: Boolean,
     editLayoutMode: Boolean,
     desktopStyle: WidgetVisualizerStyle,
+    desktopRefreshMode: WidgetRefreshMode,
+    studioFpsMode: StudioFpsMode,
     onToggleDemo: (Boolean) -> Unit,
     onToggleEditMode: () -> Unit,
     onEnterFullscreen: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onApplyPreset: (Int) -> Unit,
     onOpenAddModule: () -> Unit,
-    onOpenDesktopSync: () -> Unit
+    onOpenDesktopSync: () -> Unit,
+    onCycleStudioFps: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -585,8 +605,8 @@ private fun PinnedStudioControlBar(
                         Text("Foobar 可视化工作台", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = when {
-                                demoPreview -> "演示信号预览中（可随时切回真实音频）"
-                                hasRecordPerm -> "1024 点 dB 频谱 + 独立阻尼平滑 • 60fps"
+                                demoPreview -> "演示信号预览中 • ${studioFpsMode.shortLabel}"
+                                hasRecordPerm -> "1024 点 dB 频谱 + 独立阻尼平滑 • ${studioFpsMode.shortLabel}"
                                 else -> "未授录音权限（点击右侧开启或开演示信号调试）"
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -632,8 +652,13 @@ private fun PinnedStudioControlBar(
                 OutlinedButton(onClick = onOpenDesktopSync) {
                     Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("小组件: ${desktopStyle.label}")
+                    Text("桌面: ${desktopStyle.label} (${desktopRefreshMode.label})")
                 }
+                FilterChip(
+                    selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
+                    onClick = onCycleStudioFps,
+                    label = { Text("工作台: ${studioFpsMode.shortLabel}") }
+                )
                 FilterChip(selected = false, onClick = { onApplyPreset(0) }, label = { Text("Foobar 经典四联") })
                 FilterChip(selected = false, onClick = { onApplyPreset(1) }, label = { Text("母带全景(5组件)") })
                 FilterChip(selected = false, onClick = { onApplyPreset(2) }, label = { Text("Hi-Res 实验室") })
@@ -1226,22 +1251,27 @@ private fun EditVisualizerModuleSheetContent(
 private fun DesktopWidgetStyleDialog(
     currentStyle: WidgetVisualizerStyle,
     currentPalette: VisualizerPalette,
+    currentRefreshMode: WidgetRefreshMode,
     onDismiss: () -> Unit,
-    onApply: (WidgetVisualizerStyle, VisualizerPalette) -> Unit
+    onApply: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode) -> Unit
 ) {
     var style by remember { mutableStateOf(currentStyle) }
     var palette by remember { mutableStateOf(currentPalette) }
+    var refreshMode by remember { mutableStateOf(currentRefreshMode) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("同步系统桌面频谱小组件样式") },
+        title = { Text("同步系统桌面频谱小组件") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
-                    "选择桌面「蓝牙音频状态与频谱」小组件的绘制样式（也可直接在桌面点击小组件右上角徽章切换）：",
+                    "选择「全能频谱」桌面小组件的默认样式、全套桌面小组件配色与实时刷新率（也可在桌面添加全部 10 款独立频谱组件并自由拖拽尺寸）：",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Text("可视化样式", style = MaterialTheme.typography.labelMedium)
+                Text("可视化样式（全能频谱小组件）", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     WidgetVisualizerStyle.entries.forEach { s ->
                         FilterChip(
@@ -1261,10 +1291,20 @@ private fun DesktopWidgetStyleDialog(
                         )
                     }
                 }
+                Text("桌面频谱刷新率（仅亮屏且放歌时生效）", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WidgetRefreshMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = refreshMode == mode,
+                            onClick = { refreshMode = mode },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onApply(style, palette) }) { Text("同步到桌面") }
+            Button(onClick = { onApply(style, palette, refreshMode) }) { Text("同步到桌面") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

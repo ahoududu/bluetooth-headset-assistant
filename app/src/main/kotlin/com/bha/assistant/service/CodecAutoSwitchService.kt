@@ -17,11 +17,14 @@ import androidx.lifecycle.lifecycleScope
 import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.MainActivity
 import com.bha.assistant.R
-import com.bha.assistant.audio.AudioSpectrumMonitor
+import com.bha.assistant.audio.AudioVisualFrame
+import com.bha.assistant.audio.LiveVisualizerSession
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.ConnectionState
+import com.bha.assistant.data.model.VisualizerPalette
+import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
@@ -41,6 +44,9 @@ import kotlinx.coroutines.withContext
 class CodecAutoSwitchService : LifecycleService() {
 
     private lateinit var notificationManager: NotificationManager
+
+    @Volatile
+    private var lastLiveFrame: AudioVisualFrame? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -66,15 +72,24 @@ class CodecAutoSwitchService : LifecycleService() {
             repo.initializeIfPermitted()
         }
 
+        val powerManager = getSystemService(PowerManager::class.java)
+        val audioManager = getSystemService(AudioManager::class.java)
+
         lifecycleScope.launch {
             repo.snapshot.collect { snap ->
                 notificationManager.notify(NOTIFICATION_ID, buildStatusNotification(snap))
                 HeadsetStatusWidgetProvider.updateAll(this@CodecAutoSwitchService, snap)
-                if (!AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService) ||
-                    !snap.hasRecordAudioPermission ||
-                    snap.sourceSampleRateHz == null
-                ) {
-                    AudioVisualizerWidgetProvider.updateAll(this@CodecAutoSwitchService, snap, null)
+                if (AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)) {
+                    val activeFrame = if (snap.hasRecordAudioPermission &&
+                        audioManager?.isMusicActive == true &&
+                        powerManager?.isInteractive != false
+                    ) lastLiveFrame else null
+                    AudioVisualizerWidgetProvider.updateAll(
+                        context = this@CodecAutoSwitchService,
+                        snapshot = snap,
+                        frame = activeFrame,
+                        forceFull = true
+                    )
                 }
             }
         }
@@ -91,17 +106,15 @@ class CodecAutoSwitchService : LifecycleService() {
             }
         }
 
-        val powerManager = getSystemService(PowerManager::class.java)
-        val audioManager = getSystemService(AudioManager::class.java)
-
-        // 每 60 秒兜底刷新电量与状态；亮屏期间按需探测音源采样率、前台应用规则及桌面频谱小组件
+        // 低频状态轮询协程（1.5s）：音源采样率探测、前台应用识别与 60s 兜底电量刷新
         lifecycleScope.launch {
             var tick = 0
             while (isActive) {
                 val settings = app.settingsRepository.globalSettings.value
                 val isScreenOn = powerManager?.isInteractive != false
+                val hasVizWidgets = AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)
 
-                if (settings.adaptiveSamplingEnabled || AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)) {
+                if (settings.adaptiveSamplingEnabled || (isScreenOn && hasVizWidgets)) {
                     repo.probeSourceSampleRateAndAdaptIfEnabled()
                 }
 
@@ -117,26 +130,66 @@ class CodecAutoSwitchService : LifecycleService() {
                     }
                 }
 
-                if (isScreenOn &&
-                    AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService) &&
-                    PermissionHelper.hasRecordAudioPermission(this@CodecAutoSwitchService) &&
-                    audioManager?.isMusicActive == true
-                ) {
-                    val frame = withContext(Dispatchers.IO) {
-                        AudioSpectrumMonitor.captureSingleFrame(this@CodecAutoSwitchService)
-                    }
-                    AudioVisualizerWidgetProvider.updateAll(
-                        this@CodecAutoSwitchService,
-                        repo.snapshot.value,
-                        frame
-                    )
-                }
-
                 if (tick % 40 == 0 && repo.snapshot.value.connectionState == ConnectionState.CONNECTED) {
                     repo.refreshCodecStatus()
                 }
                 tick++
                 delay(1500L)
+            }
+        }
+
+        // 高频桌面频谱渲染协程：复用长连接 LiveVisualizerSession，在亮屏且音乐播放时以最高 30Hz 局部更新小组件
+        lifecycleScope.launch(Dispatchers.IO) {
+            val vizSession = LiveVisualizerSession(this@CodecAutoSwitchService)
+            var wasStreaming = false
+            var liveTick = 0
+            try {
+                while (isActive) {
+                    val isScreenOn = powerManager?.isInteractive != false
+                    val hasVizWidgets = AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)
+                    val hasRecordPerm = PermissionHelper.hasRecordAudioPermission(this@CodecAutoSwitchService)
+                    val isPlaying = audioManager?.isMusicActive == true
+
+                    if (isScreenOn && hasVizWidgets && hasRecordPerm && isPlaying) {
+                        val started = vizSession.start()
+                        val frame = if (started) vizSession.readFrame() else null
+                        if (frame != null) {
+                            lastLiveFrame = frame
+                            wasStreaming = true
+                            val forceFull = (liveTick % 40 == 0)
+                            liveTick++
+                            AudioVisualizerWidgetProvider.updateAll(
+                                context = this@CodecAutoSwitchService,
+                                snapshot = repo.snapshot.value,
+                                frame = frame,
+                                forceFull = forceFull
+                            )
+                        }
+                        val interval = app.settingsRepository.visualizerConfig.value
+                            .desktopRefreshMode.intervalMs.coerceIn(30L, 1000L)
+                        delay(interval)
+                    } else {
+                        if (wasStreaming) {
+                            wasStreaming = false
+                            liveTick = 0
+                            lastLiveFrame = null
+                            vizSession.stop()
+                            if (hasVizWidgets) {
+                                AudioVisualizerWidgetProvider.updateAll(
+                                    context = this@CodecAutoSwitchService,
+                                    snapshot = repo.snapshot.value,
+                                    frame = null,
+                                    forceFull = true
+                                )
+                            }
+                        } else {
+                            vizSession.stop()
+                        }
+                        delay(if (isScreenOn && hasVizWidgets) 320L else 1200L)
+                    }
+                }
+            } finally {
+                vizSession.stop()
             }
         }
     }
@@ -185,11 +238,57 @@ class CodecAutoSwitchService : LifecycleService() {
                         cur.copy(desktopWidgetStyle = styles[nextIdx])
                     }
                     AudioVisualizerWidgetProvider.updateAll(
-                        this@CodecAutoSwitchService,
-                        app.bluetoothRepository.snapshot.value,
-                        null
+                        context = this@CodecAutoSwitchService,
+                        snapshot = app.bluetoothRepository.snapshot.value,
+                        frame = null,
+                        forceFull = true
                     )
                 }
+            }
+            ACTION_WIDGET_CYCLE_VIZ_PALETTE -> {
+                lifecycleScope.launch {
+                    val palettes = VisualizerPalette.entries
+                    app.settingsRepository.updateVisualizerConfig { cur ->
+                        val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
+                        cur.copy(desktopWidgetPalette = palettes[nextIdx])
+                    }
+                    AudioVisualizerWidgetProvider.updateAll(
+                        context = this@CodecAutoSwitchService,
+                        snapshot = app.bluetoothRepository.snapshot.value,
+                        frame = null,
+                        forceFull = true
+                    )
+                }
+            }
+            ACTION_WIDGET_CYCLE_REFRESH_MODE -> {
+                lifecycleScope.launch {
+                    val modes = WidgetRefreshMode.entries
+                    var nextMode = WidgetRefreshMode.HIGH_20HZ
+                    app.settingsRepository.updateVisualizerConfig { cur ->
+                        val nextIdx = (modes.indexOf(cur.desktopRefreshMode) + 1) % modes.size
+                        nextMode = modes[nextIdx]
+                        cur.copy(desktopRefreshMode = nextMode)
+                    }
+                    Toast.makeText(
+                        this@CodecAutoSwitchService,
+                        "桌面频谱刷新率：${nextMode.label}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    AudioVisualizerWidgetProvider.updateAll(
+                        context = this@CodecAutoSwitchService,
+                        snapshot = app.bluetoothRepository.snapshot.value,
+                        frame = null,
+                        forceFull = true
+                    )
+                }
+            }
+            ACTION_WIDGET_VOL_DOWN -> {
+                val cur = app.bluetoothRepository.snapshot.value.device?.mediaVolumePercent ?: 50
+                app.bluetoothRepository.setMediaVolumePercent((cur - 8).coerceAtLeast(0))
+            }
+            ACTION_WIDGET_VOL_UP -> {
+                val cur = app.bluetoothRepository.snapshot.value.device?.mediaVolumePercent ?: 50
+                app.bluetoothRepository.setMediaVolumePercent((cur + 8).coerceAtMost(100))
             }
         }
         return START_STICKY
@@ -296,6 +395,10 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_PRESET_LOW_LATENCY = "com.bha.assistant.ACTION_WIDGET_PRESET_LOW_LATENCY"
         const val ACTION_WIDGET_SAFE_FALLBACK = "com.bha.assistant.ACTION_WIDGET_SAFE_FALLBACK"
         const val ACTION_WIDGET_CYCLE_VIZ_STYLE = "com.bha.assistant.ACTION_WIDGET_CYCLE_VIZ_STYLE"
+        const val ACTION_WIDGET_CYCLE_VIZ_PALETTE = "com.bha.assistant.ACTION_WIDGET_CYCLE_VIZ_PALETTE"
+        const val ACTION_WIDGET_CYCLE_REFRESH_MODE = "com.bha.assistant.ACTION_WIDGET_CYCLE_REFRESH_MODE"
+        const val ACTION_WIDGET_VOL_DOWN = "com.bha.assistant.ACTION_WIDGET_VOL_DOWN"
+        const val ACTION_WIDGET_VOL_UP = "com.bha.assistant.ACTION_WIDGET_VOL_UP"
 
         fun start(context: Context) {
             val intent = Intent(context, CodecAutoSwitchService::class.java)

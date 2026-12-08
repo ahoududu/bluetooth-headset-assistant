@@ -13,7 +13,7 @@ import android.os.Build
  */
 object BluetoothReflection {
 
-    @SuppressLint("DiscouragedPrivateApi")
+    @SuppressLint("DiscouragedPrivateApi", "NewApi")
     fun getCodecStatus(a2dp: BluetoothA2dp?, device: BluetoothDevice?): BluetoothCodecStatus? {
         if (a2dp == null || device == null) return null
         return try {
@@ -26,7 +26,7 @@ object BluetoothReflection {
         }
     }
 
-    @SuppressLint("DiscouragedPrivateApi")
+    @SuppressLint("DiscouragedPrivateApi", "NewApi")
     private fun invokeDeclaredGetCodecStatus(
         a2dp: BluetoothA2dp,
         device: BluetoothDevice
@@ -36,7 +36,7 @@ object BluetoothReflection {
         return method.invoke(a2dp, device) as? BluetoothCodecStatus
     }
 
-    @SuppressLint("DiscouragedPrivateApi")
+    @SuppressLint("DiscouragedPrivateApi", "NewApi")
     fun setCodecConfigPreference(
         a2dp: BluetoothA2dp?,
         device: BluetoothDevice?,
@@ -57,7 +57,7 @@ object BluetoothReflection {
         }
     }
 
-    @SuppressLint("DiscouragedPrivateApi")
+    @SuppressLint("DiscouragedPrivateApi", "NewApi")
     private fun invokeDeclaredSetCodecConfig(
         a2dp: BluetoothA2dp,
         device: BluetoothDevice,
@@ -98,7 +98,7 @@ object BluetoothReflection {
      * - Android 13 (API 33)+ 使用公开 BluetoothCodecConfig.Builder；
      * - Android 10–12 (API 29–32) 通过反射 Builder 或 9 参数构造器兼容。
      */
-    @SuppressLint("NewApi", "PrivateApi")
+    @SuppressLint("NewApi", "PrivateApi", "WrongConstant")
     fun buildCodecConfig(
         codecType: Int,
         sampleRate: Int,

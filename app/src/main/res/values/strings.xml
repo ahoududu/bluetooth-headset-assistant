@@ -3,8 +3,50 @@
     <string name="service_channel_name">蓝牙耳机助手后台服务</string>
     <string name="service_alert_channel_name">服务恢复提醒</string>
     <string name="qs_tile_label">蓝牙编码助手</string>
-    <string name="widget_headset_status_name">蓝牙耳机状态与快切</string>
-    <string name="widget_headset_status_desc">显示已连接蓝牙耳机电量与编码参数，并一键切换 Hi-Res / 低延迟 / 自动规则</string>
-    <string name="widget_audio_visualizer_name">蓝牙音频状态与频谱</string>
-    <string name="widget_audio_visualizer_desc">显示蓝牙编码、音源采样率及实时/静态音频频谱波形</string>
+
+    <string name="widget_headset_status_mini_name">耳机状态 · 迷你 (2×1)</string>
+    <string name="widget_headset_status_mini_desc">紧凑展示耳机电量、当前编码与规则/刷新按键，适合节省桌面空间</string>
+    <string name="widget_headset_status_bar_name">耳机状态 · 横条 (4×1)</string>
+    <string name="widget_headset_status_bar_desc">单行紧凑横条展示设备与编码，右侧提供 Hi-Res / 低延迟 / 规则 / 刷新快切</string>
+    <string name="widget_headset_status_name">耳机状态 · 标准 (4×2)</string>
+    <string name="widget_headset_status_desc">展示电量、编码、采样/档位/音量胶囊参数，支持一键切换预设，可拖拽缩放</string>
+    <string name="widget_headset_status_large_name">耳机状态 · 控制台 (4×3)</string>
+    <string name="widget_headset_status_large_desc">完整 6 格音频参数看板（含音源/SRC 与音量调节），附带全部快捷控制按键</string>
+
+    <string name="widget_audio_visualizer_mini_name">全能频谱 · 迷你 (2×1)</string>
+    <string name="widget_audio_visualizer_mini_desc">小巧桌面频谱条，支持点击徽章切换全部 10 款可视化样式</string>
+    <string name="widget_audio_visualizer_bar_name">全能频谱 · 横条 (4×1)</string>
+    <string name="widget_audio_visualizer_bar_desc">单行宽幅桌面频谱横条，实时展示编码与波形，点击徽章切样式</string>
+    <string name="widget_audio_visualizer_name">全能频谱 · 标准 (4×2)</string>
+    <string name="widget_audio_visualizer_desc">实时显示蓝牙编码、音源采样率及可切换的 10 款桌面音频可视化样式</string>
+    <string name="widget_audio_visualizer_large_name">全能频谱 · 大屏工作台 (4×3)</string>
+    <string name="widget_audio_visualizer_large_desc">大尺寸高清可视化与控制条，支持在桌面直接切样式、换配色、调刷新率</string>
+
+    <string name="widget_viz_spectrum_peak_name">经典对数频谱仪 (4×2)</string>
+    <string name="widget_viz_spectrum_peak_desc">对数频段渐变频谱柱 + 重力峰值保持帽，支持自由拖拽改变大小</string>
+    <string name="widget_viz_musical_name">音阶和声频谱 (4×2)</string>
+    <string name="widget_viz_musical_desc">按乐音音阶分布展示能量与主音高亮，支持自由缩放</string>
+    <string name="widget_viz_mirror_name">镜像律动声波 (4×1)</string>
+    <string name="widget_viz_mirror_desc">上下中心对称镜像动态声波柱，紧凑省空间且可拉大展示</string>
+    <string name="widget_viz_oscilloscope_name">迟滞锁相示波器 (4×2)</string>
+    <string name="widget_viz_oscilloscope_desc">零交叉锁相触发的实时时域荧光波形示波器，支持自由缩放</string>
+    <string name="widget_viz_lissajous_name">李萨如相位仪 (2×2)</string>
+    <string name="widget_viz_lissajous_desc">方形极坐标 X-Y 相位声场轨迹仪，支持拉伸为更大方框</string>
+    <string name="widget_viz_spectrogram_name">频谱瀑布热力图 (4×2)</string>
+    <string name="widget_viz_spectrogram_desc">时间 × 频率动态热力瀑布图，直观观察全频段能量随时间变化</string>
+    <string name="widget_viz_vu_name">模拟指针 VU 表 (2×2)</string>
+    <string name="widget_viz_vu_desc">古典机械阻尼指针表盘 + dBFS 读数与分段 LED 电平条</string>
+    <string name="widget_viz_radial_name">环形雷达频谱 (2×2)</string>
+    <string name="widget_viz_radial_desc">360° 径向辐射频谱与中心低频呼吸脉冲光环，方形桌面美学</string>
+    <string name="widget_viz_envelope_name">滚动波形包络 (4×1)</string>
+    <string name="widget_viz_envelope_desc">从右向左滚动记录音乐动态峰值包络，轻量横条也可拉大</string>
+    <string name="widget_viz_telemetry_name">编码与多音源看板 (4×2)</string>
+    <string name="widget_viz_telemetry_desc">实时联动展示当前编码、SRC 状态、活跃音源采样率与 dBFS 电平条</string>
+
+    <string name="shortcut_hires_short">Hi-Res 音质</string>
+    <string name="shortcut_hires_long">一键切换 Hi-Res 高解析编码</string>
+    <string name="shortcut_low_latency_short">游戏低延迟</string>
+    <string name="shortcut_low_latency_long">一键切换低延迟模式</string>
+    <string name="shortcut_visualizer_short">频谱工作台</string>
+    <string name="shortcut_visualizer_long">直接打开 Foobar 频谱工作台</string>
 </resources>

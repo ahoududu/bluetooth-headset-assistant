@@ -117,6 +117,15 @@ object AudioSpectrumMonitor {
     }
 
     /**
+     * 按实际帧间隔（ms）对 60Hz 基准平滑系数做时间步长补偿，确保 30/60/90/120 FPS 下动画手感一致。
+     */
+    fun scaleAlphaForFps(baseAlphaAt60Fps: Float, intervalMs: Long): Float {
+        val alpha = baseAlphaAt60Fps.coerceIn(0.01f, 0.99f)
+        val dtRatio = (intervalMs.coerceIn(4L, 100L) / 16.0).coerceIn(0.35, 3.0)
+        return (1.0 - (1.0 - alpha).pow(dtRatio)).toFloat().coerceIn(0.02f, 0.95f)
+    }
+
+    /**
      * 对连续两帧频谱执行非对称攻防平滑（上冲适度响应，下落柔和阻尼），消除帧间剧烈闪烁。
      */
     fun smoothSpectrumBars(

@@ -6,12 +6,16 @@ import android.bluetooth.BluetoothDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bha.assistant.BluetoothHeadsetAssistantApp
+import com.bha.assistant.audio.TestSignalType
+import com.bha.assistant.audio.TestToneState
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.AppCodecProfile
+import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
@@ -19,6 +23,8 @@ import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.AppUsageMonitor
@@ -40,12 +46,17 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as BluetoothHeadsetAssistantApp
     private val bluetoothRepo = app.bluetoothRepository
     private val settingsRepo = app.settingsRepository
+    private val audioFxManager = app.audioFxManager
+    private val testToneGenerator = app.testToneGenerator
 
     val snapshot: StateFlow<BluetoothAudioSnapshot> = bluetoothRepo.snapshot
     val rules: StateFlow<List<DeviceAutoRule>> = settingsRepo.deviceRules
     val appProfiles: StateFlow<List<AppCodecProfile>> = settingsRepo.appProfiles
     val settings: StateFlow<GlobalSettings> = settingsRepo.globalSettings
     val visualizerConfig: StateFlow<VisualizerWorkspaceConfig> = settingsRepo.visualizerConfig
+    val audioFxSettings: StateFlow<AudioFxSettings> = settingsRepo.audioFxSettings
+    val audioFxError: StateFlow<String?> = audioFxManager.lastFxError
+    val testToneState: StateFlow<TestToneState> = testToneGenerator.state
     val statusMessages: SharedFlow<String> = bluetoothRepo.statusMessages
     val pendingCdmAssociation: SharedFlow<BluetoothDevice> = bluetoothRepo.pendingCdmAssociation
 
@@ -243,7 +254,9 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun saveRuleFromCurrentOrDraft(
         executionDelayMs: Long,
         targetVolumePercent: Int?,
-        twoStepSwitch: Boolean
+        twoStepSwitch: Boolean,
+        eqPreset: EqPreset? = null,
+        loudnessEnabled: Boolean? = null
     ) {
         val snap = snapshot.value
         val dev = snap.device ?: return
@@ -275,7 +288,9 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             ),
             executionDelayMs = executionDelayMs,
             targetVolumePercent = targetVolumePercent,
-            twoStepSwitch = twoStepSwitch
+            twoStepSwitch = twoStepSwitch,
+            eqPreset = eqPreset,
+            loudnessEnabled = loudnessEnabled
         )
         viewModelScope.launch {
             settingsRepo.upsertRule(rule)
@@ -447,20 +462,90 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings) {
+        viewModelScope.launch {
+            settingsRepo.updateAudioFxSettings(transform)
+            val updated = settingsRepo.getAudioFxSettingsSnapshot()
+            audioFxManager.applySettings(updated)
+            bluetoothRepo.syncAudioFxAndSpatializerState()
+        }
+    }
+
+    fun startTestTone(
+        signalType: TestSignalType,
+        sampleRateHz: Int,
+        bitDepth: Int,
+        gain: Float
+    ) {
+        testToneGenerator.start(signalType, sampleRateHz, bitDepth, gain)
+    }
+
+    fun updateTestToneGain(gain: Float) {
+        testToneGenerator.updateGain(gain)
+    }
+
+    fun stopTestTone() {
+        testToneGenerator.stop()
+    }
+
+    fun playCalibrationBeep() {
+        testToneGenerator.playCalibrationBeep()
+    }
+
+    fun resetAudioRoutingSafely() {
+        bluetoothRepo.resetAudioRoutingSafely()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        testToneGenerator.stop()
+    }
+
     fun updateDesktopWidgetStyle(
         style: WidgetVisualizerStyle,
-        palette: VisualizerPalette
+        palette: VisualizerPalette,
+        refreshMode: WidgetRefreshMode = visualizerConfig.value.desktopRefreshMode
     ) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig {
-                it.copy(desktopWidgetStyle = style, desktopWidgetPalette = palette)
+                it.copy(
+                    desktopWidgetStyle = style,
+                    desktopWidgetPalette = palette,
+                    desktopRefreshMode = refreshMode
+                )
             }
             AudioVisualizerWidgetProvider.updateAll(
                 context = getApplication(),
                 snapshot = snapshot.value,
-                frame = null
+                frame = null,
+                forceFull = true
             )
-            bluetoothRepo.emitStatusMessage("已同步桌面频谱小组件样式：${style.label}")
+            bluetoothRepo.emitStatusMessage("已同步桌面频谱设置：${style.label} · ${refreshMode.label}")
+        }
+    }
+
+    fun updateVisualizerRefreshSettings(
+        desktopRefreshMode: WidgetRefreshMode? = null,
+        studioFpsMode: StudioFpsMode? = null
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(
+                    desktopRefreshMode = desktopRefreshMode ?: cur.desktopRefreshMode,
+                    studioFpsMode = studioFpsMode ?: cur.studioFpsMode
+                )
+            }
+            if (desktopRefreshMode != null) {
+                AudioVisualizerWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    frame = null,
+                    forceFull = true
+                )
+                bluetoothRepo.emitStatusMessage("桌面频谱刷新率已调整为：${desktopRefreshMode.label}")
+            } else if (studioFpsMode != null) {
+                bluetoothRepo.emitStatusMessage("频谱工作台帧率已调整为：${studioFpsMode.label}")
+            }
         }
     }
 }
