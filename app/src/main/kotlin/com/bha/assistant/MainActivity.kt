@@ -41,7 +41,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.bha.assistant.bluetooth.CodecQuickPreset
@@ -59,12 +63,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class MainTab(val title: String) {
-    DASHBOARD("状态与切换"),
-    VISUALIZER("频谱工作台"),
-    AUDIO_LAB("调音与自测"),
-    RULES("自动规则"),
-    SETTINGS("设置与诊断")
+private enum class MainTab(val title: String, val compactTitle: String) {
+    DASHBOARD("状态与切换", "状态"),
+    VISUALIZER("频谱工作台", "频谱"),
+    AUDIO_LAB("调音与自测", "调音"),
+    RULES("自动规则", "规则"),
+    SETTINGS("设置与诊断", "设置")
 }
 
 private const val ACTION_SHORTCUT_HIRES = "com.bha.assistant.SHORTCUT_HIRES"
@@ -346,36 +350,74 @@ private fun BluetoothHeadsetAssistantRoot(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (!(currentTab == MainTab.VISUALIZER && isVisualizerFullscreen)) {
+                val containerPx = LocalWindowInfo.current.containerSize.width
+                val containerWidthDp = with(LocalDensity.current) { containerPx.toDp() }
+                val isCompactNav = containerWidthDp < 600.dp
                 NavigationBar {
                     NavigationBarItem(
                         selected = currentTab == MainTab.DASHBOARD,
                         onClick = { currentTab = MainTab.DASHBOARD },
                         icon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
-                        label = { Text(MainTab.DASHBOARD.title) }
+                        label = {
+                            Text(
+                                text = if (isCompactNav) MainTab.DASHBOARD.compactTitle else MainTab.DASHBOARD.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                     NavigationBarItem(
                         selected = currentTab == MainTab.VISUALIZER,
                         onClick = { currentTab = MainTab.VISUALIZER },
                         icon = { Icon(Icons.Rounded.GraphicEq, contentDescription = null) },
-                        label = { Text(MainTab.VISUALIZER.title) }
+                        label = {
+                            Text(
+                                text = if (isCompactNav) MainTab.VISUALIZER.compactTitle else MainTab.VISUALIZER.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                     NavigationBarItem(
                         selected = currentTab == MainTab.AUDIO_LAB,
                         onClick = { currentTab = MainTab.AUDIO_LAB },
                         icon = { Icon(Icons.Rounded.Equalizer, contentDescription = null) },
-                        label = { Text(MainTab.AUDIO_LAB.title) }
+                        label = {
+                            Text(
+                                text = if (isCompactNav) MainTab.AUDIO_LAB.compactTitle else MainTab.AUDIO_LAB.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                     NavigationBarItem(
                         selected = currentTab == MainTab.RULES,
                         onClick = { currentTab = MainTab.RULES },
                         icon = { Icon(Icons.Rounded.AutoMode, contentDescription = null) },
-                        label = { Text(MainTab.RULES.title) }
+                        label = {
+                            Text(
+                                text = if (isCompactNav) MainTab.RULES.compactTitle else MainTab.RULES.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                     NavigationBarItem(
                         selected = currentTab == MainTab.SETTINGS,
                         onClick = { currentTab = MainTab.SETTINGS },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        label = { Text(MainTab.SETTINGS.title) }
+                        label = {
+                            Text(
+                                text = if (isCompactNav) MainTab.SETTINGS.compactTitle else MainTab.SETTINGS.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }

@@ -56,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecTranslator
@@ -186,14 +187,15 @@ fun RulesScreen(
                     containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                 )
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.padding(end = 8.dp)) {
                         Text(
                             text = "已连接：${dev.name}",
                             style = MaterialTheme.typography.titleMedium
@@ -238,7 +240,7 @@ fun RulesScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("配置设备规则")
+                        Text("配置设备规则", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -286,10 +288,11 @@ fun RulesScreen(
         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
         // 按前台应用自动切换（UsageStats）
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -328,7 +331,7 @@ fun RulesScreen(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("添加应用规则")
+                Text("添加应用规则", maxLines = 1, softWrap = false)
             }
         }
 
@@ -760,7 +763,11 @@ private fun EditAutoRuleDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("连接后设定媒体音量", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "连接后设定媒体音量",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Switch(checked = controlVolume, onCheckedChange = { controlVolume = it })
                 }
                 if (controlVolume) {
@@ -777,7 +784,10 @@ private fun EditAutoRuleDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("两步切换 (防回退)", style = MaterialTheme.typography.bodyMedium)
                         HelpInfoButton(topic = CodecHelpTopics.twoStepSwitch)
                     }

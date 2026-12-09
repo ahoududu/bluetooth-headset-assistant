@@ -1,24 +1,39 @@
 # 蓝牙耳机助手（BluetoothHeadsetAssistant）
 
-一款纯 Kotlin + Jetpack Compose（Material 3）编写的 Android 蓝牙 A2DP 编解码器监控、切换、AudioFX 调音自测与 Foobar 风格音频可视化助手（包名：`com.bha.assistant`）。支持 Android 10–16+（`minSdk = 29`，`targetSdk = 36`，`compileSdk = 36`），在 Android 13/14+ 上通过 `CompanionDeviceManager` **免 Root** 获取蓝牙编码控制授权。
+一款纯 Kotlin + Jetpack Compose（Material 3）编写的 Android 蓝牙 A2DP 编解码器监控、切换、AudioFX 调音自测与 Foobar 风格音频可视化助手（包名：`com.bha.assistant`）。支持 Android 10–16+（`minSdk = 29`，`targetSdk = 36`，`compileSdk = 36`），在 Android 13/14+ 上通过 `CompanionDeviceManager` **免 Root** 获取蓝牙编码控制授权，全面适配手机竖屏（含 `369dp` 窄屏）与平板横屏双栏界面。
 
-> 底层原理与系统架构详情请参阅：[docs/蓝牙编解码器实现原理与开发方案.md](./docs/蓝牙编解码器实现原理与开发方案.md)
+- 安装包下载：[GitHub Releases](https://github.com/ahoududu/bluetooth-headset-assistant/releases)
+- 底层原理与系统架构：[docs/蓝牙编解码器实现原理与开发方案.md](./docs/蓝牙编解码器实现原理与开发方案.md)
 
 ---
 
-## 实机界面预览（Xiaomi Pad 实测截图）
+## 实机界面预览
+
+### 手机端（Xiaomi 15 · `369dp` 窄屏实测）
+
+针对窄屏手机自适应收紧顶部控件与底部导航（`状态 / 频谱 / 调音 / 规则 / 设置`），工作台默认收起预设抽屉以保留最大可视化画布面积，并支持一键全屏悬浮 HUD：
+
+| 状态与切换（编码详情 / SRC 探测） | Foobar 工作台（折叠单行顶栏） | 工作台全屏模式（悬浮 HUD） |
+| :---: | :---: | :---: |
+| <img src="./docs/screenshots/phone/01-dashboard.png" width="240" alt="手机端状态与切换" /> | <img src="./docs/screenshots/phone/02-visualizer-studio.png" width="240" alt="手机端频谱工作台" /> | <img src="./docs/screenshots/phone/02b-visualizer-fullscreen.png" width="240" alt="手机端工作台全屏 HUD" /> |
+
+| 调音与自测实验室 | 自动规则与备份 | 设置与全链路诊断 |
+| :---: | :---: | :---: |
+| <img src="./docs/screenshots/phone/03-audio-lab.png" width="240" alt="手机端调音与自测" /> | <img src="./docs/screenshots/phone/04-rules.png" width="240" alt="手机端自动规则" /> | <img src="./docs/screenshots/phone/05-settings.png" width="240" alt="手机端设置与诊断" /> |
+
+### 平板端（Xiaomi Pad 大屏双栏）
 
 | 状态与切换（双栏控制台 / SRC 源码匹配） | Foobar 可视化工作台（10 款模块 / 90–120 FPS） |
 | :---: | :---: |
-| ![状态与切换](./docs/screenshots/01-dashboard.png) | ![Foobar 可视化工作台](./docs/screenshots/02-visualizer-studio.png) |
+| ![平板端状态与切换](./docs/screenshots/01-dashboard.png) | ![平板端 Foobar 可视化工作台](./docs/screenshots/02-visualizer-studio.png) |
 
 | 调音与自测实验室（AudioFX EQ / 高解析测试音 / 延迟校准） | 自动规则与备份（设备规则 / 应用规则 / JSON 导入导出） |
 | :---: | :---: |
-| ![调音与自测](./docs/screenshots/03-audio-lab.png) | ![自动规则](./docs/screenshots/04-rules.png) |
+| ![平板端调音与自测](./docs/screenshots/03-audio-lab.png) | ![平板端自动规则](./docs/screenshots/04-rules.png) |
 
 | 设置、刷新率调节与全链路诊断 |
 | :---: |
-| ![设置与诊断](./docs/screenshots/05-settings.png) |
+| ![平板端设置与诊断](./docs/screenshots/05-settings.png) |
 
 ---
 
@@ -27,39 +42,64 @@
 ### 1. 蓝牙音频状态读取与全链路感知
 - **设备与链路信息**：实时展示已连接耳机名称、MAC 地址、伴侣设备关联（CDM）状态、耳机电量、媒体音量（支持滑块调节），支持多设备同时连接时切换活跃设备。
 - **生效编解码器详情**：解析当前 A2DP 链路生效的编码格式（兼容标准与 OEM 扩展编码，如 `SBC`、`AAC`、`aptX`、`aptX HD`、`aptX Adaptive`、`LDAC`、`LHDC V2/V3/V5`、`LC3`）、采样率、位深、声道模式，以及 `LDAC` 比特率档位 / `LHDC` 音质（Option 1–10，兼容高位扩展位）与延迟档位。
-- **HFP 通话与 LE Audio 感知**：监听通话/语音会议链路状态，在高清编码暂挂时提示并在通话结束后自动校验恢复；支持 Android 13+ LE Audio / LC3 链路状态展示。
-- **协商审计日志与异常重置**：记录下发请求 vs `200ms` 回读实际协商结果，标记固件降级或回退；提供「异常无声重置」安全路由恢复入口。
+- **HFP 通话与 LE Audio 感知**：绑定 `BluetoothProfile.HEADSET` 监听通话/语音会议链路状态，高清编码暂挂时自动提示并在通话结束后复核恢复；在 Android 13+ 支持 `BluetoothProfile.LE_AUDIO` / `LC3` 链路信息展示。
+- **协商审计日志与异常重置**：记录下发请求 vs `200ms` 回读实际协商结果，高亮标记耳机固件降级或回退；出现蓝牙异常无声时可一键触发「异常无声重置」安全路由恢复。
 
-### 2. 编解码器控制、快捷预设与免 Root 授权
-- **单点即切 / 组合编辑**：支持点击单参数立即生效，或组合编辑编码、采样率、位深、声道与 LDAC/LHDC 扩展档位后一次性合并下发；提供 **Hi-Res 音质 / 通勤稳连 / 游戏低延迟 / 安全默认 48kHz** 一键预设。
+### 2. 编解码器控制、场景预设与免 Root 授权
+- **单点即切 / 组合编辑**：支持点击单参数立即生效，或组合编辑编码、采样率、位深、声道与 LDAC/LHDC 扩展档位后一次性合并下发；**场景预设与安全恢复**支持 **Hi-Res 音质 / 通勤稳连 / 游戏低延迟 / 安全默认 48kHz** 一键切换，并基于当前生效配置动态高亮对应命中预设。
 - **兼容性策略**：
   - **Alternative Method（非零参数回填）**：仅改单一参数时保留同编码现行参数，避免部分 ROM 忽略默认值 `0`。
   - **防重复下发**：比对目标配置与当前生效配置（兼容 LHDC 高位掩码），一致时跳过下发避免音频断流。
-  - **200ms 延迟回读校验**：下发后异步回读协议栈真实生效状态。
+  - **状态对账**：由 `CodecViewModel` 统一托管切换及 `200ms`/`350ms` 延迟回读对账，并监听 `CODEC_CONFIG_CHANGED` 广播实时同步按钮选中状态。
 - **免 Root 伴侣设备授权（Android 13/14+）**：内置 `CompanionDeviceManager` 关联弹窗引导，无需 Root 即可读写系统蓝牙编码配置。
 
 ### 3. 多音源采样率探测与自适应（可选 `DUMP` 权限）
 - 通过 ADB 授予 `android.permission.DUMP` 后，解析 `media.audio_flinger` 蓝牙 A2DP 活跃输出线程：
-  - 列出所有活跃音轨的应用名称、采样率及播放/暂停/静音状态（`S=A` 有声音轨优先），对比蓝牙输出采样率并给出 **源码匹配（无 SRC）/ 存在 SRC 升频或降频** 提示。
-  - 开启**自适应音源采样率**后，每 1.5 秒自动以有声活跃音轨的最高采样率为准对齐蓝牙输出采样率（会优先覆盖手动或连接自动规则设置的 192 kHz；若需固定 192 kHz 输出请在设置中关闭此开关）。
+  - 保留并去重列出所有活跃音轨的应用名称、采样率及播放/暂停/静音状态（`S=A` 有声音轨优先），对比蓝牙输出采样率并给出 **源码匹配（无 SRC）/ 存在 SRC 升频或降频** 提示。
+  - 开启**自适应音源采样率**后，后台每 1.5 秒自动以有声活跃音轨中的最高采样率为准对齐蓝牙输出采样率（会优先覆盖手动或连接自动规则设置的 192 kHz；若需固定 192 kHz 输出请在设置中关闭此开关）。
 
 ### 4. Foobar 风格音频可视化工作台与全套桌面小组件
-- **工作台（最高 120 FPS 高刷插值）**：内置 **10 款** 可自由拼装（12 列弹性网格、任意宽/高调整、预设切换与沉浸全屏）的可视化模块：
-  - 经典对数频谱仪、音阶和声频谱、镜像律动声波柱、迟滞锁相示波器、李萨如相位声场仪、频谱瀑布热力图（横/纵双模式）、模拟指针 / LED VU 表、环形雷达频谱、滚动时间波形包络、编码与多音源看板。
-  - 支持 4 套配色主题、专注频段裁剪（全频 / 超低频 / 人声中频 / 高频泛音）与 **30 / 60 / 90 / 120 FPS** 画面帧率切换。
-- **18 款多尺寸响应式桌面小组件（带高清预览图）**：
-  - **耳机状态控制台（4 种尺寸，支持拖拽缩放自适应）**：`迷你 (2×1)`、`横条 (4×1)`、`标准 (4×2)`、`控制台 (4×3)`（含 6 格详细参数及音量 `+/-`、安全回退、规则、刷新按键）。
+- **多端自适应工作台（最高 120 FPS 高刷插值）**：
+  - 大屏（`>= 720dp`）平铺完整工具栏与 12 列自由拼装网格；手机竖屏（`< 720dp`）默认将控制栏折叠为单行（`FPS + 加号 + 预设▾ + 布局 + 全屏`），点击「预设」平滑展开工具抽屉，「全屏」进入极简悬浮 HUD 欣赏模式（点击画面显隐控制条，返回键退出）。
+  - 内置 **10 款** 可自由拼装、支持布局编辑（上移 / 下移 / 复制 / 底部拖拽调高 / 删除）的可视化模块：
+    - 经典对数频谱仪、音阶和声频谱、镜像律动声波柱、迟滞锁相示波器、李萨如相位声场仪、频谱瀑布热力图（横/纵双模式）、模拟指针 / LED VU 表、环形雷达频谱、滚动时间波形包络、编码与多音源看板。
+  - 支持 4 套配色主题、专注频段裁剪（全频 / 超低频 / 人声中频 / 高频泛音）与 **30 / 60 / 90 / 120 FPS** 画面帧率切换（零对象分配原位平滑插值）。
+- **18 款多尺寸响应式桌面小组件（均附带预览图）**：
+  - **耳机状态控制台（4 种尺寸）**：`迷你 (2×1)`、`横条 (4×1)`、`标准 (4×2)`、`控制台 (4×3)`（含 6 格详细参数及音量 `+/-`、安全回退、规则、刷新按键）。
   - **全能可切换频谱（4 种尺寸）**：`2×1` / `4×1` / `4×2` / `4×3`，桌面点击徽章切换全部 10 款样式与 4 套配色。
-  - **全部 10 款独立频谱/电平/声场桌面小组件**：每款均有贴合比例（`2×2` / `4×1` / `4×2`）且均支持横竖自由拉伸（`WidgetSizeResolver` 自适应尺寸）；亮屏播放时通过 `SharedVisualizerHub` + `partiallyUpdateAppWidget` 实现最高 **30Hz / 20Hz / 12Hz / 6Hz / 2Hz** 可调高刷更新，轻量化按键操作由 `WidgetActionReceiver` 安全异步处理。
+  - **全部 10 款独立频谱/电平/声场桌面小组件**：每款均支持横竖自由拉伸（`WidgetSizeResolver` 自适应尺寸）；亮屏播放时通过 `SharedVisualizerHub` + `partiallyUpdateAppWidget` 实现最高 **30Hz / 20Hz / 12Hz / 6Hz / 2Hz** 可调高刷更新，按键操作由 `WidgetActionReceiver` 安全异步处理。
 
 ### 5. AudioFX 调音与内置音频自测实验室
-- **全局均衡器与保护**：基于 `DynamicsProcessing`（5 段高精度 EQ）与 `Equalizer` 回退实现原声 / 低频增强 / 人声清晰 / Harman 风格 / 自定义 5 段 EQ，支持 `LoudnessEnhancer` 响度增强、Android 13+ `Spatializer` 空间音频状态检测，以及 **连接防炸耳安全音量保护**（平稳步进降至安全上限）。
-- **高解析测试音源发生器（`AudioTrack`）**：内置 `44.1 / 48 / 96 / 192 kHz`（16/24-bit）正弦波、对数扫频、粉红噪声、左右独立声道及左右反相测试，配合工作台与 `AudioFlingerProbe` 闭环验音。
-- **视听同步延迟校准仪**：提供节拍音频脉冲 + 视觉光标/闪光校准，直观对比不同编码与延迟模式下的延迟差异。
+- **全局均衡器与保护**：基于 `DynamicsProcessing`（5 段高精度 EQ + 对数频率插值映射）与 `Equalizer` 回退实现原声 / 低频增强 / 人声清晰 / Harman 风格 / 自定义 5 段 EQ，支持 `LoudnessEnhancer` 响度增强、Android 13+ `Spatializer` 空间音频与头部追踪状态检测，以及 **连接防炸耳安全音量保护**（平稳步进压低至安全上限）。
+- **高解析测试音源发生器（`AudioTrack`）**：内置 `44.1 / 48 / 96 / 192 kHz`（16/24-bit）正弦波、对数扫频、粉红噪声、左声道 / 右声道 / 左右反相测试音，配合工作台与 `AudioFlingerProbe` 闭环验音。
+- **视听同步延迟校准仪**：节拍音频脉冲 + 视觉光标/闪光同步对比，直观评估 LDAC、LHDC 低延迟、SBC 等编码的体感延迟差异。
 
 ### 6. 后台守护、规则管理与系统级联动
-- **自动化规则**：按耳机 MAC 持久化 `DeviceAutoRule`（编码参数、执行延迟、目标音量、两步切换 `twoStepSwitch`、独立绑定 EQ/响度）；支持按前台应用自动切编码（`AppCodecProfile`，需使用访问权限）以及规则 JSON 导入导出。
-- **系统入口**：支持 `connectedDevice` 前台服务与开机自启（`BootCompletedReceiver`）、状态栏快捷磁贴（`CodecQuickTileService`）、长按桌面图标快捷方式（`shortcuts.xml`）及受全局开关保护的外部自动化广播（`ExternalCommandReceiver`，供 Tasker / 小米自动连招调用）。
+- **自动化规则**：按耳机 MAC 持久化 `DeviceAutoRule`（编码参数、执行延迟、目标音量、两步切换 `twoStepSwitch`、独立绑定 EQ/响度）；支持按前台应用自动切编码（`AppCodecProfile`）以及规则 JSON 导入导出。
+- **系统入口**：支持 `connectedDevice` 前台服务与开机自启（`BootCompletedReceiver`）、状态栏快捷磁贴（`CodecQuickTileService`）、桌面长按图标快捷方式（`shortcuts.xml`：直达 Hi-Res、低延迟、频谱工作台）及受全局开关保护的外部自动化广播（`ExternalCommandReceiver`，供 Tasker / MacroDroid / 小米自动连招调用）。
+
+---
+
+## 权限说明与使用提示
+
+| 权限 / 能力 | 用途 | 备注 |
+| :--- | :--- | :--- |
+| 蓝牙连接（`BLUETOOTH_CONNECT`） | 读取已连接耳机、电量、HFP / LE Audio 及切换编码 | 必需 |
+| 伴侣设备关联（CDM） | Android 13/14+ 免 Root 读写蓝牙编码参数 | 建议在应用引导弹窗完成关联 |
+| `DUMP` 权限（通过 ADB 授予） | 探测 `media.audio_flinger` 多音源采样率与开启自适应采样率 | 可选；不授予仍可正常手动/规则切编码 |
+| 录音权限（`RECORD_AUDIO`） | 使用系统 `Visualizer` 采集播放频谱（或工作台开「演示信号」预览） | 仅工作台/频谱小组件需要 |
+| 使用情况访问（`PACKAGE_USAGE_STATS`） | 「按前台应用切换编码」识别当前音乐/游戏 App | 仅启用应用规则时需要 |
+| 通知权限（`POST_NOTIFICATIONS`） | 前台守护服务常驻通知显示与快速状态感知 | Android 13+ 建议开启 |
+
+> **提示**：开启「自适应音源采样率」后，系统会每隔 1.5 秒依据当前有声音轨（`S=A`）最高采样率动态覆盖输出采样率；如果您希望将某副耳机长期固定在 `192 kHz`，请在「设置与诊断」关闭该开关。
+
+---
+
+## 版本记录
+
+- **`v1.1.1`（当前）**：全面适配窄屏手机（小米 15 `369dp` 实测），新增 `< 600dp` 紧凑短标签底栏、频谱工作台默认单行折叠顶栏与全屏悬浮 HUD `FlowRow` 重排、全页面按钮/卡片换行防挤压优化、状态页场景预设动态高亮匹配修复，并补充手机端实机截图。
+- **`v1.1.0`**：新增 `targetSdk = 36` 适配、自适应采样率优先提醒、`CodecViewModel` 切换对账与 `CODEC_CONFIG_CHANGED` 实时同步、`SharedVisualizerHub` 高刷零分配平滑、`AudioFxManager` 对数插值、`WidgetSizeResolver` / `WidgetActionReceiver` 及 R8 Release 构建与 CI 归档。
+- **`v1.0.0`**：首个完整版，包含蓝牙编码控制、Foobar 频谱工作台、AudioFX 调音与自测、自动化规则及 18 款桌面小组件。
 
 ---
 
@@ -72,13 +112,13 @@
 ```text
 app/src/main/kotlin/com/bha/assistant/
 ├── BluetoothHeadsetAssistantApp.kt     # Application 单例仓库与 AudioFX/TestTone 入口
-├── MainActivity.kt                     # 5 栏导航主界面、快捷方式与权限/CDM 回调
+├── MainActivity.kt                     # 响应式 5 栏导航主界面、快捷方式与权限/CDM 回调
 ├── audio/                              # AudioSpectrumMonitor、AudioFxManager、TestToneGenerator
-├── bluetooth/                          # BluetoothCodecRepository、BluetoothReflection、CodecTranslator、AudioFlingerProbe、CompanionAuthHelper
-├── data/                               # AutoSwitchModels、CodecModels、VisualizerModels 与 SettingsRepository
+├── bluetooth/                          # BluetoothCodecRepository、BluetoothReflection、CodecConstants、CodecTranslator、AudioFlingerProbe、CompanionAuthHelper
+├── data/                               # model/(AutoSwitchModels, CodecModels, VisualizerModels) & store/SettingsRepository
 ├── receiver/                           # BootCompletedReceiver、ExternalCommandReceiver
 ├── service/                            # CodecAutoSwitchService 前台守护 & CodecQuickTileService 快捷磁贴
-├── ui/                                 # CodecViewModel、DashboardScreen、VisualizerStudioScreen、VisualizerRenderers、AudioLabScreen、RulesScreen、SettingsScreen、HelpInfoComponents
+├── ui/                                 # CodecViewModel、DashboardScreen、VisualizerStudioScreen、VisualizerRenderers、AudioLabScreen、RulesScreen、SettingsScreen、HelpInfoComponents & theme/
 ├── util/                               # PermissionHelper、AppUsageMonitor
 └── widget/                             # HeadsetStatusWidgetProvider、AudioVisualizerWidgetProvider、VisualizerWidgetProviders、WidgetVisualizerRenderer、WidgetActionReceiver、WidgetSizeResolver
 ```
@@ -96,7 +136,7 @@ app/src/main/kotlin/com/bha/assistant/
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Java\jdk-19.0.1"
 $env:ANDROID_HOME = "D:\soft\AndroidSdk"
-.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --console=plain
 ```
 
 构建产物位置：

@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.audio.AudioFxManager
 import com.bha.assistant.audio.TestSignalType
@@ -198,6 +199,9 @@ private fun AudioFxAndSpatializerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -206,7 +210,13 @@ private fun AudioFxAndSpatializerCard(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
-                    Text("AudioFX 多段均衡与音效", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "AudioFX 多段均衡与音效",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     HelpInfoButton(topic = CodecHelpTopics.eqAndSpatializer)
                 }
                 Switch(
@@ -220,12 +230,17 @@ private fun AudioFxAndSpatializerCard(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("当前生效引擎", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        text = "当前生效引擎",
+                        style = MaterialTheme.typography.labelMedium,
+                        softWrap = false
+                    )
                     Text(
                         text = snapshot.audioFxEngineName,
                         style = MonoMetricStyle,
@@ -471,38 +486,35 @@ private fun TestToneGeneratorCard(
                 valueRange = 0.05f..0.75f
             )
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!toneState.isPlaying) {
                     Button(
                         onClick = {
                             onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
-                        },
-                        modifier = Modifier.weight(1f)
+                        }
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("开始输出测试音")
+                        Text("播放测试音", maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(
                         onClick = onStopTestTone,
-                        colors = CardDefaults.elevatedCardColors().let {
-                            androidx.compose.material3.ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        modifier = Modifier.weight(1f)
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("停止测试音")
+                        Text("停止测试音", maxLines = 1, softWrap = false)
                     }
                 }
                 OutlinedButton(onClick = onRefreshProbe) {
-                    Text("探测 AudioFlinger")
+                    Text("探测 AudioFlinger", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -582,10 +594,11 @@ private fun AvSyncCalibrationCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -599,7 +612,7 @@ private fun AvSyncCalibrationCard(
                     Text("视听同步延迟校准仪", style = MaterialTheme.typography.titleMedium)
                 }
                 FilledTonalButton(onClick = { running = !running }) {
-                    Text(if (running) "停止节拍" else "开始节拍校准")
+                    Text(if (running) "停止节拍" else "开始校准", maxLines = 1, softWrap = false)
                 }
             }
 
@@ -655,10 +668,11 @@ private fun AvSyncCalibrationCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "实测延迟补偿：${audioLatencyOffsetMs.roundToInt()} ms",

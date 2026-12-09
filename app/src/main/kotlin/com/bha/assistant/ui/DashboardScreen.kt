@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -63,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecQuickPreset
@@ -260,9 +262,9 @@ fun DashboardScreen(
                             includeCapabilities = false
                         )
                         QuickPresetsCard(
-                        snapshot = snapshot,
-                        onApplyQuickPreset = onApplyQuickPreset
-                    )
+                            snapshot = snapshot,
+                            onApplyQuickPreset = onApplyQuickPreset
+                        )
                         CodecConfigurationCard(
                             snapshot = snapshot,
                             draftConfig = draftConfig,
@@ -535,13 +537,16 @@ private fun DeviceAndCodecTelemetryCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -552,55 +557,64 @@ private fun DeviceAndCodecTelemetryCard(
                         )
                         Text(
                             text = device.name,
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = device.address,
-                            style = MonoMetricStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                    if (codec != null) {
                         Surface(
-                            color = if (device.isCdmAssociated) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.errorContainer
-                            },
-                            shape = RoundedCornerShape(999.dp)
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
-                                text = if (device.isCdmAssociated) "已伴侣授权" else "未伴侣授权",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (device.isCdmAssociated) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                }
+                                text = codec.codecName,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                softWrap = false,
+                                maxLines = 1
                             )
                         }
-                        HelpInfoButton(topic = CodecHelpTopics.cdmAuth)
                     }
                 }
 
-                if (codec != null) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = device.address,
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false
+                    )
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp)
+                        color = if (device.isCdmAssociated) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                        shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
-                            text = codec.codecName,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            fontWeight = FontWeight.Bold
+                            text = if (device.isCdmAssociated) "已伴侣授权" else "未伴侣授权",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            softWrap = false,
+                            maxLines = 1,
+                            color = if (device.isCdmAssociated) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }
                         )
                     }
+                    HelpInfoButton(topic = CodecHelpTopics.cdmAuth)
                 }
             }
 
@@ -612,16 +626,17 @@ private fun DeviceAndCodecTelemetryCard(
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.GraphicEq,
@@ -632,7 +647,8 @@ private fun DeviceAndCodecTelemetryCard(
                                 Text(
                                     text = if (codec.isMeasuredBitrate) "比特率 / 音质档位" else "参考比特率",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false
                                 )
                             }
                             Text(
@@ -642,15 +658,17 @@ private fun DeviceAndCodecTelemetryCard(
                             )
                         }
                         if (!codec.latencyLabel.isNullOrBlank()) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "LHDC 延迟模式",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false
                                 )
                                 Text(
                                     text = codec.latencyLabel,
@@ -662,30 +680,40 @@ private fun DeviceAndCodecTelemetryCard(
                     }
                 }
 
-                // 2x2 编码核心参数格
+                // 2x2 编码核心参数格（等高对齐）
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MetricBox(
                         label = "输出采样率",
                         value = CodecTranslator.sampleRateName(codec.sampleRate),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                     MetricBox(
                         label = "采样精度 (位深)",
                         value = CodecTranslator.bitsPerSampleName(codec.bitsPerSample),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MetricBox(
                         label = "声道模式",
                         value = CodecTranslator.channelModeName(codec.channelMode),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                     MetricBox(
                         label = "主音源采样率",
@@ -695,7 +723,9 @@ private fun DeviceAndCodecTelemetryCard(
                             snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音流"
                             else -> "无活跃音频流"
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     )
                 }
 
@@ -799,10 +829,11 @@ private fun SourceTracksAndSrcPanel(
             modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -811,7 +842,8 @@ private fun SourceTracksAndSrcPanel(
                     Text(
                         text = "多音源与 SRC 检测",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false
                     )
                     HelpInfoButton(topic = CodecHelpTopics.sourceTrackAndSrc)
                 }
@@ -833,7 +865,9 @@ private fun SourceTracksAndSrcPanel(
                         text = if (snapshot.hasDumpPermission) srcAnalysis.label else "未授 DUMP 权限",
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelMedium,
-                        color = badgeFg
+                        color = badgeFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -898,7 +932,9 @@ private fun SourceTrackChip(track: ActiveAudioTrack) {
             Text(
                 text = "$appDisplay • ${track.sampleRateHz} Hz • $stateLabel",
                 style = MaterialTheme.typography.labelMedium,
-                color = contentColor
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1005,7 +1041,9 @@ private fun MetricBox(
             Text(
                 text = value,
                 style = MonoMetricStyle,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1047,6 +1085,7 @@ private fun CodecConfigurationCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1057,7 +1096,9 @@ private fun CodecConfigurationCard(
                     )
                     Text(
                         text = "切换编解码器与参数",
-                        style = MaterialTheme.typography.titleMedium
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -1068,7 +1109,8 @@ private fun CodecConfigurationCard(
                     Text(
                         text = if (instantSwitch) "单点即切" else "组合编辑",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false
                     )
                     Switch(
                         checked = instantSwitch,
@@ -1433,7 +1475,11 @@ private fun SaveCurrentAsRuleDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("连接后自动调整媒体音量", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "连接后自动调整媒体音量",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Switch(checked = controlVolume, onCheckedChange = { controlVolume = it })
                 }
                 if (controlVolume) {

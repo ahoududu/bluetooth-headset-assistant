@@ -1,11 +1,13 @@
 package com.bha.assistant.ui
 
 import android.app.Activity
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +35,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -39,7 +44,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -69,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +81,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -295,6 +301,7 @@ fun VisualizerStudioScreen(
             // 1. 固定悬浮工具栏：不随页面滚动消失，确保添加/编辑/全屏随时触手可及
             if (!isFullscreen) {
                 PinnedStudioControlBar(
+                    isCompactScreen = isCompactScreen,
                     hasRecordPerm = snapshot.hasRecordAudioPermission,
                     demoPreview = demoPreview,
                     editLayoutMode = editLayoutMode,
@@ -340,7 +347,12 @@ fun VisualizerStudioScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (isFullscreen) {
-                        Spacer(modifier = Modifier.height(if (showFullscreenHud) 54.dp else 4.dp))
+                        val hudPadDp = when {
+                            !showFullscreenHud -> 4.dp
+                            isCompactScreen -> 96.dp
+                            else -> 58.dp
+                        }
+                        Spacer(modifier = Modifier.height(hudPadDp))
                     }
 
                     if (workspaceConfig.modules.isEmpty()) {
@@ -427,14 +439,15 @@ fun VisualizerStudioScreen(
                             exit = fadeOut()
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
-                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                shape = RoundedCornerShape(if (isCompactScreen) 20.dp else 999.dp),
                                 shadowElevation = 6.dp
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                FlowRow(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
                                         Icons.Rounded.GraphicEq,
@@ -446,7 +459,9 @@ fun VisualizerStudioScreen(
                                         text = snapshot.activeCodec?.let {
                                             "${it.codecName} • ${com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(it.sampleRate)}"
                                         } ?: if (demoPreview) "演示信号全屏模式" else "全屏频谱欣赏",
-                                        style = MonoMetricStyle
+                                        style = MonoMetricStyle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     FilterChip(
                                         selected = false,
@@ -461,7 +476,13 @@ fun VisualizerStudioScreen(
                                     FilterChip(
                                         selected = demoPreview,
                                         onClick = { demoPreview = !demoPreview },
-                                        label = { Text(if (demoPreview) "实时" else "演示") }
+                                        label = {
+                                            Text(
+                                                if (demoPreview) "演示中" else "演示",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     )
                                     FilledTonalButton(onClick = { onToggleFullscreen(false) }) {
                                         Icon(
@@ -470,7 +491,7 @@ fun VisualizerStudioScreen(
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("退出全屏")
+                                        Text("退出全屏", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -536,6 +557,7 @@ fun VisualizerStudioScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PinnedStudioControlBar(
+    isCompactScreen: Boolean,
     hasRecordPerm: Boolean,
     demoPreview: Boolean,
     editLayoutMode: Boolean,
@@ -551,99 +573,278 @@ private fun PinnedStudioControlBar(
     onOpenDesktopSync: () -> Unit,
     onCycleStudioFps: () -> Unit
 ) {
+    var compactToolsExpanded by rememberSaveable { mutableStateOf(false) }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 2.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        if (isCompactScreen) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Column {
-                        Text("Foobar 可视化工作台", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
                             text = when {
-                                demoPreview -> "演示信号预览中 • ${studioFpsMode.shortLabel}"
-                                hasRecordPerm -> "1024 点 dB 频谱 + 独立阻尼平滑 • ${studioFpsMode.shortLabel}"
-                                else -> "未授录音权限（点击右侧开启或开演示信号调试）"
+                                demoPreview -> "演示·${studioFpsMode.shortLabel.substringBefore(' ')}"
+                                hasRecordPerm -> studioFpsMode.shortLabel
+                                else -> "未授录音"
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MonoMetricStyle,
+                            color = if (!hasRecordPerm && !demoPreview) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onOpenAddModule,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "添加组件",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        FilterChip(
+                            selected = compactToolsExpanded,
+                            onClick = { compactToolsExpanded = !compactToolsExpanded },
+                            label = { Text("预设", maxLines = 1, softWrap = false) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = if (compactToolsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = editLayoutMode,
+                            onClick = onToggleEditMode,
+                            label = {
+                                Text(
+                                    if (editLayoutMode) "完成" else "布局",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                        FilledTonalButton(
+                            onClick = onEnterFullscreen,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text("全屏", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = compactToolsExpanded) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (!hasRecordPerm) {
+                            OutlinedButton(
+                                onClick = onRequestRecordAudioPermission,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("授予频谱权限", maxLines = 1, softWrap = false)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                compactToolsExpanded = false
+                                onOpenAddModule()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("+ 添加组件(10款)", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenDesktopSync,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("桌面 (${desktopRefreshMode.shortLabel})", maxLines = 1, softWrap = false)
+                        }
+                        FilterChip(
+                            selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
+                            onClick = onCycleStudioFps,
+                            label = { Text("帧率: ${studioFpsMode.shortLabel}", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = demoPreview,
+                            onClick = { onToggleDemo(!demoPreview) },
+                            label = { Text(if (demoPreview) "演示信号: 开" else "演示信号", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(0)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("经典四联", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(1)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("母带全景", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(2)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("Hi-Res 实验室", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(3)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("极简声波", softWrap = false) }
                         )
                     }
                 }
-
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!hasRecordPerm) {
-                        OutlinedButton(onClick = onRequestRecordAudioPermission) {
-                            Text("授权频谱")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Foobar 可视化工作台",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = when {
+                                    demoPreview -> "演示信号预览中 • ${studioFpsMode.shortLabel}"
+                                    hasRecordPerm -> "1024 点 dB 频谱 + 独立阻尼平滑 • ${studioFpsMode.shortLabel}"
+                                    else -> "未授录音权限（点击右侧开启或开演示信号调试）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!hasRecordPerm) {
+                            OutlinedButton(onClick = onRequestRecordAudioPermission) {
+                                Text("授权频谱")
+                            }
+                        }
+                        FilterChip(
+                            selected = editLayoutMode,
+                            onClick = onToggleEditMode,
+                            label = { Text(if (editLayoutMode) "完成布局" else "编辑布局") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        )
+                        FilledTonalButton(onClick = onEnterFullscreen) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("全屏展示")
+                        }
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilledTonalButton(onClick = onOpenAddModule) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("添加组件 (10款)")
+                    }
+                    OutlinedButton(onClick = onOpenDesktopSync) {
+                        Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("桌面: ${desktopStyle.label} (${desktopRefreshMode.label})")
                     }
                     FilterChip(
-                        selected = editLayoutMode,
-                        onClick = onToggleEditMode,
-                        label = { Text(if (editLayoutMode) "完成布局" else "编辑布局") },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        }
+                        selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
+                        onClick = onCycleStudioFps,
+                        label = { Text("工作台: ${studioFpsMode.shortLabel}") }
                     )
-                    FilledTonalButton(onClick = onEnterFullscreen) {
-                        Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("全屏展示")
-                    }
+                    FilterChip(selected = false, onClick = { onApplyPreset(0) }, label = { Text("Foobar 经典四联") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(1) }, label = { Text("母带全景(5组件)") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(2) }, label = { Text("Hi-Res 实验室") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(3) }, label = { Text("极简声波") })
+                    FilterChip(
+                        selected = demoPreview,
+                        onClick = { onToggleDemo(!demoPreview) },
+                        label = { Text(if (demoPreview) "演示信号: 开" else "演示信号") }
+                    )
                 }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                FilledTonalButton(onClick = onOpenAddModule) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("添加组件 (10款)")
-                }
-                OutlinedButton(onClick = onOpenDesktopSync) {
-                    Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("桌面: ${desktopStyle.label} (${desktopRefreshMode.label})")
-                }
-                FilterChip(
-                    selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
-                    onClick = onCycleStudioFps,
-                    label = { Text("工作台: ${studioFpsMode.shortLabel}") }
-                )
-                FilterChip(selected = false, onClick = { onApplyPreset(0) }, label = { Text("Foobar 经典四联") })
-                FilterChip(selected = false, onClick = { onApplyPreset(1) }, label = { Text("母带全景(5组件)") })
-                FilterChip(selected = false, onClick = { onApplyPreset(2) }, label = { Text("Hi-Res 实验室") })
-                FilterChip(selected = false, onClick = { onApplyPreset(3) }, label = { Text("极简声波") })
-                FilterChip(
-                    selected = demoPreview,
-                    onClick = { onToggleDemo(!demoPreview) },
-                    label = { Text(if (demoPreview) "演示信号: 开" else "演示信号") }
-                )
             }
         }
     }
@@ -696,17 +897,23 @@ private fun VisualizerModuleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                     Text(
                         text = config.title,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${config.palette.label} • $widthRatioLabel • ${liveHeightDp.roundToInt()}dp",
+                        text = if (isCompactScreen) {
+                            "${config.palette.label} • ${liveHeightDp.roundToInt()}dp"
+                        } else {
+                            "${config.palette.label} • $widthRatioLabel • ${liveHeightDp.roundToInt()}dp"
+                        },
                         style = MonoMetricStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -1036,7 +1243,11 @@ private fun EditVisualizerModuleSheetContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("垂直瀑布下落（关闭则横向滚屏）", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "垂直瀑布下落（关闭则横向滚屏）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Switch(
                     checked = verticalWaterfall,
                     onCheckedChange = {
@@ -1151,7 +1362,11 @@ private fun EditVisualizerModuleSheetContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("显示辅助网格 / 参考线", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "显示辅助网格 / 参考线",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Switch(
                     checked = showGrid,
                     onCheckedChange = {
@@ -1172,7 +1387,11 @@ private fun EditVisualizerModuleSheetContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("显示频率 / dBFS 标注", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "显示频率 / dBFS 标注",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Switch(
                     checked = showLabels,
                     onCheckedChange = {
@@ -1189,7 +1408,11 @@ private fun EditVisualizerModuleSheetContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("显示峰值保持下落帽 (Peak Hold)", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = "显示峰值保持下落帽 (Peak Hold)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Switch(
                     checked = showPeakHold,
                     onCheckedChange = {

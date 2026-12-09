@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
@@ -1330,12 +1331,16 @@ fun AudioTelemetryModuleView(
                     text = codec?.codecName ?: "未连接蓝牙音频",
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.trace,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = String.format(Locale.ROOT, "PEAK %.1f dBFS", runtime.peakDbfs),
                     style = MonoMetricStyle,
-                    color = colors.peakCap
+                    color = colors.peakCap,
+                    softWrap = false
                 )
             }
 
@@ -1347,12 +1352,16 @@ fun AudioTelemetryModuleView(
                         "等待设备连接…"
                     },
                     style = MonoMetricStyle,
-                    color = Color(0xFFE2E8F0)
+                    color = Color(0xFFE2E8F0),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = srcAnalysis?.label ?: "数据源状态：等待音频",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.mid
+                    color = colors.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (snapshot.sourceTracks.isNotEmpty()) {
                     val summary = snapshot.sourceTracks.take(3).joinToString(" | ") { track ->
@@ -1363,7 +1372,9 @@ fun AudioTelemetryModuleView(
                     Text(
                         text = summary,
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF94A3B8)
+                        color = Color(0xFF94A3B8),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
