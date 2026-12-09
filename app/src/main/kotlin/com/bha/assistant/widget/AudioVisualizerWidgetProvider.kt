@@ -26,6 +26,9 @@ import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -164,6 +167,13 @@ class AudioVisualizerWidgetProvider :
         private val envelopeHistory = ArrayDeque<Float>()
         private val initializedWidgetIds = Collections.synchronizedSet(HashSet<Int>())
         private val lastBadgeLiveByWidgetId = ConcurrentHashMap<Int, Boolean>()
+        private val lastLayoutIdByWidgetId = ConcurrentHashMap<Int, Int>()
+        private val lastHudVisibleByWidgetId = ConcurrentHashMap<Int, Boolean>()
+        private val lastOpacityByWidgetId = ConcurrentHashMap<Int, Int>()
+        private val hudExpandedUntilMs = ConcurrentHashMap<Int, Long>()
+        private val hudCollapseJobs = ConcurrentHashMap<Int, Job>()
+        private val hudScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private const val HUD_AUTO_COLLAPSE_MS = 10_000L
 
         @Volatile
         private var lastLiveFrame: AudioVisualFrame? = null
@@ -188,6 +198,99 @@ class AudioVisualizerWidgetProvider :
             for (id in appWidgetIds) {
                 initializedWidgetIds.remove(id)
                 lastBadgeLiveByWidgetId.remove(id)
+                lastLayoutIdByWidgetId.remove(id)
+                lastHudVisibleByWidgetId.remove(id)
+                lastOpacityByWidgetId.remove(id)
+                hudExpandedUntilMs.remove(id)
+                hudCollapseJobs.remove(id)?.cancel()
+            }
+        }
+
+        fun isHudExpanded(widgetId: Int, nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+            val until = hudExpandedUntilMs[widgetId] ?: return false
+            if (until > nowMs) return true
+            hudExpandedUntilMs.remove(widgetId)
+            hudCollapseJobs.remove(widgetId)?.cancel()
+            return false
+        }
+
+        fun togglePureHud(context: Context, widgetId: Int) {
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            if (isHudExpanded(widgetId)) {
+                collapsePureHud(context, widgetId)
+            } else {
+                expandOrExtendPureHud(context, widgetId)
+            }
+        }
+
+        fun expandOrExtendPureHud(context: Context, widgetId: Int) {
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            hudExpandedUntilMs[widgetId] = SystemClock.elapsedRealtime() + HUD_AUTO_COLLAPSE_MS
+            scheduleHudAutoCollapse(context.applicationContext, widgetId)
+            refreshSingleWidget(context, widgetId)
+        }
+
+        fun extendPureHudIfExpanded(context: Context, widgetId: Int) {
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
+            if (!isHudExpanded(widgetId)) return
+            hudExpandedUntilMs[widgetId] = SystemClock.elapsedRealtime() + HUD_AUTO_COLLAPSE_MS
+            scheduleHudAutoCollapse(context.applicationContext, widgetId)
+        }
+
+        fun collapsePureHud(context: Context, widgetId: Int) {
+            if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+                collapseAllPureHuds(context)
+                return
+            }
+            hudExpandedUntilMs.remove(widgetId)
+            hudCollapseJobs.remove(widgetId)?.cancel()
+            refreshSingleWidget(context, widgetId)
+        }
+
+        fun collapseAllPureHuds(context: Context) {
+            if (hudExpandedUntilMs.isEmpty()) return
+            val activeIds = hudExpandedUntilMs.keys.toList()
+            hudExpandedUntilMs.clear()
+            hudCollapseJobs.values.forEach { it.cancel() }
+            hudCollapseJobs.clear()
+            activeIds.forEach { id -> refreshSingleWidget(context, id) }
+        }
+
+        private fun scheduleHudAutoCollapse(appContext: Context, widgetId: Int) {
+            hudCollapseJobs.remove(widgetId)?.cancel()
+            hudCollapseJobs[widgetId] = hudScope.launch {
+                delay(HUD_AUTO_COLLAPSE_MS)
+                val until = hudExpandedUntilMs[widgetId] ?: 0L
+                if (SystemClock.elapsedRealtime() >= until) {
+                    hudExpandedUntilMs.remove(widgetId)
+                    hudCollapseJobs.remove(widgetId)
+                    refreshSingleWidget(appContext, widgetId)
+                }
+            }
+        }
+
+        private fun refreshSingleWidget(context: Context, widgetId: Int) {
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val snapshot = app?.bluetoothRepository?.snapshot?.value ?: BluetoothAudioSnapshot()
+            val frame = recentLiveFrameOrNull()
+            val prepared = prepareFrameState(frame)
+            val manager = AppWidgetManager.getInstance(context)
+            for (spec in ALL_PROVIDERS) {
+                val ids = manager.getAppWidgetIds(ComponentName(context, spec.cls))
+                if (ids.contains(widgetId)) {
+                    renderProviderWidgets(
+                        context = context,
+                        manager = manager,
+                        appWidgetIds = intArrayOf(widgetId),
+                        fixedType = spec.fixedType,
+                        defaultSizeTier = spec.defaultSizeTier,
+                        snapshot = snapshot,
+                        prepared = prepared,
+                        forceFull = true,
+                        wsConfigOverride = null
+                    )
+                    return
+                }
             }
         }
 
@@ -333,6 +436,8 @@ class AudioVisualizerWidgetProvider :
             val renderType = fixedType ?: activeGlobalType
             val palette = wsConfig.desktopWidgetPalette
             val refreshMode = wsConfig.desktopRefreshMode
+            val minimalMode = wsConfig.desktopWidgetMinimalMode
+            val opacityPercent = wsConfig.desktopWidgetOpacityPercent.coerceIn(0, 100)
             val isLive = prepared.isLive
 
             val openIntent = PendingIntent.getActivity(
@@ -341,22 +446,13 @@ class AudioVisualizerWidgetProvider :
                 Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val cycleStyleIntent = widgetBroadcastIntent(
-                context, 211, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE
-            )
-            val cyclePaletteIntent = widgetBroadcastIntent(
-                context, 212, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_PALETTE
-            )
-            val cycleRefreshIntent = widgetBroadcastIntent(
-                context, 213, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE
-            )
 
             val bitmapCache = HashMap<Triple<VisualizerWidgetType, Int, Int>, Bitmap>()
 
             for (widgetId in appWidgetIds) {
                 val options = manager.getAppWidgetOptions(widgetId)
                 val sizeTier = WidgetSizeResolver.resolveTier(options, defaultSizeTier)
-                val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType)
+                val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType, minimalMode)
                 val cacheKey = Triple(renderType, bmpW, bmpH)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
@@ -373,25 +469,39 @@ class AudioVisualizerWidgetProvider :
                         snapshot = snapshot,
                         isLive = isLive,
                         widthPx = bmpW,
-                        heightPx = bmpH
+                        heightPx = bmpH,
+                        bgOpacityPercent = opacityPercent
                     )
                 }
 
-                val layoutId = when (sizeTier) {
-                    VizWidgetSizeTier.MINI -> R.layout.widget_visualizer_mini
-                    VizWidgetSizeTier.BAR -> R.layout.widget_visualizer_bar
-                    VizWidgetSizeTier.STANDARD -> R.layout.widget_audio_visualizer
-                    VizWidgetSizeTier.LARGE -> R.layout.widget_visualizer_large
+                val layoutId = if (minimalMode) {
+                    R.layout.widget_visualizer_pure
+                } else {
+                    when (sizeTier) {
+                        VizWidgetSizeTier.MINI -> R.layout.widget_visualizer_mini
+                        VizWidgetSizeTier.BAR -> R.layout.widget_visualizer_bar
+                        VizWidgetSizeTier.STANDARD -> R.layout.widget_audio_visualizer
+                        VizWidgetSizeTier.LARGE -> R.layout.widget_visualizer_large
+                    }
                 }
+
+                val hudVisible = minimalMode && isHudExpanded(widgetId)
+                val prevHudVisible = lastHudVisibleByWidgetId.put(widgetId, hudVisible)
+                val hudChangedForWidget = prevHudVisible != null && prevHudVisible != hudVisible
+
+                val prevOpacity = lastOpacityByWidgetId.put(widgetId, opacityPercent)
+                val opacityChangedForWidget = prevOpacity != null && prevOpacity != opacityPercent
 
                 val badgeChangedForWidget = lastBadgeLiveByWidgetId[widgetId] != isLive
                 lastBadgeLiveByWidgetId[widgetId] = isLive
+                val layoutChangedForWidget = lastLayoutIdByWidgetId[widgetId] != layoutId
+                lastLayoutIdByWidgetId[widgetId] = layoutId
 
-                val needsFullUpdate = forceFull || !initializedWidgetIds.contains(widgetId)
+                val needsFullUpdate = forceFull || layoutChangedForWidget || hudChangedForWidget || opacityChangedForWidget || !initializedWidgetIds.contains(widgetId)
                 if (!needsFullUpdate) {
                     val partial = RemoteViews(context.packageName, layoutId)
                     partial.setImageViewBitmap(R.id.viz_widget_image, bitmap)
-                    if (badgeChangedForWidget || renderType == VisualizerWidgetType.AUDIO_TELEMETRY) {
+                    if ((!minimalMode || hudVisible) && (badgeChangedForWidget || renderType == VisualizerWidgetType.AUDIO_TELEMETRY)) {
                         partial.setTextViewText(
                             R.id.viz_widget_badge,
                             buildBadgeText(renderType, isLive, snapshot, sizeTier)
@@ -399,25 +509,190 @@ class AudioVisualizerWidgetProvider :
                     }
                     manager.partiallyUpdateAppWidget(widgetId, partial)
                 } else {
-                    val views = buildFullViews(
-                        context = context,
-                        layoutId = layoutId,
-                        sizeTier = sizeTier,
-                        renderType = renderType,
-                        isFixedType = fixedType != null,
-                        palette = palette,
-                        refreshLabel = refreshMode.shortLabel,
-                        snapshot = snapshot,
-                        isLive = isLive,
-                        bitmap = bitmap,
-                        openIntent = openIntent,
-                        cycleStyleIntent = cycleStyleIntent,
-                        cyclePaletteIntent = cyclePaletteIntent,
-                        cycleRefreshIntent = cycleRefreshIntent
+                    val baseReq = (widgetId and 0xFFFF) * 16
+                    val cycleStyleIntent = widgetBroadcastIntent(
+                        context, baseReq + 1, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE, widgetId
                     )
+                    val cyclePaletteIntent = widgetBroadcastIntent(
+                        context, baseReq + 2, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_PALETTE, widgetId
+                    )
+                    val cycleRefreshIntent = widgetBroadcastIntent(
+                        context, baseReq + 3, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE, widgetId
+                    )
+                    val views = if (minimalMode) {
+                        val toggleHudIntent = widgetBroadcastIntent(
+                            context, baseReq + 4, CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_PURE_HUD, widgetId
+                        )
+                        val collapseHudIntent = widgetBroadcastIntent(
+                            context, baseReq + 5, CodecAutoSwitchService.ACTION_WIDGET_COLLAPSE_PURE_HUD, widgetId
+                        )
+                        buildPureViews(
+                            context = context,
+                            layoutId = layoutId,
+                            sizeTier = sizeTier,
+                            renderType = renderType,
+                            isFixedType = fixedType != null,
+                            palette = palette,
+                            refreshLabel = refreshMode.shortLabel,
+                            opacityPercent = opacityPercent,
+                            snapshot = snapshot,
+                            isLive = isLive,
+                            hudVisible = hudVisible,
+                            bitmap = bitmap,
+                            openIntent = openIntent,
+                            toggleHudIntent = toggleHudIntent,
+                            collapseHudIntent = collapseHudIntent,
+                            cycleStyleIntent = cycleStyleIntent,
+                            cyclePaletteIntent = cyclePaletteIntent,
+                            cycleRefreshIntent = cycleRefreshIntent
+                        )
+                    } else {
+                        buildFullViews(
+                            context = context,
+                            layoutId = layoutId,
+                            sizeTier = sizeTier,
+                            renderType = renderType,
+                            isFixedType = fixedType != null,
+                            palette = palette,
+                            refreshLabel = refreshMode.shortLabel,
+                            opacityPercent = opacityPercent,
+                            snapshot = snapshot,
+                            isLive = isLive,
+                            bitmap = bitmap,
+                            openIntent = openIntent,
+                            cycleStyleIntent = cycleStyleIntent,
+                            cyclePaletteIntent = cyclePaletteIntent,
+                            cycleRefreshIntent = cycleRefreshIntent
+                        )
+                    }
                     manager.updateAppWidget(widgetId, views)
                     initializedWidgetIds.add(widgetId)
                 }
+            }
+        }
+
+        private fun buildPureViews(
+            context: Context,
+            layoutId: Int,
+            sizeTier: VizWidgetSizeTier,
+            renderType: VisualizerWidgetType,
+            isFixedType: Boolean,
+            palette: VisualizerPalette,
+            refreshLabel: String,
+            opacityPercent: Int,
+            snapshot: BluetoothAudioSnapshot,
+            isLive: Boolean,
+            hudVisible: Boolean,
+            bitmap: Bitmap,
+            openIntent: PendingIntent,
+            toggleHudIntent: PendingIntent,
+            collapseHudIntent: PendingIntent,
+            cycleStyleIntent: PendingIntent,
+            cyclePaletteIntent: PendingIntent,
+            cycleRefreshIntent: PendingIntent
+        ): RemoteViews {
+            val views = RemoteViews(context.packageName, layoutId)
+            val bgAlpha = ((opacityPercent.coerceIn(0, 100) / 100f) * 255f).toInt().coerceIn(0, 255)
+            views.setInt(R.id.viz_widget_bg_image, "setImageAlpha", bgAlpha)
+            views.setImageViewBitmap(R.id.viz_widget_image, bitmap)
+            views.setOnClickPendingIntent(R.id.viz_widget_root, toggleHudIntent)
+            views.setOnClickPendingIntent(R.id.viz_widget_image, toggleHudIntent)
+            views.setViewVisibility(R.id.viz_hud_overlay, if (hudVisible) View.VISIBLE else View.GONE)
+
+            if (hudVisible) {
+                val isMini = sizeTier == VizWidgetSizeTier.MINI
+                views.setTextViewText(R.id.viz_widget_title, resolveHeaderTitle(sizeTier, renderType, snapshot))
+                views.setTextViewText(R.id.viz_widget_badge, buildBadgeText(renderType, isLive, snapshot, sizeTier))
+                views.setViewVisibility(R.id.viz_widget_refresh_badge, if (isMini) View.GONE else View.VISIBLE)
+                views.setTextViewText(R.id.viz_widget_refresh_badge, refreshLabel)
+
+                views.setViewVisibility(R.id.viz_widget_metrics, if (isMini) View.GONE else View.VISIBLE)
+                if (!isMini) {
+                    views.setTextViewText(R.id.viz_widget_metrics, resolveMetricsText(snapshot))
+                }
+
+                val showHint = sizeTier == VizWidgetSizeTier.LARGE
+                views.setViewVisibility(R.id.viz_widget_hint, if (showHint) View.VISIBLE else View.GONE)
+                if (showHint) {
+                    views.setTextViewText(R.id.viz_widget_hint, resolveHintText(renderType, isFixedType, palette, snapshot, isLive))
+                }
+
+                views.setViewVisibility(R.id.viz_btn_cycle_style, if (isFixedType) View.GONE else View.VISIBLE)
+                views.setViewVisibility(R.id.viz_btn_cycle_refresh, if (isMini) View.GONE else View.VISIBLE)
+                views.setTextViewText(
+                    R.id.viz_btn_open_studio,
+                    if (isMini || sizeTier == VizWidgetSizeTier.BAR) "应用" else "工作台"
+                )
+
+                // 点击 HUD 空白区域或「收起」立即恢复纯净频谱；点击标题/工作台跳转主 App；点击控制按钮保持并续期 HUD
+                views.setOnClickPendingIntent(R.id.viz_hud_overlay, collapseHudIntent)
+                views.setOnClickPendingIntent(R.id.viz_hud_spacer, collapseHudIntent)
+                views.setOnClickPendingIntent(R.id.viz_widget_title, openIntent)
+                views.setOnClickPendingIntent(R.id.viz_widget_refresh_badge, cycleRefreshIntent)
+                views.setOnClickPendingIntent(
+                    R.id.viz_widget_badge,
+                    if (isFixedType) cyclePaletteIntent else cycleStyleIntent
+                )
+                if (!isFixedType) {
+                    views.setOnClickPendingIntent(R.id.viz_btn_cycle_style, cycleStyleIntent)
+                }
+                views.setOnClickPendingIntent(R.id.viz_btn_cycle_palette, cyclePaletteIntent)
+                views.setOnClickPendingIntent(R.id.viz_btn_cycle_refresh, cycleRefreshIntent)
+                views.setOnClickPendingIntent(R.id.viz_btn_open_studio, openIntent)
+                views.setOnClickPendingIntent(R.id.viz_btn_collapse_hud, collapseHudIntent)
+            }
+            return views
+        }
+
+        private fun resolveHeaderTitle(
+            sizeTier: VizWidgetSizeTier,
+            renderType: VisualizerWidgetType,
+            snapshot: BluetoothAudioSnapshot
+        ): String = when {
+            sizeTier == VizWidgetSizeTier.MINI -> renderType.label
+            snapshot.connectionState == ConnectionState.CONNECTED -> {
+                val devName = snapshot.device?.name ?: "蓝牙耳机"
+                "$devName · ${renderType.label}"
+            }
+            else -> renderType.label
+        }
+
+        private fun resolveMetricsText(snapshot: BluetoothAudioSnapshot): String {
+            val codec = snapshot.activeCodec ?: return if (snapshot.device != null) {
+                "${snapshot.device.name} · 待伴侣授权读码"
+            } else {
+                "等待蓝牙音频设备连接"
+            }
+            val outSr = CodecTranslator.sampleRateShortName(codec.sampleRate)
+            val srcText = when {
+                !snapshot.hasDumpPermission -> "音源需 DUMP"
+                snapshot.sourceSampleRateHz != null ->
+                    "音源 ${CodecTranslator.sampleRateShortNameFromHz(snapshot.sourceSampleRateHz)}"
+                snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音流"
+                else -> "无活跃音频流"
+            }
+            return "${codec.codecName} • $outSr | $srcText"
+        }
+
+        private fun resolveHintText(
+            renderType: VisualizerWidgetType,
+            isFixedType: Boolean,
+            palette: VisualizerPalette,
+            snapshot: BluetoothAudioSnapshot,
+            isLive: Boolean
+        ): String {
+            val codec = snapshot.activeCodec
+            return when {
+                !snapshot.hasRecordAudioPermission -> "未授录音权限（静态视图，点工作台授权）"
+                isLive && codec != null -> {
+                    val srcLabel = CodecTranslator.analyzeSrcMatch(
+                        snapshot.sourceSampleRateHz,
+                        codec.sampleRate
+                    ).label
+                    "$srcLabel · ${palette.label}"
+                }
+                isFixedType -> "配色：${palette.label}（点击空白或「收起」返回纯频谱）"
+                else -> "${renderType.label} · ${palette.label}（点击空白或「收起」返回纯频谱）"
             }
         }
 
@@ -429,6 +704,7 @@ class AudioVisualizerWidgetProvider :
             isFixedType: Boolean,
             palette: VisualizerPalette,
             refreshLabel: String,
+            opacityPercent: Int,
             snapshot: BluetoothAudioSnapshot,
             isLive: Boolean,
             bitmap: Bitmap,
@@ -438,17 +714,9 @@ class AudioVisualizerWidgetProvider :
             cycleRefreshIntent: PendingIntent
         ): RemoteViews {
             val views = RemoteViews(context.packageName, layoutId)
-            val codec = snapshot.activeCodec
-
-            val title = when {
-                sizeTier == VizWidgetSizeTier.MINI -> renderType.label
-                snapshot.connectionState == ConnectionState.CONNECTED -> {
-                    val devName = snapshot.device?.name ?: "蓝牙耳机"
-                    "$devName · ${renderType.label}"
-                }
-                else -> renderType.label
-            }
-            views.setTextViewText(R.id.viz_widget_title, title)
+            val bgAlpha = ((opacityPercent.coerceIn(0, 100) / 100f) * 255f).toInt().coerceIn(0, 255)
+            views.setInt(R.id.viz_widget_bg_image, "setImageAlpha", bgAlpha)
+            views.setTextViewText(R.id.viz_widget_title, resolveHeaderTitle(sizeTier, renderType, snapshot))
             views.setTextViewText(
                 R.id.viz_widget_badge,
                 buildBadgeText(renderType, isLive, snapshot, sizeTier)
@@ -456,39 +724,14 @@ class AudioVisualizerWidgetProvider :
             views.setImageViewBitmap(R.id.viz_widget_image, bitmap)
 
             if (sizeTier != VizWidgetSizeTier.MINI) {
-                val metricsText = if (codec != null) {
-                    val outSr = CodecTranslator.sampleRateShortName(codec.sampleRate)
-                    val srcText = when {
-                        !snapshot.hasDumpPermission -> "音源需 DUMP"
-                        snapshot.sourceSampleRateHz != null ->
-                            "音源 ${CodecTranslator.sampleRateShortNameFromHz(snapshot.sourceSampleRateHz)}"
-                        snapshot.sourceTracks.isNotEmpty() -> "仅暂停/静音流"
-                        else -> "无活跃音频流"
-                    }
-                    "${codec.codecName} • $outSr | $srcText"
-                } else {
-                    "等待蓝牙音频设备连接"
-                }
-                views.setTextViewText(R.id.viz_widget_metrics, metricsText)
+                views.setTextViewText(R.id.viz_widget_metrics, resolveMetricsText(snapshot))
             }
 
             if (sizeTier == VizWidgetSizeTier.STANDARD || sizeTier == VizWidgetSizeTier.LARGE) {
-                val hintText = when {
-                    !snapshot.hasRecordAudioPermission -> "未授录音权限（静态视图，点工作台授权）"
-                    isLive && codec != null -> {
-                        val srcLabel = CodecTranslator.analyzeSrcMatch(
-                            snapshot.sourceSampleRateHz,
-                            codec.sampleRate
-                        ).label
-                        "$srcLabel · ${palette.label}"
-                    }
-                    else -> if (isFixedType) {
-                        "配色：${palette.label}（点右上徽章切换）"
-                    } else {
-                        "点右上徽章切换 10 款样式 · 当前：${palette.label}"
-                    }
-                }
-                views.setTextViewText(R.id.viz_widget_hint, hintText)
+                views.setTextViewText(
+                    R.id.viz_widget_hint,
+                    resolveHintText(renderType, isFixedType, palette, snapshot, isLive)
+                )
             }
 
             views.setOnClickPendingIntent(R.id.viz_widget_root, openIntent)
@@ -537,10 +780,25 @@ class AudioVisualizerWidgetProvider :
         private fun resolveBitmapPx(
             options: Bundle?,
             sizeTier: VizWidgetSizeTier,
-            type: VisualizerWidgetType
+            type: VisualizerWidgetType,
+            minimalMode: Boolean
         ): Pair<Int, Int> {
             val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
             val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
+            if (minimalMode) {
+                if (minW > 0 && minH > 0) {
+                    val aspect = (minW.toFloat() / minH.toFloat()).coerceIn(0.65f, 5.2f)
+                    val targetW = (minW * 2.1f).toInt().coerceIn(220, 460)
+                    val targetH = (targetW / aspect).toInt().coerceIn(84, 260)
+                    return targetW to targetH
+                }
+                return when (sizeTier) {
+                    VizWidgetSizeTier.MINI -> 240 to 124
+                    VizWidgetSizeTier.BAR -> 420 to 108
+                    VizWidgetSizeTier.STANDARD -> 400 to 200
+                    VizWidgetSizeTier.LARGE -> 460 to 260
+                }
+            }
             val isSquareWidget = minW in 90..195 && minH >= 85
             if (isSquareWidget) {
                 return 220 to 150
@@ -555,8 +813,17 @@ class AudioVisualizerWidgetProvider :
             }
         }
 
-        private fun widgetBroadcastIntent(context: Context, requestCode: Int, action: String): PendingIntent {
-            val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action)
+        private fun widgetBroadcastIntent(
+            context: Context,
+            requestCode: Int,
+            action: String,
+            widgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+        ): PendingIntent {
+            val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action).apply {
+                if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                }
+            }
             return PendingIntent.getBroadcast(
                 context,
                 requestCode,

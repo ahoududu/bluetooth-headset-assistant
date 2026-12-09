@@ -30,6 +30,7 @@ import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
+import com.bha.assistant.widget.HeadsetStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -565,14 +566,19 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDesktopWidgetStyle(
         style: WidgetVisualizerStyle,
         palette: VisualizerPalette,
-        refreshMode: WidgetRefreshMode = visualizerConfig.value.desktopRefreshMode
+        refreshMode: WidgetRefreshMode = visualizerConfig.value.desktopRefreshMode,
+        minimalMode: Boolean = visualizerConfig.value.desktopWidgetMinimalMode,
+        opacityPercent: Int = visualizerConfig.value.desktopWidgetOpacityPercent
     ) {
+        val clampedOpacity = opacityPercent.coerceIn(0, 100)
         viewModelScope.launch {
             val updatedCfg = settingsRepo.updateVisualizerConfig {
                 it.copy(
                     desktopWidgetStyle = style,
                     desktopWidgetPalette = palette,
-                    desktopRefreshMode = refreshMode
+                    desktopRefreshMode = refreshMode,
+                    desktopWidgetMinimalMode = minimalMode,
+                    desktopWidgetOpacityPercent = clampedOpacity
                 )
             }
             AudioVisualizerWidgetProvider.updateAll(
@@ -582,22 +588,29 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 forceFull = true,
                 wsConfigOverride = updatedCfg
             )
-            bluetoothRepo.emitStatusMessage("已同步桌面频谱设置：${style.label} · ${refreshMode.label}")
+            HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+            val modeDesc = if (minimalMode) "简洁全画布" else "完整面板"
+            bluetoothRepo.emitStatusMessage("已同步桌面小组件：${style.label} · ${refreshMode.shortLabel} · $modeDesc · 透明度 ${clampedOpacity}%")
         }
     }
 
     fun updateVisualizerRefreshSettings(
         desktopRefreshMode: WidgetRefreshMode? = null,
-        studioFpsMode: StudioFpsMode? = null
+        studioFpsMode: StudioFpsMode? = null,
+        desktopMinimalMode: Boolean? = null,
+        desktopOpacityPercent: Int? = null
     ) {
+        val clampedOpacity = desktopOpacityPercent?.coerceIn(0, 100)
         viewModelScope.launch {
             val updatedCfg = settingsRepo.updateVisualizerConfig { cur ->
                 cur.copy(
                     desktopRefreshMode = desktopRefreshMode ?: cur.desktopRefreshMode,
-                    studioFpsMode = studioFpsMode ?: cur.studioFpsMode
+                    studioFpsMode = studioFpsMode ?: cur.studioFpsMode,
+                    desktopWidgetMinimalMode = desktopMinimalMode ?: cur.desktopWidgetMinimalMode,
+                    desktopWidgetOpacityPercent = clampedOpacity ?: cur.desktopWidgetOpacityPercent
                 )
             }
-            if (desktopRefreshMode != null) {
+            if (desktopRefreshMode != null || desktopMinimalMode != null || clampedOpacity != null) {
                 AudioVisualizerWidgetProvider.updateAll(
                     context = getApplication(),
                     snapshot = snapshot.value,
@@ -605,9 +618,18 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     forceFull = true,
                     wsConfigOverride = updatedCfg
                 )
-                bluetoothRepo.emitStatusMessage("桌面频谱刷新率已调整为：${desktopRefreshMode.label}")
-            } else if (studioFpsMode != null) {
-                bluetoothRepo.emitStatusMessage("频谱工作台帧率已调整为：${studioFpsMode.label}")
+            }
+            if (clampedOpacity != null) {
+                HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+            }
+            when {
+                clampedOpacity != null -> bluetoothRepo.emitStatusMessage("桌面小组件背景不透明度已设为：${clampedOpacity}%")
+                desktopMinimalMode != null -> bluetoothRepo.emitStatusMessage(
+                    if (desktopMinimalMode) "已开启桌面频谱简洁模式（全画布仅显示动态频谱）"
+                    else "已恢复桌面频谱完整显示（含标题与控制按钮）"
+                )
+                desktopRefreshMode != null -> bluetoothRepo.emitStatusMessage("桌面频谱刷新率已调整为：${desktopRefreshMode.label}")
+                studioFpsMode != null -> bluetoothRepo.emitStatusMessage("频谱工作台帧率已调整为：${studioFpsMode.label}")
             }
         }
     }

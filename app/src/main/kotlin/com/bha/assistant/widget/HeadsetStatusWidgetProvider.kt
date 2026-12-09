@@ -144,6 +144,11 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                 context, 207, CodecAutoSwitchService.ACTION_WIDGET_VOL_UP
             )
 
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val opacityPercent = app?.settingsRepository?.visualizerConfig?.value
+                ?.desktopWidgetOpacityPercent?.coerceIn(0, 100) ?: 100
+            val bgAlpha = ((opacityPercent / 100f) * 255f).toInt().coerceIn(0, 255)
+
             for (widgetId in appWidgetIds) {
                 val tier = WidgetSizeResolver.resolveTier(manager.getAppWidgetOptions(widgetId), defaultTier)
                 val layoutId = when (tier) {
@@ -153,6 +158,7 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
                     SharedWidgetSizeTier.LARGE -> R.layout.widget_headset_status_large
                 }
                 val views = RemoteViews(context.packageName, layoutId)
+                views.setInt(R.id.widget_bg_image, "setImageAlpha", bgAlpha)
                 bindSnapshot(views, snapshot, tier)
 
                 views.setOnClickPendingIntent(R.id.widget_root, openAppIntent)

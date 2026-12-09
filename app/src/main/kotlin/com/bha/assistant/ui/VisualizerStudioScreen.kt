@@ -125,7 +125,7 @@ fun VisualizerStudioScreen(
     onRemoveModule: (String) -> Unit,
     onMoveModule: (String, Int) -> Unit,
     onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
-    onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode) -> Unit,
+    onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode, Boolean, Int) -> Unit,
     onCycleStudioFps: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -521,9 +521,11 @@ fun VisualizerStudioScreen(
             currentStyle = workspaceConfig.desktopWidgetStyle,
             currentPalette = workspaceConfig.desktopWidgetPalette,
             currentRefreshMode = workspaceConfig.desktopRefreshMode,
+            currentMinimalMode = workspaceConfig.desktopWidgetMinimalMode,
+            currentOpacityPercent = workspaceConfig.desktopWidgetOpacityPercent,
             onDismiss = { showDesktopSyncDialog = false },
-            onApply = { style, palette, refreshMode ->
-                onUpdateDesktopWidgetStyle(style, palette, refreshMode)
+            onApply = { style, palette, refreshMode, minimalMode, opacityPercent ->
+                onUpdateDesktopWidgetStyle(style, palette, refreshMode, minimalMode, opacityPercent)
                 showDesktopSyncDialog = false
             }
         )
@@ -1460,12 +1462,16 @@ private fun DesktopWidgetStyleDialog(
     currentStyle: WidgetVisualizerStyle,
     currentPalette: VisualizerPalette,
     currentRefreshMode: WidgetRefreshMode,
+    currentMinimalMode: Boolean,
+    currentOpacityPercent: Int,
     onDismiss: () -> Unit,
-    onApply: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode) -> Unit
+    onApply: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode, Boolean, Int) -> Unit
 ) {
     var style by remember { mutableStateOf(currentStyle) }
     var palette by remember { mutableStateOf(currentPalette) }
     var refreshMode by remember { mutableStateOf(currentRefreshMode) }
+    var minimalMode by remember { mutableStateOf(currentMinimalMode) }
+    var opacityPercent by remember { mutableIntStateOf(currentOpacityPercent.coerceIn(0, 100)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1509,10 +1515,58 @@ private fun DesktopWidgetStyleDialog(
                         )
                     }
                 }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = "简洁模式（全画布纯净频谱）",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "隐藏小组件顶部标题、状态徽章与底部文字按钮，频谱画布铺满全框；单击画布可临时展开表头与控制按钮",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = minimalMode,
+                        onCheckedChange = { minimalMode = it }
+                    )
+                }
+                HorizontalDivider()
+                Text(
+                    text = "小组件背景不透明度：$opacityPercent%（0% 为纯透悬浮壁纸）",
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Slider(
+                    value = opacityPercent.toFloat(),
+                    onValueChange = { opacityPercent = it.roundToInt().coerceIn(0, 100) },
+                    valueRange = 0f..100f,
+                    steps = 19
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        100 to "100% 实色",
+                        75 to "75% 通透",
+                        45 to "45% 半透",
+                        0 to "0% 全透"
+                    ).forEach { (presetVal, label) ->
+                        FilterChip(
+                            selected = opacityPercent == presetVal,
+                            onClick = { opacityPercent = presetVal },
+                            label = { Text(label) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onApply(style, palette, refreshMode) }) { Text("同步到桌面") }
+            Button(onClick = { onApply(style, palette, refreshMode, minimalMode, opacityPercent) }) { Text("同步到桌面") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

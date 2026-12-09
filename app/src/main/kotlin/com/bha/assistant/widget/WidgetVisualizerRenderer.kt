@@ -87,14 +87,25 @@ object WidgetVisualizerRenderer {
         snapshot: BluetoothAudioSnapshot,
         isLive: Boolean,
         widthPx: Int,
-        heightPx: Int
+        heightPx: Int,
+        bgOpacityPercent: Int = 100
     ): Bitmap {
-        val w = widthPx.coerceIn(140, 480)
-        val h = heightPx.coerceIn(48, 260)
-        val bitmap = createBitmap(w, h, Bitmap.Config.RGB_565)
+        val opacity = bgOpacityPercent.coerceIn(0, 100)
+        val useAlpha = opacity < 100
+        val w = widthPx.coerceIn(140, if (useAlpha) 380 else 480)
+        val h = heightPx.coerceIn(48, if (useAlpha) 216 else 260)
+        val bitmap = createBitmap(
+            w,
+            h,
+            if (useAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+        )
         val canvas = Canvas(bitmap)
         val c = colorsFor(palette)
-        canvas.drawColor(c.background)
+        if (useAlpha) {
+            bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
+        } else {
+            canvas.drawColor(c.background)
+        }
 
         when (type) {
             VisualizerWidgetType.SPECTRUM_PEAK -> drawSpectrumPeak(canvas, w, h, bars24, peakCaps24, c, isLive)

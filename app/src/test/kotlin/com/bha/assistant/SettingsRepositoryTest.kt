@@ -372,6 +372,21 @@ class SettingsRepositoryTest {
         val ws = repo.getVisualizerConfigSnapshot()
         assertEquals(3, ws.gridColumns)
         assertEquals(WidgetVisualizerStyle.SPECTRUM_PEAK, ws.desktopWidgetStyle)
+        assertFalse(ws.desktopWidgetMinimalMode)
+        assertEquals(100, ws.desktopWidgetOpacityPercent)
+
+        val updatedWs = repo.updateVisualizerConfig {
+            it.copy(desktopWidgetMinimalMode = true, desktopWidgetOpacityPercent = 180)
+        }
+        assertTrue(updatedWs.desktopWidgetMinimalMode)
+        assertEquals(100, updatedWs.desktopWidgetOpacityPercent)
+
+        val semiTransparentWs = repo.updateVisualizerConfig {
+            it.copy(desktopWidgetOpacityPercent = 40)
+        }
+        assertEquals(40, semiTransparentWs.desktopWidgetOpacityPercent)
+        assertTrue(repo.getVisualizerConfigSnapshot().desktopWidgetMinimalMode)
+        assertEquals(40, repo.getVisualizerConfigSnapshot().desktopWidgetOpacityPercent)
 
         val updatedFx = repo.updateAudioFxSettings { it.copy(loudnessGainMb = 9999) }
         assertEquals(1500, updatedFx.loudnessGainMb)

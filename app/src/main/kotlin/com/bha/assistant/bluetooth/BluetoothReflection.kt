@@ -68,6 +68,18 @@ object BluetoothReflection {
     }
 
     /**
+     * 通过隐藏 API BluetoothDevice.isConnected() 兜底判断设备是否处于蓝牙连接态。
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
+    fun isDeviceConnected(device: BluetoothDevice?): Boolean {
+        if (device == null) return false
+        return runCatching {
+            val method = resolveMethod(device.javaClass, "isConnected")
+            (method.invoke(device) as? Boolean) ?: false
+        }.getOrDefault(false)
+    }
+
+    /**
      * 读取 BluetoothCodecConfig 中的编解码器类型编号（兼容 Android 15 废弃标记）。
      */
     @SuppressLint("NewApi")

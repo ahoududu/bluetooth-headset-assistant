@@ -14,6 +14,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -79,7 +80,9 @@ class BluetoothCodecRepository(
     private var receiversRegistered = false
     private var proxyRequested = false
     private var a2dpBindingInFlight = false
+    private var lastProxyRebindAtMs = 0L
     private var privilegedErrorReported = false
+    private var lastPrivilegedDeviceMac: String? = null
     private var invocationRetryCount = 0
     private var nullStatusRebindAttempted = false
 
@@ -142,11 +145,7 @@ class BluetoothCodecRepository(
             if (profile != BluetoothProfile.A2DP || proxy !is BluetoothA2dp) return
             a2dpBindingInFlight = false
             a2dpProxy = proxy
-            val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
-            connectedDevices.clear()
-            devices.forEach { dev ->
-                dev.address?.let { connectedDevices[it] = dev }
-            }
+            syncConnectedDevicesFromProxy(proxy, bluetoothAdapter)
             if (connectedDevices.isEmpty()) {
                 _snapshot.value = _snapshot.value.copy(
                     connectionState = ConnectionState.NO_DEVICE_CONNECTED,
@@ -165,8 +164,11 @@ class BluetoothCodecRepository(
                 val active = getActiveDevice()
                 if (active != null &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                    !companionAuthHelper.isDeviceAssociated(active)
+                    !companionAuthHelper.isDeviceAssociated(active) &&
+                    !privilegedErrorReported
                 ) {
+                    privilegedErrorReported = true
+                    lastPrivilegedDeviceMac = active.address
                     _pendingCdmAssociation.tryEmit(active)
                 }
             }
@@ -245,12 +247,12 @@ class BluetoothCodecRepository(
                 }
                 return
             }
-            if (action == "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED") {
+                    if (action == "android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED") {
                 val addr = device?.address
                 if (!addr.isNullOrBlank()) {
                     promoteOrInsertDevice(device)
-                    refreshCodecStatus()
                 }
+                refreshCodecStatus()
                 return
             }
             if (action != BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED) return
@@ -295,6 +297,8 @@ class BluetoothCodecRepository(
                     if (connectedDevices.isEmpty()) {
                         currentCodecConfigRaw = null
                         selectableConfigsRaw = emptyList()
+                        privilegedErrorReported = false
+                        lastPrivilegedDeviceMac = null
                         _snapshot.value = _snapshot.value.copy(
                             connectionState = ConnectionState.NO_DEVICE_CONNECTED,
                             device = null,
@@ -397,10 +401,12 @@ class BluetoothCodecRepository(
         }
         registerReceiversIfNeeded()
         val adapter = bluetoothAdapter ?: return
+        lastProxyRebindAtMs = System.currentTimeMillis()
         closeAllProfileProxies(adapter)
         proxyRequested = true
         a2dpBindingInFlight = true
         privilegedErrorReported = false
+        lastPrivilegedDeviceMac = null
         nullStatusRebindAttempted = false
         invocationRetryCount = 0
         adapter.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
@@ -410,6 +416,114 @@ class BluetoothCodecRepository(
                 adapter.getProfileProxy(context, profileListener, BluetoothProfile.LE_AUDIO)
             }
         }
+    }
+
+    private fun throttledRebindA2dpProxy(cooldownMs: Long = 3000L) {
+        val now = System.currentTimeMillis()
+        if (a2dpBindingInFlight && now - lastProxyRebindAtMs < cooldownMs) return
+        if (now - lastProxyRebindAtMs < cooldownMs) return
+        rebindA2dpProxy()
+    }
+
+    /**
+     * 同步系统 A2DP 代理的已连接设备清单；若代理失效或系统已连设备但代理返回空，
+     * 通过 AudioManager (TYPE_BLUETOOTH_A2DP) 与 bondedDevices 兜底识别并返回 false 触发重绑。
+     */
+    @SuppressLint("MissingPermission")
+    private fun syncConnectedDevicesFromProxy(
+        proxy: BluetoothA2dp?,
+        adapter: BluetoothAdapter?
+    ): Boolean {
+        val previousActiveMac = getActiveDevice()?.address
+        val proxyDevicesResult = proxy?.let { p -> runCatching { p.connectedDevices } }
+        val proxyHealthy = proxyDevicesResult?.isSuccess == true
+        val proxyDevices = proxyDevicesResult?.getOrNull().orEmpty()
+
+        val resolved = LinkedHashMap<String, BluetoothDevice>()
+        if (proxyDevices.isNotEmpty()) {
+            // 优先保留当前选中的设备顺序，再补充其余已连接设备
+            if (!previousActiveMac.isNullOrBlank()) {
+                proxyDevices.firstOrNull { it.address.equals(previousActiveMac, ignoreCase = true) }?.let { active ->
+                    active.address?.let { resolved[it] = active }
+                }
+            }
+            proxyDevices.forEach { dev ->
+                dev.address?.let { addr ->
+                    if (resolved.keys.none { it.equals(addr, ignoreCase = true) }) {
+                        resolved[addr] = dev
+                    }
+                }
+            }
+            connectedDevices.clear()
+            connectedDevices.putAll(resolved)
+            return true
+        }
+
+        val fallbackDevices = recoverConnectedDevicesFromAdapter(adapter)
+        if (fallbackDevices.isNotEmpty()) {
+            if (!previousActiveMac.isNullOrBlank()) {
+                fallbackDevices.firstOrNull { it.address.equals(previousActiveMac, ignoreCase = true) }?.let { active ->
+                    active.address?.let { resolved[it] = active }
+                }
+            }
+            fallbackDevices.forEach { dev ->
+                dev.address?.let { addr ->
+                    if (resolved.keys.none { it.equals(addr, ignoreCase = true) }) {
+                        resolved[addr] = dev
+                    }
+                }
+            }
+            connectedDevices.clear()
+            connectedDevices.putAll(resolved)
+            return false
+        }
+
+        if (proxyHealthy) {
+            connectedDevices.clear()
+            return true
+        }
+        return false
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun recoverConnectedDevicesFromAdapter(adapter: BluetoothAdapter?): List<BluetoothDevice> {
+        if (adapter == null || !PermissionHelper.hasBluetoothPermission(context)) return emptyList()
+        val a2dpOutputs = runCatching {
+            audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                ?.filter { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val a2dpStateConnected = runCatching {
+            adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothAdapter.STATE_CONNECTED
+        }.getOrDefault(false)
+        if (a2dpOutputs.isEmpty() && !a2dpStateConnected) return emptyList()
+
+        val bonded = runCatching { adapter.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+        if (bonded.isEmpty()) return emptyList()
+
+        val outputAddresses = a2dpOutputs.mapNotNull { info ->
+            runCatching { info.address }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        val matchedByAudio = if (outputAddresses.isNotEmpty()) {
+            bonded.filter { dev ->
+                val mac = dev.address
+                !mac.isNullOrBlank() && outputAddresses.any { it.equals(mac, ignoreCase = true) }
+            }
+        } else emptyList()
+        if (matchedByAudio.isNotEmpty()) return matchedByAudio
+
+        val matchedByName = a2dpOutputs.mapNotNull { it.productName?.toString()?.trim() }
+            .filter { it.isNotBlank() }
+            .let { names ->
+                if (names.isEmpty()) emptyList()
+                else bonded.filter { dev ->
+                    val name = dev.name?.trim()
+                    !name.isNullOrBlank() && names.any { it.equals(name, ignoreCase = true) }
+                }
+            }
+        if (matchedByName.isNotEmpty()) return matchedByName
+
+        return bonded.filter { BluetoothReflection.isDeviceConnected(it) }
     }
 
     private fun closeAllProfileProxies(adapter: BluetoothAdapter) {
@@ -519,18 +633,42 @@ class BluetoothCodecRepository(
 
         val proxy = a2dpProxy
         if (proxy == null) {
-            rebindA2dpProxy()
+            val fallback = recoverConnectedDevicesFromAdapter(adapter)
+            if (fallback.isNotEmpty()) {
+                fallback.forEach { dev -> dev.address?.let { connectedDevices[it] = dev } }
+                val activeFallback = getActiveDevice()
+                if (activeFallback != null) {
+                    _snapshot.value = _snapshot.value.copy(
+                        connectionState = ConnectionState.CONNECTED,
+                        device = buildDeviceSummary(activeFallback),
+                        lastUpdatedAtMs = System.currentTimeMillis()
+                    )
+                }
+            }
+            throttledRebindA2dpProxy()
             return
         }
 
-        // 若当前集合为空但代理已有连接设备，则补全
-        if (connectedDevices.isEmpty()) {
-            val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
-            devices.forEach { dev -> dev.address?.let { connectedDevices[it] = dev } }
+        val proxyHealthy = syncConnectedDevicesFromProxy(proxy, adapter)
+        if (!proxyHealthy) {
+            val activeFallback = getActiveDevice()
+            if (activeFallback != null) {
+                _snapshot.value = _snapshot.value.copy(
+                    connectionState = ConnectionState.CONNECTED,
+                    device = buildDeviceSummary(activeFallback),
+                    lastUpdatedAtMs = System.currentTimeMillis()
+                )
+            }
+            throttledRebindA2dpProxy()
+            return
         }
 
         val device = getActiveDevice()
         if (device == null) {
+            currentCodecConfigRaw = null
+            selectableConfigsRaw = emptyList()
+            privilegedErrorReported = false
+            lastPrivilegedDeviceMac = null
             _snapshot.value = _snapshot.value.copy(
                 connectionState = ConnectionState.NO_DEVICE_CONNECTED,
                 device = null,
@@ -547,10 +685,13 @@ class BluetoothCodecRepository(
             if (status == null) {
                 if (!nullStatusRebindAttempted) {
                     nullStatusRebindAttempted = true
-                    rebindA2dpProxy()
+                    throttledRebindA2dpProxy()
                 }
                 _snapshot.value = _snapshot.value.copy(
-                    lastError = CodecError.PROFILE_PROXY_UNAVAILABLE
+                    connectionState = ConnectionState.CONNECTED,
+                    device = buildDeviceSummary(device),
+                    lastError = CodecError.PROFILE_PROXY_UNAVAILABLE,
+                    lastUpdatedAtMs = System.currentTimeMillis()
                 )
                 return
             }
@@ -1224,16 +1365,7 @@ class BluetoothCodecRepository(
             )
         }
 
-        val battery = BluetoothReflection.getBatteryLevel(device)
-        val volumePercent = readMediaVolumePercent()
-        val summary = BluetoothDeviceSummary(
-            name = device.name ?: "未知蓝牙耳机",
-            address = device.address ?: "00:00:00:00:00:00",
-            batteryLevel = battery,
-            mediaVolumePercent = volumePercent,
-            isCdmAssociated = companionAuthHelper.isDeviceAssociated(device),
-            isBonded = device.bondState == BluetoothDevice.BOND_BONDED
-        )
+        val summary = buildDeviceSummary(device)
 
         val hasDump = AudioFlingerProbe.hasDumpPermission(context)
         val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
@@ -1300,19 +1432,46 @@ class BluetoothCodecRepository(
         return (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / max
     }
 
+    @SuppressLint("MissingPermission")
+    private fun buildDeviceSummary(device: BluetoothDevice): BluetoothDeviceSummary =
+        BluetoothDeviceSummary(
+            name = runCatching { device.name }.getOrNull() ?: "未知蓝牙耳机",
+            address = device.address ?: "00:00:00:00:00:00",
+            batteryLevel = BluetoothReflection.getBatteryLevel(device),
+            mediaVolumePercent = readMediaVolumePercent(),
+            isCdmAssociated = companionAuthHelper.isDeviceAssociated(device),
+            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(true)
+        )
+
     private fun handlePrivilegedRequired(device: BluetoothDevice) {
+        val mac = device.address
+        if (!mac.isNullOrBlank() && !mac.equals(lastPrivilegedDeviceMac, ignoreCase = true)) {
+            privilegedErrorReported = false
+            lastPrivilegedDeviceMac = mac
+        }
+        currentCodecConfigRaw = null
+        selectableConfigsRaw = emptyList()
+        val summary = buildDeviceSummary(device)
+        val cur = _snapshot.value
+        val updatedDump = AudioFlingerProbe.hasDumpPermission(context)
+        val updatedRec = PermissionHelper.hasRecordAudioPermission(context)
+        val updatedUsage = PermissionHelper.hasUsageStatsPermission(context)
+        _snapshot.value = cur.copy(
+            connectionState = ConnectionState.CONNECTED,
+            device = summary,
+            activeCodec = null,
+            deviceSupportedCodecs = emptyList(),
+            spatializerStatus = audioFxManager?.querySpatializerStatus() ?: cur.spatializerStatus,
+            audioFxEngineName = audioFxManager?.activeEngineName?.value ?: cur.audioFxEngineName,
+            hasDumpPermission = updatedDump,
+            hasRecordAudioPermission = updatedRec,
+            hasUsageStatsPermission = updatedUsage,
+            lastError = CodecError.NEED_BLUETOOTH_PRIVILEGED,
+            lastUpdatedAtMs = System.currentTimeMillis()
+        )
         if (!privilegedErrorReported) {
             privilegedErrorReported = true
-            _snapshot.value = _snapshot.value.copy(
-                lastError = CodecError.NEED_BLUETOOTH_PRIVILEGED,
-                lastUpdatedAtMs = System.currentTimeMillis()
-            )
             _pendingCdmAssociation.tryEmit(device)
-        } else {
-            _snapshot.value = _snapshot.value.copy(
-                lastError = CodecError.NEED_BLUETOOTH_PRIVILEGED,
-                lastUpdatedAtMs = System.currentTimeMillis()
-            )
         }
     }
 

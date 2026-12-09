@@ -421,6 +421,8 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_CYCLE_VIZ_STYLE = "com.bha.assistant.ACTION_WIDGET_CYCLE_VIZ_STYLE"
         const val ACTION_WIDGET_CYCLE_VIZ_PALETTE = "com.bha.assistant.ACTION_WIDGET_CYCLE_VIZ_PALETTE"
         const val ACTION_WIDGET_CYCLE_REFRESH_MODE = "com.bha.assistant.ACTION_WIDGET_CYCLE_REFRESH_MODE"
+        const val ACTION_WIDGET_TOGGLE_PURE_HUD = "com.bha.assistant.ACTION_WIDGET_TOGGLE_PURE_HUD"
+        const val ACTION_WIDGET_COLLAPSE_PURE_HUD = "com.bha.assistant.ACTION_WIDGET_COLLAPSE_PURE_HUD"
         const val ACTION_WIDGET_VOL_DOWN = "com.bha.assistant.ACTION_WIDGET_VOL_DOWN"
         const val ACTION_WIDGET_VOL_UP = "com.bha.assistant.ACTION_WIDGET_VOL_UP"
 

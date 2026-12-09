@@ -210,11 +210,14 @@ data class VisualizerWorkspaceConfig(
     val desktopWidgetStyle: WidgetVisualizerStyle = WidgetVisualizerStyle.SPECTRUM_PEAK,
     val desktopWidgetPalette: VisualizerPalette = VisualizerPalette.CYBER_CYAN,
     val desktopRefreshMode: WidgetRefreshMode = WidgetRefreshMode.HIGH_20HZ,
-    val studioFpsMode: StudioFpsMode = StudioFpsMode.FPS_90
+    val studioFpsMode: StudioFpsMode = StudioFpsMode.FPS_90,
+    val desktopWidgetMinimalMode: Boolean = false,
+    val desktopWidgetOpacityPercent: Int = 100
 ) {
     fun sanitized(): VisualizerWorkspaceConfig = copy(
         gridColumns = gridColumns.coerceIn(1, 3),
-        modules = modules.map { it.sanitized() }
+        modules = modules.map { it.sanitized() },
+        desktopWidgetOpacityPercent = desktopWidgetOpacityPercent.coerceIn(0, 100)
     )
 }
 

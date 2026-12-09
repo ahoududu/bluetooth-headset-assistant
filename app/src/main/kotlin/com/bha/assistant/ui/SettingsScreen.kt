@@ -70,7 +70,7 @@ fun SettingsScreen(
     resumeTick: Int = 0,
     onSetBackgroundService: (Boolean) -> Unit,
     onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
-    onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?) -> Unit = { _, _ -> },
+    onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?, Boolean?, Int?) -> Unit = { _, _, _, _ -> },
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
@@ -90,6 +90,14 @@ fun SettingsScreen(
     LaunchedEffect(settings.earProtectionMaxVolumePercent, isDraggingEarCap) {
         if (!isDraggingEarCap) {
             draftEarCap = settings.earProtectionMaxVolumePercent.toFloat()
+        }
+    }
+
+    var isDraggingWidgetOpacity by remember { mutableStateOf(false) }
+    var draftWidgetOpacity by remember { mutableFloatStateOf(visualizerConfig.desktopWidgetOpacityPercent.toFloat()) }
+    LaunchedEffect(visualizerConfig.desktopWidgetOpacityPercent, isDraggingWidgetOpacity) {
+        if (!isDraggingWidgetOpacity) {
+            draftWidgetOpacity = visualizerConfig.desktopWidgetOpacityPercent.toFloat()
         }
     }
 
@@ -363,11 +371,38 @@ fun SettingsScreen(
                     WidgetRefreshMode.entries.forEach { mode ->
                         FilterChip(
                             selected = visualizerConfig.desktopRefreshMode == mode,
-                            onClick = { onUpdateVisualizerRefresh(mode, null) },
+                            onClick = { onUpdateVisualizerRefresh(mode, null, null, null) },
                             label = { Text(mode.label) }
                         )
                     }
                 }
+
+                SettingSwitchRow(
+                    title = "桌面频谱小组件简洁模式",
+                    subtitle = "开启后默认隐藏头尾文字与按钮、画布铺满全框；单击画布可临时浮层展开表头与控制按钮（10秒无操作或点空白自动收起）",
+                    checked = visualizerConfig.desktopWidgetMinimalMode,
+                    onCheckedChange = { enabled -> onUpdateVisualizerRefresh(null, null, enabled, null) }
+                )
+
+                Text(
+                    text = "桌面小组件背景不透明度：${draftWidgetOpacity.roundToInt()}%",
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Slider(
+                    value = draftWidgetOpacity,
+                    onValueChange = { v ->
+                        isDraggingWidgetOpacity = true
+                        draftWidgetOpacity = v
+                    },
+                    onValueChangeFinished = {
+                        isDraggingWidgetOpacity = false
+                        val committed = draftWidgetOpacity.roundToInt().coerceIn(0, 100)
+                        onUpdateVisualizerRefresh(null, null, null, committed)
+                    },
+                    valueRange = 0f..100f,
+                    steps = 19
+                )
 
                 Text("频谱工作台画面帧率（支持高刷插值平滑）", style = MaterialTheme.typography.labelLarge)
                 FlowRow(
@@ -377,7 +412,7 @@ fun SettingsScreen(
                     StudioFpsMode.entries.forEach { fps ->
                         FilterChip(
                             selected = visualizerConfig.studioFpsMode == fps,
-                            onClick = { onUpdateVisualizerRefresh(null, fps) },
+                            onClick = { onUpdateVisualizerRefresh(null, fps, null, null) },
                             label = { Text(fps.shortLabel) }
                         )
                     }

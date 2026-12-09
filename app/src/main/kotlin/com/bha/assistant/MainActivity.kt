@@ -244,6 +244,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumeTickState.intValue++
         viewModel.onAppStartOrResume()
+        com.bha.assistant.widget.AudioVisualizerWidgetProvider.collapseAllPureHuds(this)
     }
 }
 
@@ -469,8 +470,8 @@ private fun BluetoothHeadsetAssistantRoot(
                     onRemoveModule = { viewModel.removeVisualizerModule(it) },
                     onMoveModule = { id, delta -> viewModel.moveVisualizerModule(id, delta) },
                     onUpdateModule = { id, transform -> viewModel.updateVisualizerModule(id, transform) },
-                    onUpdateDesktopWidgetStyle = { style, palette, refreshMode ->
-                        viewModel.updateDesktopWidgetStyle(style, palette, refreshMode)
+                    onUpdateDesktopWidgetStyle = { style, palette, refreshMode, minimalMode, opacityPercent ->
+                        viewModel.updateDesktopWidgetStyle(style, palette, refreshMode, minimalMode, opacityPercent)
                     },
                     onCycleStudioFps = {
                         val modes = StudioFpsMode.entries
@@ -549,8 +550,8 @@ private fun BluetoothHeadsetAssistantRoot(
                     resumeTick = resumeTick,
                     onSetBackgroundService = { viewModel.setBackgroundServiceEnabled(it) },
                     onUpdateSettings = { viewModel.updateGlobalSettings(it) },
-                    onUpdateVisualizerRefresh = { desktopMode, studioMode ->
-                        viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode)
+                    onUpdateVisualizerRefresh = { desktopMode, studioMode, desktopMinimal, desktopOpacity ->
+                        viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode, desktopMinimal, desktopOpacity)
                     },
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,

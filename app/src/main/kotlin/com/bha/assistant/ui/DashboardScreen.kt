@@ -734,6 +734,23 @@ private fun DeviceAndCodecTelemetryCard(
                     snapshot = snapshot,
                     outputSampleRateMask = codec.sampleRate
                 )
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (!device.isCdmAssociated || snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED) {
+                            "尚未获得伴侣设备读码授权：请点击上方「关联此蓝牙设备」并允许访问后读取实时编码、采样率与比特率。"
+                        } else {
+                            "正在同步蓝牙协议栈编码详情，可点击右上角刷新按钮重试。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
             }
 
             HorizontalDivider()
@@ -1125,6 +1142,17 @@ private fun CodecConfigurationCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (snapshot.deviceSupportedCodecs.isEmpty()) {
+                Text(
+                    text = if (snapshot.device?.isCdmAssociated == false || snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED) {
+                        "完成上方「关联此蓝牙设备」授权后，即可读取当前耳机支持的全部编解码器并切换。"
+                    } else {
+                        "暂未获取到编解码器能力列表，请点击右上角刷新重试。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1377,8 +1405,16 @@ private fun SupportedCapabilitiesCard(snapshot: BluetoothAudioSnapshot) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                snapshot.deviceSupportedCodecs.forEach { cap ->
-                    AssistChip(onClick = {}, label = { Text(cap.codecName) })
+                if (snapshot.deviceSupportedCodecs.isEmpty()) {
+                    Text(
+                        text = "需先完成伴侣设备授权后读取耳机支持清单",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    snapshot.deviceSupportedCodecs.forEach { cap ->
+                        AssistChip(onClick = {}, label = { Text(cap.codecName) })
+                    }
                 }
             }
             Text(

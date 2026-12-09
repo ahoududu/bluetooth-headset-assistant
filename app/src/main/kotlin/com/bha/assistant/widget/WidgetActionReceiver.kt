@@ -1,5 +1,6 @@
 package com.bha.assistant.widget
 
+import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -28,18 +29,29 @@ class WidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
         val app = context.applicationContext as? BluetoothHeadsetAssistantApp ?: return
+        val widgetId = intent.getIntExtra(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        )
         val pendingResult = goAsync()
 
         CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
                 withTimeout(5_000L) {
                     when (action) {
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_PURE_HUD -> {
+                            AudioVisualizerWidgetProvider.togglePureHud(context, widgetId)
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_COLLAPSE_PURE_HUD -> {
+                            AudioVisualizerWidgetProvider.collapsePureHud(context, widgetId)
+                        }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE -> {
                             val styles = WidgetVisualizerStyle.entries
                             val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
                                 val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
                                 cur.copy(desktopWidgetStyle = styles[nextIdx])
                             }
+                            AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
                             AudioVisualizerWidgetProvider.updateAll(
                                 context = context,
                                 snapshot = app.bluetoothRepository.snapshot.value,
@@ -54,6 +66,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
                                 cur.copy(desktopWidgetPalette = palettes[nextIdx])
                             }
+                            AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
                             AudioVisualizerWidgetProvider.updateAll(
                                 context = context,
                                 snapshot = app.bluetoothRepository.snapshot.value,
@@ -73,6 +86,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 "桌面频谱刷新率：${updatedCfg.desktopRefreshMode.label}",
                                 Toast.LENGTH_SHORT
                             ).show()
+                            AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
                             AudioVisualizerWidgetProvider.updateAll(
                                 context = context,
                                 snapshot = app.bluetoothRepository.snapshot.value,
