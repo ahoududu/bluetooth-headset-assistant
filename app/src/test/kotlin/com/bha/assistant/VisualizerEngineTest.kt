@@ -1,13 +1,19 @@
 package com.bha.assistant
 
 import com.bha.assistant.audio.AudioSpectrumMonitor
+import com.bha.assistant.data.model.CompositeWidgetInstanceConfig
+import com.bha.assistant.data.model.HubInfoModule
+import com.bha.assistant.data.model.HubQuickAction
+import com.bha.assistant.data.model.HubWidgetTemplate
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerWidgetType
+import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.WidgetRefreshMode
+import com.bha.assistant.data.model.WidgetVisualizerInstanceConfig
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.widget.SharedWidgetSizeTier
 import com.bha.assistant.widget.WidgetSizeResolver
@@ -330,5 +336,68 @@ class VisualizerEngineTest {
         assertEquals(SharedWidgetSizeTier.BAR, WidgetSizeResolver.resolveTierFromDp(320, 82))
         assertEquals(SharedWidgetSizeTier.STANDARD, WidgetSizeResolver.resolveTierFromDp(320, 140))
         assertEquals(SharedWidgetSizeTier.LARGE, WidgetSizeResolver.resolveTierFromDp(340, 220))
+    }
+
+    @Test
+    fun perWidgetInstanceAndComposableHubConfigs_isolateInstancesAndClampLimits() {
+        val base = VisualizerWorkspaceConfig(
+            desktopWidgetStyle = WidgetVisualizerStyle.SPECTRUM_PEAK,
+            desktopWidgetPalette = VisualizerPalette.CYBER_CYAN,
+            desktopWidgetOpacityPercent = 80,
+            widgetVisualizerInstances = mapOf(
+                "101" to WidgetVisualizerInstanceConfig(
+                    style = WidgetVisualizerStyle.SPECTROGRAM,
+                    palette = VisualizerPalette.THERMAL_FIRE,
+                    minFreqHz = 5,
+                    maxFreqHz = 25000,
+                    barCount = 999,
+                    gainMultiplier = 5.0f,
+                    opacityPercent = 45
+                ),
+                "102" to WidgetVisualizerInstanceConfig(
+                    style = WidgetVisualizerStyle.RADIAL_SPECTRUM,
+                    palette = VisualizerPalette.NEON_VIOLET,
+                    minimalMode = true
+                )
+            ),
+            compositeWidgetInstances = mapOf(
+                "201" to CompositeWidgetInstanceConfig(
+                    customTitle = "我的组合看板",
+                    infoModules = HubInfoModule.entries + HubInfoModule.entries,
+                    quickActions = HubQuickAction.entries,
+                    opacityPercent = 120,
+                    darkTheme = true
+                )
+            )
+        ).sanitized()
+
+        val inst101 = base.visualizerInstanceOrDefault(101)
+        val inst102 = base.visualizerInstanceOrDefault(102)
+        val instDefault = base.visualizerInstanceOrDefault(999)
+
+        assertEquals(WidgetVisualizerStyle.SPECTROGRAM, inst101.style)
+        assertEquals(VisualizerPalette.THERMAL_FIRE, inst101.palette)
+        assertEquals(20, inst101.minFreqHz)
+        assertEquals(20_000, inst101.maxFreqHz)
+        assertEquals(64, inst101.barCount)
+        assertEquals(2.2f, inst101.gainMultiplier, 0.001f)
+        assertEquals(45, inst101.opacityPercent)
+
+        assertEquals(WidgetVisualizerStyle.RADIAL_SPECTRUM, inst102.style)
+        assertTrue(inst102.minimalMode)
+        assertEquals(WidgetVisualizerStyle.SPECTRUM_PEAK, instDefault.style)
+        assertEquals(80, instDefault.opacityPercent)
+
+        val comp201 = base.compositeInstanceOrDefault(201, HubWidgetTemplate.COMPOSITE_HUB)
+        val compDefaultInfo = base.compositeInstanceOrDefault(301, HubWidgetTemplate.INFO_LINK)
+        val compDefaultQuick = base.compositeInstanceOrDefault(302, HubWidgetTemplate.QUICK_CONTROLS)
+
+        assertEquals(4, comp201.infoModules.size)
+        assertEquals(8, comp201.quickActions.size)
+        assertEquals(100, comp201.opacityPercent)
+        assertTrue(comp201.darkTheme)
+        assertEquals(HubWidgetTemplate.INFO_LINK.defaultInfoModules, compDefaultInfo.infoModules)
+        assertTrue(compDefaultQuick.infoModules.isEmpty())
+        assertEquals(8, compDefaultQuick.quickActions.size)
     }
 }

@@ -29,6 +29,7 @@ import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
+import com.bha.assistant.widget.CompositeHubWidgetProvider
 import com.bha.assistant.widget.HeadsetStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,6 +88,7 @@ class CodecAutoSwitchService : LifecycleService() {
             repo.snapshot.collect { snap ->
                 notificationManager.notify(NOTIFICATION_ID, buildStatusNotification(snap))
                 HeadsetStatusWidgetProvider.updateAll(this@CodecAutoSwitchService, snap)
+                CompositeHubWidgetProvider.updateAll(this@CodecAutoSwitchService, snapshot = snap)
                 if (AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)) {
                     val activeFrame = if (snap.hasRecordAudioPermission &&
                         audioManager?.isMusicActive == true &&
@@ -432,6 +434,13 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_COLLAPSE_PURE_HUD = "com.bha.assistant.ACTION_WIDGET_COLLAPSE_PURE_HUD"
         const val ACTION_WIDGET_VOL_DOWN = "com.bha.assistant.ACTION_WIDGET_VOL_DOWN"
         const val ACTION_WIDGET_VOL_UP = "com.bha.assistant.ACTION_WIDGET_VOL_UP"
+        const val ACTION_WIDGET_TOGGLE_EQ = "com.bha.assistant.ACTION_WIDGET_TOGGLE_EQ"
+        const val ACTION_WIDGET_CYCLE_EQ_PRESET = "com.bha.assistant.ACTION_WIDGET_CYCLE_EQ_PRESET"
+        const val ACTION_WIDGET_TOGGLE_AB_BYPASS = "com.bha.assistant.ACTION_WIDGET_TOGGLE_AB_BYPASS"
+        const val ACTION_WIDGET_TOGGLE_BASS_BOOST = "com.bha.assistant.ACTION_WIDGET_TOGGLE_BASS_BOOST"
+        const val ACTION_WIDGET_TOGGLE_ADAPTIVE_SAMPLING = "com.bha.assistant.ACTION_WIDGET_TOGGLE_ADAPTIVE_SAMPLING"
+        const val ACTION_WIDGET_TOGGLE_EAR_PROTECTION = "com.bha.assistant.ACTION_WIDGET_TOGGLE_EAR_PROTECTION"
+        const val ACTION_WIDGET_RESET_AUDIO_ROUTING = "com.bha.assistant.ACTION_WIDGET_RESET_AUDIO_ROUTING"
 
         fun start(context: Context) {
             if (!PermissionHelper.hasBluetoothPermission(context)) {

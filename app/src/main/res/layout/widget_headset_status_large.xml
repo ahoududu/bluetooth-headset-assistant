@@ -73,7 +73,7 @@
         android:textColor="#475569"
         android:textSize="11.5sp" />
 
-    <Space
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
@@ -88,7 +88,8 @@
             <TextView
                 android:id="@+id/widget_tile_codec"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
@@ -96,6 +97,7 @@
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="编码\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
@@ -103,7 +105,8 @@
             <TextView
                 android:id="@+id/widget_tile_rate"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
@@ -111,6 +114,7 @@
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="采样率\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
@@ -118,13 +122,15 @@
             <TextView
                 android:id="@+id/widget_tile_bits"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="42dp"
                 android:layout_weight="1"
                 android:background="@drawable/widget_pill_bg"
                 android:ellipsize="end"
                 android:gravity="center_vertical"
                 android:maxLines="2"
                 android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
                 android:text="位深/声道\n--"
                 android:textColor="#0F172A"
                 android:textSize="11.5sp" />
@@ -186,7 +192,7 @@
                 android:textSize="11.5sp" />
         </LinearLayout>
 
-    <Space
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />

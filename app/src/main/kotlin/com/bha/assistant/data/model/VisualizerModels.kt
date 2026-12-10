@@ -245,6 +245,142 @@ data class VisualizerModuleConfig(
 }
 
 /**
+ * 信息与快捷控制组合台可选展示的信息模块（需求 3 & 可组合能力）。
+ */
+@Serializable
+enum class HubInfoModule(val label: String, val shortLabel: String) {
+    CODEC_DETAIL("蓝牙编码与码率", "编码"),
+    AUDIO_SOURCE_SRC("AudioFlinger 多音源 & SRC", "音源"),
+    AUDIOFX_SPATIAL("AudioFX 调音与空间音频", "调音"),
+    DEVICE_LINK_DIAG("电量 / 音量 / 链路与授权", "链路")
+}
+
+/**
+ * 桌面快捷控制 / 切换开关动作（需求 4 & 可组合能力）。
+ */
+@Serializable
+enum class HubQuickAction(val label: String, val shortLabel: String, val isStateful: Boolean) {
+    HIRES("Hi-Res 音质", "Hi-Res", false),
+    LOW_LATENCY("游戏低延迟", "低延迟", false),
+    SAFE_FALLBACK("安全默认 48k", "安全48k", false),
+    APPLY_RULE("立即应用规则", "应用规则", false),
+    EQ_TOGGLE("EQ 音效总开关", "EQ开关", true),
+    EQ_PRESET_CYCLE("轮换 EQ 预设", "切预设", false),
+    AB_BYPASS("A/B 原声盲听", "A/B对比", true),
+    BASS_BOOST("重低音增强", "重低音", true),
+    ADAPTIVE_SAMPLING("自适应音源采样率", "自适应", true),
+    EAR_PROTECTION("防炸耳音量保护", "防炸耳", true),
+    VOL_DOWN("音量 -8%", "音量-", false),
+    VOL_UP("音量 +8%", "音量+", false),
+    AUDIO_RESET("异常无声重置", "声路重置", false),
+    REFRESH("刷新链路状态", "刷新", false)
+}
+
+enum class HubWidgetTemplate(
+    val title: String,
+    val defaultInfoModules: List<HubInfoModule>,
+    val defaultQuickActions: List<HubQuickAction>,
+    val defaultDarkTheme: Boolean = false
+) {
+    INFO_LINK(
+        title = "音频链路与音源看板",
+        defaultInfoModules = listOf(
+            HubInfoModule.CODEC_DETAIL,
+            HubInfoModule.AUDIO_SOURCE_SRC,
+            HubInfoModule.AUDIOFX_SPATIAL,
+            HubInfoModule.DEVICE_LINK_DIAG
+        ),
+        defaultQuickActions = listOf(
+            HubQuickAction.REFRESH,
+            HubQuickAction.EQ_TOGGLE
+        )
+    ),
+    QUICK_CONTROLS(
+        title = "快捷开关控制台",
+        defaultInfoModules = emptyList(),
+        defaultQuickActions = listOf(
+            HubQuickAction.HIRES,
+            HubQuickAction.LOW_LATENCY,
+            HubQuickAction.EQ_TOGGLE,
+            HubQuickAction.EQ_PRESET_CYCLE,
+            HubQuickAction.AB_BYPASS,
+            HubQuickAction.ADAPTIVE_SAMPLING,
+            HubQuickAction.VOL_DOWN,
+            HubQuickAction.VOL_UP
+        )
+    ),
+    COMPOSITE_HUB(
+        title = "信息与快切组合台",
+        defaultInfoModules = listOf(
+            HubInfoModule.CODEC_DETAIL,
+            HubInfoModule.AUDIO_SOURCE_SRC,
+            HubInfoModule.AUDIOFX_SPATIAL
+        ),
+        defaultQuickActions = listOf(
+            HubQuickAction.HIRES,
+            HubQuickAction.LOW_LATENCY,
+            HubQuickAction.EQ_TOGGLE,
+            HubQuickAction.ADAPTIVE_SAMPLING,
+            HubQuickAction.AB_BYPASS,
+            HubQuickAction.REFRESH
+        )
+    )
+}
+
+/**
+ * 单个桌面「全能频谱」小组件实例（按 appWidgetId 隔离）的独立渲染与样式配置。
+ */
+@Serializable
+data class WidgetVisualizerInstanceConfig(
+    val style: WidgetVisualizerStyle = WidgetVisualizerStyle.SPECTRUM_PEAK,
+    val palette: VisualizerPalette = VisualizerPalette.CYBER_CYAN,
+    val minimalMode: Boolean = false,
+    val opacityPercent: Int = 100,
+    val gainMultiplier: Float = 1.0f,
+    val minFreqHz: Int = 20,
+    val maxFreqHz: Int = 20_000,
+    val barCount: Int = 48,
+    val cornerRadiusDp: Float = 4.0f,
+    val barGapDp: Float = 2.0f,
+    val glowIntensity: Float = 0.35f,
+    val showGrid: Boolean = true,
+    val showPeakHold: Boolean = true
+) {
+    fun sanitized(): WidgetVisualizerInstanceConfig {
+        val safeMin = minFreqHz.coerceIn(20, 19_900)
+        val safeMax = maxFreqHz.coerceIn(safeMin + 100, 20_000)
+        return copy(
+            opacityPercent = opacityPercent.coerceIn(0, 100),
+            gainMultiplier = gainMultiplier.coerceIn(0.4f, 2.2f),
+            minFreqHz = safeMin,
+            maxFreqHz = safeMax,
+            barCount = barCount.coerceIn(16, 64),
+            cornerRadiusDp = cornerRadiusDp.coerceIn(0f, 12f),
+            barGapDp = barGapDp.coerceIn(0.5f, 6f),
+            glowIntensity = glowIntensity.coerceIn(0f, 1f)
+        )
+    }
+}
+
+/**
+ * 单个桌面「信息展示 / 快捷切换 / 自由组合台」小组件实例配置。
+ */
+@Serializable
+data class CompositeWidgetInstanceConfig(
+    val customTitle: String = "",
+    val infoModules: List<HubInfoModule> = emptyList(),
+    val quickActions: List<HubQuickAction> = emptyList(),
+    val opacityPercent: Int = 100,
+    val darkTheme: Boolean = false
+) {
+    fun sanitized(): CompositeWidgetInstanceConfig = copy(
+        infoModules = infoModules.distinct().take(4),
+        quickActions = quickActions.distinct().take(8),
+        opacityPercent = opacityPercent.coerceIn(0, 100)
+    )
+}
+
+/**
  * 持久化保存的可视化工作台整体排版与桌面小组件样式配置。
  */
 @Serializable
@@ -262,7 +398,9 @@ data class VisualizerWorkspaceConfig(
     val widgetCustomRefreshHz: Int = 20,
     val visualizerCaptureSize: Int = 0,
     val visualizerSampleRateOverrideHz: Int = 0,
-    val compactMultiColumnEnabled: Boolean = false
+    val compactMultiColumnEnabled: Boolean = false,
+    val widgetVisualizerInstances: Map<String, WidgetVisualizerInstanceConfig> = emptyMap(),
+    val compositeWidgetInstances: Map<String, CompositeWidgetInstanceConfig> = emptyMap()
 ) {
     fun sanitized(): VisualizerWorkspaceConfig = copy(
         gridColumns = gridColumns.coerceIn(1, 3),
@@ -277,8 +415,32 @@ data class VisualizerWorkspaceConfig(
         visualizerSampleRateOverrideHz = when (visualizerSampleRateOverrideHz) {
             44_100, 48_000, 96_000, 192_000 -> visualizerSampleRateOverrideHz
             else -> 0
-        }
+        },
+        widgetVisualizerInstances = widgetVisualizerInstances.mapValues { (_, v) -> v.sanitized() },
+        compositeWidgetInstances = compositeWidgetInstances.mapValues { (_, v) -> v.sanitized() }
     )
+
+    fun visualizerInstanceOrDefault(widgetId: Int): WidgetVisualizerInstanceConfig =
+        widgetVisualizerInstances[widgetId.toString()]?.sanitized()
+            ?: WidgetVisualizerInstanceConfig(
+                style = desktopWidgetStyle,
+                palette = desktopWidgetPalette,
+                minimalMode = desktopWidgetMinimalMode,
+                opacityPercent = desktopWidgetOpacityPercent
+            ).sanitized()
+
+    fun compositeInstanceOrDefault(
+        widgetId: Int,
+        template: HubWidgetTemplate
+    ): CompositeWidgetInstanceConfig =
+        compositeWidgetInstances[widgetId.toString()]?.sanitized()
+            ?: CompositeWidgetInstanceConfig(
+                customTitle = "",
+                infoModules = template.defaultInfoModules,
+                quickActions = template.defaultQuickActions,
+                opacityPercent = desktopWidgetOpacityPercent,
+                darkTheme = template.defaultDarkTheme
+            ).sanitized()
 
     fun effectiveStudioIntervalMs(): Long = (1000.0 / studioCustomFps.coerceIn(20, 240))
         .toLong()

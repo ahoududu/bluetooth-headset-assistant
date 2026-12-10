@@ -573,6 +573,7 @@ private fun BluetoothHeadsetAssistantRoot(
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                     onResetAudioRoutingSafely = { viewModel.resetAudioRoutingSafely() },
+                    onRefreshDumpState = { viewModel.refreshNow() },
                     onShowMessage = { msg -> showQuickSnackbar(msg) }
                 )
             }

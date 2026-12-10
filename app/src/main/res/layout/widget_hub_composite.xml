@@ -1,0 +1,401 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hub_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <ImageView
+        android:id="@+id/hub_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_card_bg" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="7dp">
+
+        <!-- 顶栏：标题 + 状态徽章 + 独立配置按钮 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/hub_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="音频链路控制台"
+                android:textColor="#0F172A"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hub_status_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="5dp"
+                android:background="@drawable/widget_badge_bg"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="2dp"
+                android:text="待机"
+                android:textColor="#00506E"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/hub_btn_configure"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_badge_bg"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="⚙"
+                android:textColor="#334155"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 可选信息展示区（最多 4 个模块化卡片，支持按宽高自适应隐藏） -->
+        <LinearLayout
+            android:id="@+id/hub_info_section"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="4dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/hub_info_row_0"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/hub_info_card_0"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_pill_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp">
+
+                    <TextView
+                        android:id="@+id/hub_info_label_0"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="编码"
+                        android:textColor="#64748B"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/hub_info_val_0"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:lineSpacingMultiplier="0.94"
+                        android:maxLines="2"
+                        android:text="--"
+                        android:textColor="#0F172A"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/hub_info_card_1"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_pill_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp">
+
+                    <TextView
+                        android:id="@+id/hub_info_label_1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="音源"
+                        android:textColor="#64748B"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/hub_info_val_1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:lineSpacingMultiplier="0.94"
+                        android:maxLines="2"
+                        android:text="--"
+                        android:textColor="#0F172A"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/hub_info_row_1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/hub_info_card_2"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_pill_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp">
+
+                    <TextView
+                        android:id="@+id/hub_info_label_2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="调音"
+                        android:textColor="#64748B"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/hub_info_val_2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:lineSpacingMultiplier="0.94"
+                        android:maxLines="2"
+                        android:text="--"
+                        android:textColor="#0F172A"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/hub_info_card_3"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_pill_bg"
+                    android:orientation="vertical"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="3dp">
+
+                    <TextView
+                        android:id="@+id/hub_info_label_3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="链路"
+                        android:textColor="#64748B"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/hub_info_val_3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:includeFontPadding="false"
+                        android:lineSpacingMultiplier="0.94"
+                        android:maxLines="2"
+                        android:text="--"
+                        android:textColor="#0F172A"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 可选快捷设置/切换区（最多 8 颗按钮，2 行 × 4 列） -->
+        <LinearLayout
+            android:id="@+id/hub_actions_section"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="vertical">
+
+            <LinearLayout
+                android:id="@+id/hub_action_row_0"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/hub_btn_0"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="Hi-Res"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_1"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="低延迟"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_2"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="EQ开关"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_3"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="刷新"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/hub_action_row_1"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/hub_btn_4"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="自适应"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_5"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="A/B对比"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_6"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="音量-"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+
+                <Button
+                    android:id="@+id/hub_btn_7"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="0dp"
+                    android:layout_height="26dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/widget_btn_tonal_bg"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:minHeight="0dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="音量+"
+                    android:textAllCaps="false"
+                    android:textColor="#0F172A"
+                    android:textSize="10sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

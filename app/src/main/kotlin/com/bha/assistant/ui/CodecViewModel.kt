@@ -31,6 +31,7 @@ import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
+import com.bha.assistant.widget.CompositeHubWidgetProvider
 import com.bha.assistant.widget.HeadsetStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -437,7 +438,12 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateGlobalSettings(transform: (GlobalSettings) -> GlobalSettings) {
         viewModelScope.launch {
-            settingsRepo.updateGlobalSettings(transform)
+            val updated = settingsRepo.updateGlobalSettings(transform)
+            CompositeHubWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                globalSettingsOverride = updated
+            )
         }
     }
 
@@ -612,12 +618,18 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAudioFxSettings(transform: (AudioFxSettings) -> AudioFxSettings) {
         fxPreviewJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
+            var updatedFx = AudioFxSettings()
             audioFxMutex.withLock {
-                val updated = settingsRepo.updateAudioFxSettings(transform)
-                audioFxManager.applySettings(updated)
+                updatedFx = settingsRepo.updateAudioFxSettings(transform)
+                audioFxManager.applySettings(updatedFx)
             }
             withContext(Dispatchers.Main.immediate) {
                 bluetoothRepo.syncAudioFxAndSpatializerState()
+                CompositeHubWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    audioFxOverride = updatedFx
+                )
             }
         }
     }
@@ -686,6 +698,11 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 wsConfigOverride = updatedCfg
             )
             HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+            CompositeHubWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                wsConfigOverride = updatedCfg
+            )
             val modeDesc = if (minimalMode) "简洁全画布" else "完整面板"
             bluetoothRepo.emitStatusMessage("已同步桌面小组件：${style.label} · ${refreshMode.shortLabel} · $modeDesc · 透明度 ${clampedOpacity}%")
         }
@@ -728,6 +745,11 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (clampedOpacity != null) {
                 HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+                CompositeHubWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    wsConfigOverride = updatedCfg
+                )
             }
             when {
                 clampedOpacity != null -> bluetoothRepo.emitStatusMessage("桌面小组件背景不透明度已设为：${clampedOpacity}%")

@@ -80,23 +80,14 @@ open class BaseHeadsetStatusWidgetProvider(
     }
 }
 
-class HeadsetStatusMiniWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidgetTier.MINI)
-
-class HeadsetStatusBarWidgetProvider : BaseHeadsetStatusWidgetProvider(SharedWidgetSizeTier.BAR)
-
-class HeadsetStatusLargeWidgetProvider : BaseHeadsetStatusWidgetProvider(SharedWidgetSizeTier.LARGE)
-
 /**
- * 标准 4×2 蓝牙耳机状态桌面小组件，同时作为全尺寸状态小组件家族的统一更新入口。
+ * 全尺寸自适应蓝牙耳机状态桌面小组件（单入口按实际桌面大小自动切换 迷你 2×1 / 横条 4×1 / 标准 4×2 / 控制台 4×3+）。
  */
 class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidgetTier.STANDARD) {
 
     companion object {
         private val PROVIDER_TIERS = listOf(
-            HeadsetStatusMiniWidgetProvider::class.java to SharedWidgetSizeTier.MINI,
-            HeadsetStatusBarWidgetProvider::class.java to SharedWidgetSizeTier.BAR,
-            HeadsetStatusWidgetProvider::class.java to SharedWidgetSizeTier.STANDARD,
-            HeadsetStatusLargeWidgetProvider::class.java to SharedWidgetSizeTier.LARGE
+            HeadsetStatusWidgetProvider::class.java to SharedWidgetSizeTier.STANDARD
         )
 
         fun updateAll(context: Context, snapshot: BluetoothAudioSnapshot) {

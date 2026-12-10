@@ -22,6 +22,7 @@ import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
+import com.bha.assistant.data.model.WidgetVisualizerInstanceConfig
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
@@ -102,11 +103,23 @@ open class BaseVisualizerWidgetProvider(
     override fun onDeleted(context: Context, appWidgetIds: IntArray) {
         super.onDeleted(context, appWidgetIds)
         AudioVisualizerWidgetProvider.markDeleted(appWidgetIds)
+        val app = context.applicationContext as? BluetoothHeadsetAssistantApp ?: return
+        val deletedKeys = appWidgetIds.map { it.toString() }.toSet()
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                app.settingsRepository.updateVisualizerConfig { cur ->
+                    cur.copy(widgetVisualizerInstances = cur.widgetVisualizerInstances - deletedKeys)
+                }
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 }
 
 /**
- * 标准 4×2 全能切换桌面频谱小组件，同时承担整个可视化小组件家族的调度、状态维护与高频局部更新。
+ * 全能自适应桌面频谱小组件（单入口自适应 2×1 / 4×1 / 4×2 / 4×3+ 尺寸，支持多实例独立配置样式与参数）。
  */
 class AudioVisualizerWidgetProvider :
     BaseVisualizerWidgetProvider(fixedType = null, defaultSizeTier = VizWidgetSizeTier.STANDARD) {
@@ -118,23 +131,15 @@ class AudioVisualizerWidgetProvider :
             val defaultSizeTier: VizWidgetSizeTier
         )
 
+        private data class InstanceBitmapKey(
+            val type: VisualizerWidgetType,
+            val cfg: WidgetVisualizerInstanceConfig,
+            val width: Int,
+            val height: Int
+        )
+
         private val ALL_PROVIDERS = listOf(
-            // 4 种尺寸的全能切换频谱小组件
-            ProviderSpec(AudioVisualizerMiniWidgetProvider::class.java, null, VizWidgetSizeTier.MINI),
-            ProviderSpec(AudioVisualizerBarWidgetProvider::class.java, null, VizWidgetSizeTier.BAR),
-            ProviderSpec(AudioVisualizerWidgetProvider::class.java, null, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(AudioVisualizerLargeWidgetProvider::class.java, null, VizWidgetSizeTier.LARGE),
-            // 全部 10 款独立专属桌面频谱小组件
-            ProviderSpec(SpectrumPeakWidgetProvider::class.java, VisualizerWidgetType.SPECTRUM_PEAK, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(MusicalSpectrumWidgetProvider::class.java, VisualizerWidgetType.MUSICAL_SPECTRUM, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(MirrorWaveWidgetProvider::class.java, VisualizerWidgetType.MIRROR_WAVE_BARS, VizWidgetSizeTier.BAR),
-            ProviderSpec(OscilloscopeWidgetProvider::class.java, VisualizerWidgetType.OSCILLOSCOPE, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(LissajousPhaseWidgetProvider::class.java, VisualizerWidgetType.LISSAJOUS_PHASE, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(SpectrogramWidgetProvider::class.java, VisualizerWidgetType.SPECTROGRAM, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(VuMeterWidgetProvider::class.java, VisualizerWidgetType.VU_METER, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(RadialSpectrumWidgetProvider::class.java, VisualizerWidgetType.RADIAL_SPECTRUM, VizWidgetSizeTier.STANDARD),
-            ProviderSpec(WaveEnvelopeWidgetProvider::class.java, VisualizerWidgetType.WAVE_ENVELOPE, VizWidgetSizeTier.BAR),
-            ProviderSpec(AudioTelemetryWidgetProvider::class.java, VisualizerWidgetType.AUDIO_TELEMETRY, VizWidgetSizeTier.STANDARD)
+            ProviderSpec(AudioVisualizerWidgetProvider::class.java, null, VizWidgetSizeTier.STANDARD)
         )
 
         private val STATIC_BARS_24 = listOf(
@@ -176,6 +181,7 @@ class AudioVisualizerWidgetProvider :
         private val lastLayoutIdByWidgetId = ConcurrentHashMap<Int, Int>()
         private val lastHudVisibleByWidgetId = ConcurrentHashMap<Int, Boolean>()
         private val lastOpacityByWidgetId = ConcurrentHashMap<Int, Int>()
+        private val lastInstanceCfgByWidgetId = ConcurrentHashMap<Int, WidgetVisualizerInstanceConfig>()
         private val hudExpandedUntilMs = ConcurrentHashMap<Int, Long>()
         private val hudCollapseJobs = ConcurrentHashMap<Int, Job>()
         private val hudScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -207,6 +213,7 @@ class AudioVisualizerWidgetProvider :
                 lastLayoutIdByWidgetId.remove(id)
                 lastHudVisibleByWidgetId.remove(id)
                 lastOpacityByWidgetId.remove(id)
+                lastInstanceCfgByWidgetId.remove(id)
                 hudExpandedUntilMs.remove(id)
                 hudCollapseJobs.remove(id)?.cancel()
             }
@@ -275,7 +282,11 @@ class AudioVisualizerWidgetProvider :
             }
         }
 
-        private fun refreshSingleWidget(context: Context, widgetId: Int) {
+        fun refreshSingleWidget(
+            context: Context,
+            widgetId: Int,
+            wsConfigOverride: VisualizerWorkspaceConfig? = null
+        ) {
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
             val snapshot = app?.bluetoothRepository?.snapshot?.value ?: BluetoothAudioSnapshot()
             val frame = recentLiveFrameOrNull()
@@ -293,7 +304,7 @@ class AudioVisualizerWidgetProvider :
                         snapshot = snapshot,
                         prepared = prepared,
                         forceFull = true,
-                        wsConfigOverride = null
+                        wsConfigOverride = wsConfigOverride
                     )
                     return
                 }
@@ -476,13 +487,7 @@ class AudioVisualizerWidgetProvider :
             val wsConfig = wsConfigOverride
                 ?: app?.settingsRepository?.visualizerConfig?.value
                 ?: VisualizerWorkspaceConfig()
-            val activeGlobalType = wsConfig.desktopWidgetStyle.toWidgetType()
-            val renderType = fixedType ?: activeGlobalType
-            val palette = wsConfig.desktopWidgetPalette
-            val refreshMode = wsConfig.desktopRefreshMode
             val customRefreshHz = wsConfig.widgetCustomRefreshHz.coerceIn(2, 120)
-            val minimalMode = wsConfig.desktopWidgetMinimalMode
-            val opacityPercent = wsConfig.desktopWidgetOpacityPercent.coerceIn(0, 100)
             val isLive = prepared.isLive
 
             val openIntent = PendingIntent.getActivity(
@@ -492,13 +497,19 @@ class AudioVisualizerWidgetProvider :
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val bitmapCache = HashMap<Triple<VisualizerWidgetType, Int, Int>, Bitmap>()
+            val bitmapCache = HashMap<InstanceBitmapKey, Bitmap>()
 
             for (widgetId in appWidgetIds) {
+                val instCfg = wsConfig.visualizerInstanceOrDefault(widgetId)
+                val renderType = fixedType ?: instCfg.style.toWidgetType()
+                val palette = instCfg.palette
+                val minimalMode = instCfg.minimalMode
+                val opacityPercent = instCfg.opacityPercent.coerceIn(0, 100)
+
                 val options = manager.getAppWidgetOptions(widgetId)
                 val sizeTier = WidgetSizeResolver.resolveTier(options, defaultSizeTier)
                 val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType, minimalMode, customRefreshHz)
-                val cacheKey = Triple(renderType, bmpW, bmpH)
+                val cacheKey = InstanceBitmapKey(renderType, instCfg, bmpW, bmpH)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
                         type = renderType,
@@ -515,7 +526,8 @@ class AudioVisualizerWidgetProvider :
                         isLive = isLive,
                         widthPx = bmpW,
                         heightPx = bmpH,
-                        bgOpacityPercent = opacityPercent
+                        bgOpacityPercent = opacityPercent,
+                        instanceConfig = instCfg
                     )
                 }
 
@@ -537,12 +549,16 @@ class AudioVisualizerWidgetProvider :
                 val prevOpacity = lastOpacityByWidgetId.put(widgetId, opacityPercent)
                 val opacityChangedForWidget = prevOpacity != null && prevOpacity != opacityPercent
 
+                val prevInstCfg = lastInstanceCfgByWidgetId.put(widgetId, instCfg)
+                val instCfgChanged = prevInstCfg != null && prevInstCfg != instCfg
+
                 val badgeChangedForWidget = lastBadgeLiveByWidgetId[widgetId] != isLive
                 lastBadgeLiveByWidgetId[widgetId] = isLive
                 val layoutChangedForWidget = lastLayoutIdByWidgetId[widgetId] != layoutId
                 lastLayoutIdByWidgetId[widgetId] = layoutId
 
-                val needsFullUpdate = forceFull || layoutChangedForWidget || hudChangedForWidget || opacityChangedForWidget || !initializedWidgetIds.contains(widgetId)
+                val needsFullUpdate = forceFull || layoutChangedForWidget || hudChangedForWidget ||
+                    opacityChangedForWidget || instCfgChanged || !initializedWidgetIds.contains(widgetId)
                 if (!needsFullUpdate) {
                     val partial = RemoteViews(context.packageName, layoutId)
                     partial.setImageViewBitmap(R.id.viz_widget_image, bitmap)
@@ -563,6 +579,14 @@ class AudioVisualizerWidgetProvider :
                     )
                     val cycleRefreshIntent = widgetBroadcastIntent(
                         context, baseReq + 3, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE, widgetId
+                    )
+                    val configureIntent = PendingIntent.getActivity(
+                        context,
+                        40_000 + (widgetId and 0xFFFF),
+                        Intent(context, WidgetConfigureActivity::class.java)
+                            .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                     )
                     val refreshBadgeText = "${customRefreshHz}Hz"
                     val views = if (minimalMode) {
@@ -586,6 +610,7 @@ class AudioVisualizerWidgetProvider :
                             hudVisible = hudVisible,
                             bitmap = bitmap,
                             openIntent = openIntent,
+                            configureIntent = configureIntent,
                             toggleHudIntent = toggleHudIntent,
                             collapseHudIntent = collapseHudIntent,
                             cycleStyleIntent = cycleStyleIntent,
@@ -606,6 +631,7 @@ class AudioVisualizerWidgetProvider :
                             isLive = isLive,
                             bitmap = bitmap,
                             openIntent = openIntent,
+                            configureIntent = configureIntent,
                             cycleStyleIntent = cycleStyleIntent,
                             cyclePaletteIntent = cyclePaletteIntent,
                             cycleRefreshIntent = cycleRefreshIntent
@@ -631,6 +657,7 @@ class AudioVisualizerWidgetProvider :
             hudVisible: Boolean,
             bitmap: Bitmap,
             openIntent: PendingIntent,
+            configureIntent: PendingIntent,
             toggleHudIntent: PendingIntent,
             collapseHudIntent: PendingIntent,
             cycleStyleIntent: PendingIntent,
@@ -670,10 +697,11 @@ class AudioVisualizerWidgetProvider :
                     if (isMini || sizeTier == VizWidgetSizeTier.BAR) "应用" else "工作台"
                 )
 
-                // 点击 HUD 空白区域或「收起」立即恢复纯净频谱；点击标题/工作台跳转主 App；点击控制按钮保持并续期 HUD
+                // 点击 HUD 空白区域或「收起」立即恢复纯净频谱；点击 ⚙ 打开当前小组件专属配置；点击控制按钮保持并续期 HUD
                 views.setOnClickPendingIntent(R.id.viz_hud_overlay, collapseHudIntent)
                 views.setOnClickPendingIntent(R.id.viz_hud_spacer, collapseHudIntent)
                 views.setOnClickPendingIntent(R.id.viz_widget_title, openIntent)
+                views.setOnClickPendingIntent(R.id.viz_btn_configure, configureIntent)
                 views.setOnClickPendingIntent(R.id.viz_widget_refresh_badge, cycleRefreshIntent)
                 views.setOnClickPendingIntent(
                     R.id.viz_widget_badge,
@@ -755,6 +783,7 @@ class AudioVisualizerWidgetProvider :
             isLive: Boolean,
             bitmap: Bitmap,
             openIntent: PendingIntent,
+            configureIntent: PendingIntent,
             cycleStyleIntent: PendingIntent,
             cyclePaletteIntent: PendingIntent,
             cycleRefreshIntent: PendingIntent
@@ -781,6 +810,7 @@ class AudioVisualizerWidgetProvider :
             }
 
             views.setOnClickPendingIntent(R.id.viz_widget_root, openIntent)
+            views.setOnClickPendingIntent(R.id.viz_btn_configure, configureIntent)
             views.setOnClickPendingIntent(
                 R.id.viz_widget_badge,
                 if (isFixedType) cyclePaletteIntent else cycleStyleIntent

@@ -52,6 +52,19 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/viz_btn_configure"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/widget_dark_badge_bg"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="⚙"
+                android:textColor="#CBD5E1"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
                 android:id="@+id/viz_widget_refresh_badge"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

@@ -20,8 +20,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
@@ -34,6 +37,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +79,7 @@ fun SettingsScreen(
     onRequestRecordAudioPermission: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onResetAudioRoutingSafely: () -> Unit,
+    onRefreshDumpState: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -95,10 +100,20 @@ fun SettingsScreen(
 
     var isDraggingWidgetOpacity by remember { mutableStateOf(false) }
     var draftWidgetOpacity by remember { mutableFloatStateOf(visualizerConfig.desktopWidgetOpacityPercent.toFloat()) }
+    var showDumpGuideDialog by remember { mutableStateOf(false) }
     LaunchedEffect(visualizerConfig.desktopWidgetOpacityPercent, isDraggingWidgetOpacity) {
         if (!isDraggingWidgetOpacity) {
             draftWidgetOpacity = visualizerConfig.desktopWidgetOpacityPercent.toFloat()
         }
+    }
+
+    if (showDumpGuideDialog) {
+        DumpPermissionGuideDialog(
+            hasDumpPermission = snapshot.hasDumpPermission,
+            onRefreshProbe = onRefreshDumpState,
+            onShowMessage = onShowMessage,
+            onDismiss = { showDumpGuideDialog = false }
+        )
     }
 
     Column(
@@ -201,8 +216,82 @@ fun SettingsScreen(
                     subtitle = "每 1.5 秒以有声播放音轨（S=A 且非 -inf）中的最高采样率对齐蓝牙输出以防 SRC；注意会覆盖手动或自动规则锁定的 192 kHz，如需固定采样率请关闭",
                     checked = settings.adaptiveSamplingEnabled,
                     helpTopic = CodecHelpTopics.sourceTrackAndSrc,
-                    onCheckedChange = { v -> onUpdateSettings { it.copy(adaptiveSamplingEnabled = v) } }
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(adaptiveSamplingEnabled = v) }
+                        if (v && !snapshot.hasDumpPermission) {
+                            showDumpGuideDialog = true
+                            onShowMessage("当前设备尚未授予 DUMP 权限，请按指引执行 ADB 授权命令")
+                        }
+                    }
                 )
+                if (!snapshot.hasDumpPermission) {
+                    Surface(
+                        color = if (settings.adaptiveSamplingEnabled) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = if (settings.adaptiveSamplingEnabled) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        StatusWarningAccent
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = if (settings.adaptiveSamplingEnabled) {
+                                        "已开启自适应开关，但检测到本机尚未授予 DUMP 权限（当前无法读取各应用音源采样率，功能暂不生效）"
+                                    } else {
+                                        "本机尚未授予 DUMP 权限，开启后需先通过电脑 ADB / Shizuku 授权一次"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (settings.adaptiveSamplingEnabled) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(onClick = { showDumpGuideDialog = true }) {
+                                    Text("查看开启指引")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(ClipboardManager::class.java)
+                                        cm?.setPrimaryClip(ClipData.newPlainText("adb_dump", adbDumpCommand))
+                                        onShowMessage("已复制 ADB 授权命令到剪贴板")
+                                    }
+                                ) {
+                                    Text("复制 ADB 命令")
+                                }
+                                TextButton(onClick = {
+                                    onRefreshDumpState()
+                                    onShowMessage("正在重新检测 DUMP 权限…")
+                                }) {
+                                    Text("重新检测")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 HorizontalDivider()
 
@@ -342,7 +431,7 @@ fun SettingsScreen(
                     HelpInfoButton(topic = CodecHelpTopics.visualizerPermission)
                 }
                 Text(
-                    text = "桌面小组件已全面支持多种尺寸预设（2×1 / 4×1 / 2×2 / 4×2 / 4×3 及自由拖拽缩放）：包含 4 种尺寸的「耳机状态」、4 种尺寸的「全能频谱」以及全部 10 款独立频谱/电平/声场小组件；控制中心也可添加「蓝牙编码助手」快捷磁贴。",
+                    text = "桌面小组件已精简整理为 5 个全尺寸自适应入口（2×1 / 4×1 / 2×2 / 4×2 / 4×3+ 自由拉伸）：包含「全能频谱」（支持添加多个并按实例独立配置 14 款样式、频段与参数）、「耳机状态」、「音频链路与音源看板」、「快捷开关控制台」以及可自由勾选组合的「信息与快切组合台」；控制中心也可添加「蓝牙编码助手」快捷磁贴。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -569,4 +658,103 @@ private fun SettingSwitchRow(
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+@Composable
+internal fun DumpPermissionGuideDialog(
+    hasDumpPermission: Boolean,
+    onRefreshProbe: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val adbCmd = "adb shell pm grant ${context.packageName} android.permission.DUMP"
+    var rechecked by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = if (hasDumpPermission) StatusConnectedAccent else StatusWarningAccent
+                )
+                Text("如何开启 DUMP 音源探测权限")
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (hasDumpPermission) {
+                        "已检测到 DUMP 权限生效！自适应音源采样率与多音源/SRC 探测可正常工作。"
+                    } else {
+                        "Android 安全机制规定 android.permission.DUMP 不能由应用内弹窗授予（仅能通过电脑 ADB 或手机端 Shizuku 授予一次）。换新设备或重装应用后需重新授权。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (hasDumpPermission) StatusConnectedAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!hasDumpPermission) {
+                    Text(
+                        text = "1. 手机打开「开发者选项 → USB 调试 / 无线调试」并连接电脑（或使用 Shizuku）；\n2. 在终端执行以下命令：\n3. 回到此弹窗点击「重新检测」。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = adbCmd,
+                            style = MonoMetricStyle,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    if (rechecked) {
+                        Text(
+                            text = "检测结果：当前仍未检测到 DUMP 权限，请确认命令已在当前手机执行且无报错。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!hasDumpPermission) {
+                Button(
+                    onClick = {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("adb_dump", adbCmd))
+                        onShowMessage("已复制 ADB DUMP 授权命令")
+                    }
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("复制命令")
+                }
+            } else {
+                Button(onClick = onDismiss) { Text("完成") }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        rechecked = true
+                        onRefreshProbe()
+                    }
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("重新检测")
+                }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        }
+    )
 }

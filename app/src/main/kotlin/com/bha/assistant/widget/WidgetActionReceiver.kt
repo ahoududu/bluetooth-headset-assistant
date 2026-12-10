@@ -8,7 +8,9 @@ import android.media.AudioManager
 import android.widget.Toast
 import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.MainActivity
+import com.bha.assistant.bluetooth.AudioFlingerProbe
 import com.bha.assistant.bluetooth.CodecQuickPreset
+import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
@@ -47,33 +49,63 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_STYLE -> {
                             val styles = WidgetVisualizerStyle.entries
-                            val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                                val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
-                                cur.copy(desktopWidgetStyle = styles[nextIdx])
+                            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                var nextStyle = WidgetVisualizerStyle.SPECTRUM_PEAK
+                                val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
+                                    val baseInst = cur.visualizerInstanceOrDefault(widgetId)
+                                    val nextIdx = (styles.indexOf(baseInst.style) + 1) % styles.size
+                                    nextStyle = styles[nextIdx]
+                                    val nextInst = baseInst.copy(style = nextStyle)
+                                    cur.copy(
+                                        widgetVisualizerInstances = cur.widgetVisualizerInstances + (widgetId.toString() to nextInst)
+                                    )
+                                }
+                                Toast.makeText(context, "样式：${nextStyle.label}", Toast.LENGTH_SHORT).show()
+                                AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
+                                AudioVisualizerWidgetProvider.refreshSingleWidget(context, widgetId, updatedCfg)
+                            } else {
+                                val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
+                                    val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
+                                    cur.copy(desktopWidgetStyle = styles[nextIdx])
+                                }
+                                AudioVisualizerWidgetProvider.updateAll(
+                                    context = context,
+                                    snapshot = app.bluetoothRepository.snapshot.value,
+                                    frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                                    forceFull = true,
+                                    wsConfigOverride = updatedCfg
+                                )
                             }
-                            AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
-                            AudioVisualizerWidgetProvider.updateAll(
-                                context = context,
-                                snapshot = app.bluetoothRepository.snapshot.value,
-                                frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
-                                forceFull = true,
-                                wsConfigOverride = updatedCfg
-                            )
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_VIZ_PALETTE -> {
                             val palettes = VisualizerPalette.entries
-                            val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                                val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
-                                cur.copy(desktopWidgetPalette = palettes[nextIdx])
+                            if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                var nextPal = VisualizerPalette.CYBER_CYAN
+                                val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
+                                    val baseInst = cur.visualizerInstanceOrDefault(widgetId)
+                                    val nextIdx = (palettes.indexOf(baseInst.palette) + 1) % palettes.size
+                                    nextPal = palettes[nextIdx]
+                                    val nextInst = baseInst.copy(palette = nextPal)
+                                    cur.copy(
+                                        widgetVisualizerInstances = cur.widgetVisualizerInstances + (widgetId.toString() to nextInst)
+                                    )
+                                }
+                                Toast.makeText(context, "配色：${nextPal.label}", Toast.LENGTH_SHORT).show()
+                                AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
+                                AudioVisualizerWidgetProvider.refreshSingleWidget(context, widgetId, updatedCfg)
+                            } else {
+                                val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
+                                    val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
+                                    cur.copy(desktopWidgetPalette = palettes[nextIdx])
+                                }
+                                AudioVisualizerWidgetProvider.updateAll(
+                                    context = context,
+                                    snapshot = app.bluetoothRepository.snapshot.value,
+                                    frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                                    forceFull = true,
+                                    wsConfigOverride = updatedCfg
+                                )
                             }
-                            AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
-                            AudioVisualizerWidgetProvider.updateAll(
-                                context = context,
-                                snapshot = app.bluetoothRepository.snapshot.value,
-                                frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
-                                forceFull = true,
-                                wsConfigOverride = updatedCfg
-                            )
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE -> {
                             val modes = WidgetRefreshMode.entries.sortedBy { it.hz }
@@ -101,9 +133,130 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_VOL_DOWN -> {
                             adjustStreamVolumeStep(context, app, stepPercentDelta = -8)
+                            CompositeHubWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_VOL_UP -> {
                             adjustStreamVolumeStep(context, app, stepPercentDelta = +8)
+                            CompositeHubWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_EQ -> {
+                            val updated = app.settingsRepository.updateAudioFxSettings { cur ->
+                                cur.copy(eqEnabled = !cur.eqEnabled, abBypassPreview = false)
+                            }
+                            app.audioFxManager.applySettings(updated)
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            Toast.makeText(
+                                context,
+                                if (updated.eqEnabled) "EQ 音效已开启 (${updated.eqPreset.label})" else "EQ 音效已关闭",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_CYCLE_EQ_PRESET -> {
+                            val presets = EqPreset.entries.filter { it != EqPreset.CUSTOM }
+                            val updated = app.settingsRepository.updateAudioFxSettings { cur ->
+                                val curIdx = presets.indexOf(cur.eqPreset)
+                                val nextPreset = presets[(curIdx + 1) % presets.size]
+                                cur.copy(
+                                    eqEnabled = true,
+                                    eqPreset = nextPreset,
+                                    customBandsDb = nextPreset.bandsDb,
+                                    customBands10Db = nextPreset.bands10Db,
+                                    abBypassPreview = false,
+                                    activeSavedProfileId = null
+                                )
+                            }
+                            app.audioFxManager.applySettings(updated)
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            Toast.makeText(context, "EQ 预设：${updated.eqPreset.label}", Toast.LENGTH_SHORT).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_AB_BYPASS -> {
+                            val updated = app.settingsRepository.updateAudioFxSettings { cur ->
+                                cur.copy(abBypassPreview = !cur.abBypassPreview)
+                            }
+                            app.audioFxManager.applySettings(updated)
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            Toast.makeText(
+                                context,
+                                if (updated.abBypassPreview) "已切换：A/B 原声直通对比" else "已恢复：AudioFX 调音处理",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_BASS_BOOST -> {
+                            val updated = app.settingsRepository.updateAudioFxSettings { cur ->
+                                cur.copy(bassBoostEnabled = !cur.bassBoostEnabled, abBypassPreview = false)
+                            }
+                            app.audioFxManager.applySettings(updated)
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            Toast.makeText(
+                                context,
+                                if (updated.bassBoostEnabled) "重低音增强已开启" else "重低音增强已关闭",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_ADAPTIVE_SAMPLING -> {
+                            val updated = app.settingsRepository.updateGlobalSettings { cur ->
+                                cur.copy(adaptiveSamplingEnabled = !cur.adaptiveSamplingEnabled)
+                            }
+                            val hasDump = AudioFlingerProbe.hasDumpPermission(context)
+                            if (updated.adaptiveSamplingEnabled && hasDump) {
+                                app.bluetoothRepository.probeSourceSampleRateAndAdaptIfEnabled()
+                            }
+                            val msg = when {
+                                updated.adaptiveSamplingEnabled && !hasDump ->
+                                    "已开启自适应，但本机未授 DUMP 权限（请在设置按指引 ADB 授权）"
+                                updated.adaptiveSamplingEnabled -> "自适应音源采样率已开启"
+                                else -> "自适应音源采样率已关闭"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                globalSettingsOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_EAR_PROTECTION -> {
+                            val updated = app.settingsRepository.updateGlobalSettings { cur ->
+                                cur.copy(earProtectionEnabled = !cur.earProtectionEnabled)
+                            }
+                            Toast.makeText(
+                                context,
+                                if (updated.earProtectionEnabled) "防炸耳保护已开启 (上限 ${updated.earProtectionMaxVolumePercent}%)" else "防炸耳保护已关闭",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                globalSettingsOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_RESET_AUDIO_ROUTING -> {
+                            if (!PermissionHelper.hasBluetoothPermission(context)) {
+                                Toast.makeText(context, "请先授予蓝牙连接权限", Toast.LENGTH_SHORT).show()
+                                return@withTimeout
+                            }
+                            app.bluetoothRepository.awaitReadyForCommand(timeoutMs = 1500L)
+                            app.bluetoothRepository.resetAudioRoutingSafely()
+                            CompositeHubWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_REFRESH,
                         CodecAutoSwitchService.ACTION_WIDGET_PRESET_HIRES,

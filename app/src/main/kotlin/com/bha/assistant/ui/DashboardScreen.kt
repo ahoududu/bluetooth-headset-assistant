@@ -150,6 +150,7 @@ fun DashboardScreen(
                         onRequestCdmAssociation = onRequestCdmAssociation,
                         onSetMediaVolume = onSetMediaVolume,
                         onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                        onRefresh = onRefresh,
                         includeCapabilities = true
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -259,6 +260,7 @@ fun DashboardScreen(
                             onRequestCdmAssociation = onRequestCdmAssociation,
                             onSetMediaVolume = onSetMediaVolume,
                             onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                            onRefresh = onRefresh,
                             includeCapabilities = false
                         )
                         QuickPresetsCard(
@@ -322,6 +324,7 @@ private fun ConnectedLeftStatusColumn(
     onRequestCdmAssociation: () -> Unit,
     onSetMediaVolume: (Int) -> Unit,
     onOpenSaveRuleDialog: () -> Unit,
+    onRefresh: () -> Unit,
     includeCapabilities: Boolean
 ) {
     val device = snapshot.device
@@ -348,7 +351,8 @@ private fun ConnectedLeftStatusColumn(
         snapshot = snapshot,
         hasExistingRule = existingRules.any { it.mac.equals(device?.address, ignoreCase = true) },
         onSetMediaVolume = onSetMediaVolume,
-        onOpenSaveRuleDialog = onOpenSaveRuleDialog
+        onOpenSaveRuleDialog = onOpenSaveRuleDialog,
+        onRefresh = onRefresh
     )
     if (includeCapabilities) {
         SupportedCapabilitiesCard(snapshot = snapshot)
@@ -513,7 +517,8 @@ private fun DeviceAndCodecTelemetryCard(
     snapshot: BluetoothAudioSnapshot,
     hasExistingRule: Boolean,
     onSetMediaVolume: (Int) -> Unit,
-    onOpenSaveRuleDialog: () -> Unit
+    onOpenSaveRuleDialog: () -> Unit,
+    onRefresh: () -> Unit
 ) {
     val device = snapshot.device ?: return
     val codec = snapshot.activeCodec
@@ -732,7 +737,8 @@ private fun DeviceAndCodecTelemetryCard(
                 // 多音源探测 + SRC 重采样对比面板
                 SourceTracksAndSrcPanel(
                     snapshot = snapshot,
-                    outputSampleRateMask = codec.sampleRate
+                    outputSampleRateMask = codec.sampleRate,
+                    onRefresh = onRefresh
                 )
             } else {
                 Surface(
@@ -830,7 +836,8 @@ private fun DeviceAndCodecTelemetryCard(
 @Composable
 private fun SourceTracksAndSrcPanel(
     snapshot: BluetoothAudioSnapshot,
-    outputSampleRateMask: Int
+    outputSampleRateMask: Int,
+    onRefresh: () -> Unit
 ) {
     val srcAnalysis = CodecTranslator.analyzeSrcMatch(
         sourceSampleRateHz = snapshot.sourceSampleRateHz,
@@ -905,11 +912,31 @@ private fun SourceTracksAndSrcPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                var showDumpGuide by remember { mutableStateOf(false) }
+                if (showDumpGuide) {
+                    DumpPermissionGuideDialog(
+                        hasDumpPermission = snapshot.hasDumpPermission,
+                        onRefreshProbe = onRefresh,
+                        onShowMessage = { /* snackbar not required here, dialog updates live */ },
+                        onDismiss = { showDumpGuide = false }
+                    )
+                }
                 Text(
-                    text = "可在「设置与诊断」复制 ADB DUMP 命令授权后实时识别各播放器音源采样率",
+                    text = "检测到本机尚未授予 android.permission.DUMP（Android 限制应用无法自带弹窗授权，覆盖/重装也需重新在当前设备授予一次）",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = StatusWarningAccent
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(onClick = { showDumpGuide = true }) {
+                        Text("查看开启指引 / 复制 ADB 命令")
+                    }
+                    TextButton(onClick = onRefresh) {
+                        Text("重新检测")
+                    }
+                }
             }
         }
     }
