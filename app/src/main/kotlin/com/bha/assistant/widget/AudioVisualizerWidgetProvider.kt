@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
@@ -164,6 +165,7 @@ class AudioVisualizerWidgetProvider :
         )
 
         private val dspLock = Any()
+        private val renderLock = Any()
         private const val WIDGET_SPECTRUM_BINS = 48
         private const val WIDGET_HISTORY_INTERVAL_MS = 24L
         private val widgetSmoothBars = FloatArray(WIDGET_SPECTRUM_BINS) { 0.08f }
@@ -289,8 +291,7 @@ class AudioVisualizerWidgetProvider :
         ) {
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
             val snapshot = app?.bluetoothRepository?.snapshot?.value ?: BluetoothAudioSnapshot()
-            val frame = recentLiveFrameOrNull()
-            val prepared = prepareFrameState(frame)
+            val prepared = currentPreparedSnapshot()
             val manager = AppWidgetManager.getInstance(context)
             for (spec in ALL_PROVIDERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, spec.cls))
@@ -308,6 +309,37 @@ class AudioVisualizerWidgetProvider :
                     )
                     return
                 }
+            }
+        }
+
+        private fun currentPreparedSnapshot(): PreparedVizFrame = synchronized(dspLock) {
+            val live = recentLiveFrameOrNull()
+            if (live != null && wasLiveStream) {
+                PreparedVizFrame(
+                    isLive = true,
+                    bars24 = widgetSmoothBars.toList(),
+                    caps24 = widgetPeakCaps.toList(),
+                    waveform = List(widgetSmoothedWaveLen.coerceIn(16, widgetSmoothedWave.size)) { idx ->
+                        widgetSmoothedWave[idx]
+                    },
+                    rms = widgetSmoothedRms,
+                    peak = live.peakLevel,
+                    dbfs = live.peakDbfs,
+                    specHistory = spectrogramHistory.toList(),
+                    envHistory = envelopeHistory.toList()
+                )
+            } else {
+                PreparedVizFrame(
+                    isLive = false,
+                    bars24 = STATIC_BARS_24,
+                    caps24 = STATIC_BARS_24,
+                    waveform = STATIC_WAVEFORM,
+                    rms = 0.42f,
+                    peak = 0.62f,
+                    dbfs = -12.4f,
+                    specHistory = staticSpecHistory,
+                    envHistory = STATIC_BARS_24
+                )
             }
         }
 
@@ -482,7 +514,7 @@ class AudioVisualizerWidgetProvider :
             prepared: PreparedVizFrame,
             forceFull: Boolean,
             wsConfigOverride: VisualizerWorkspaceConfig?
-        ) {
+        ) = synchronized(renderLock) {
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
             val wsConfig = wsConfigOverride
                 ?: app?.settingsRepository?.visualizerConfig?.value
@@ -582,8 +614,9 @@ class AudioVisualizerWidgetProvider :
                     )
                     val configureIntent = PendingIntent.getActivity(
                         context,
-                        40_000 + (widgetId and 0xFFFF),
+                        widgetId,
                         Intent(context, WidgetConfigureActivity::class.java)
+                            .setData(Uri.parse("bha://widget/viz/config/$widgetId"))
                             .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -913,6 +946,7 @@ class AudioVisualizerWidgetProvider :
             widgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
         ): PendingIntent {
             val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action).apply {
+                data = Uri.parse("bha://widget/viz/action/$widgetId/$action")
                 if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                     putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 }

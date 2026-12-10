@@ -400,4 +400,21 @@ class VisualizerEngineTest {
         assertTrue(compDefaultQuick.infoModules.isEmpty())
         assertEquals(8, compDefaultQuick.quickActions.size)
     }
+
+    @Test
+    fun computeWaveformSamples_preservesFullWindowWhenTriggerOccursLate() {
+        // 前 470 点为平直负低谷触发武装区，第 480 点跨越零点上升沿，之后是高幅正弦波
+        val rawWave = ByteArray(1024) { idx ->
+            when {
+                idx < 480 -> (128 - 20).toByte()
+                else -> (128 + (90.0 * sin((idx - 480) * 0.14)).toInt()).coerceIn(0, 255).toByte()
+            }
+        }
+        val samples = AudioSpectrumMonitor.computeWaveformSamples(rawWave, sampleCount = 96)
+        assertEquals(96, samples.size)
+        val distinctRange = (samples.maxOrNull() ?: 0f) - (samples.minOrNull() ?: 0f)
+        // 修复前由于误用 remaining-1 钳位，后半段会全被压成常数死线；修复后应呈现完整峰谷起伏
+        assertTrue(distinctRange > 0.8f)
+        assertTrue(samples.takeLast(24).distinct().size > 5)
+    }
 }

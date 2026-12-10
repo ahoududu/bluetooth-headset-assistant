@@ -72,6 +72,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     private val _instantSwitch = MutableStateFlow(true)
     val instantSwitch: StateFlow<Boolean> = _instantSwitch.asStateFlow()
     private var isDraftDirty = false
+    private var isReconcilingSwitch = false
     private var lastObservedDeviceAddress: String? = null
     private var draftReconcileJob: Job? = null
 
@@ -103,9 +104,13 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 if (active == null) {
                     _draftConfig.value = null
                     isDraftDirty = false
-                } else if (_instantSwitch.value || !isDraftDirty || deviceChanged || _draftConfig.value == null) {
+                } else if (!isReconcilingSwitch && (_instantSwitch.value || !isDraftDirty || deviceChanged || _draftConfig.value == null)) {
                     _draftConfig.value = activeToDraftRequest(active)
                     isDraftDirty = false
+                } else if (deviceChanged) {
+                    _draftConfig.value = activeToDraftRequest(active)
+                    isDraftDirty = false
+                    isReconcilingSwitch = false
                 }
             }
         }
@@ -129,8 +134,8 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppStartOrResume() {
         val ctx = getApplication<Application>()
+        bluetoothRepo.initializeIfPermitted()
         if (PermissionHelper.hasBluetoothPermission(ctx)) {
-            bluetoothRepo.initializeIfPermitted()
             viewModelScope.launch {
                 val persistedSettings = settingsRepo.getSettingsSnapshot()
                 if (persistedSettings.backgroundServiceEnabled) {
@@ -238,12 +243,14 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         draftReconcileJob?.cancel()
         isDraftDirty = false
+        isReconcilingSwitch = true
         val applied = bluetoothRepo.applyCodec(
             request = request,
             isAutoSwitch = isAutoSwitch,
             twoStepOverride = twoStepOverride
         )
         if (!applied) {
+            isReconcilingSwitch = false
             resetDraftToActive()
         } else {
             scheduleDraftReconcileWithActive()
@@ -254,6 +261,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         draftReconcileJob?.cancel()
         draftReconcileJob = viewModelScope.launch {
             delay(350L)
+            isReconcilingSwitch = false
             bluetoothRepo.refreshCodecStatus()
             if (_instantSwitch.value || !isDraftDirty) {
                 val active = snapshot.value.activeCodec
@@ -281,8 +289,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun applyQuickPreset(preset: CodecQuickPreset) {
         draftReconcileJob?.cancel()
         isDraftDirty = false
+        isReconcilingSwitch = true
         val applied = bluetoothRepo.applyQuickPreset(preset)
         if (!applied) {
+            isReconcilingSwitch = false
             resetDraftToActive()
         } else {
             scheduleDraftReconcileWithActive()
@@ -292,6 +302,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun resetDraftToActive() {
         draftReconcileJob?.cancel()
         isDraftDirty = false
+        isReconcilingSwitch = false
         val active = snapshot.value.activeCodec
         _draftConfig.value = active?.let(::activeToDraftRequest)
     }
@@ -371,19 +382,65 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyRuleNow(rule: DeviceAutoRule) {
-        rule.targetVolumePercent?.let { bluetoothRepo.setMediaVolumePercent(it) }
-        applyRequestAndReconcile(
-            request = CodecPresetRequest(
-                codecType = rule.codecType,
-                sampleRate = rule.sampleRate,
-                bitsPerSample = rule.bitsPerSample,
-                channelMode = rule.channelMode,
-                codecSpecific1 = rule.codecSpecific1,
-                codecSpecific2 = rule.codecSpecific2
-            ),
-            isAutoSwitch = false,
-            twoStepOverride = rule.twoStepSwitch
-        )
+        viewModelScope.launch {
+            val curSettings = settingsRepo.getSettingsSnapshot()
+            val curVol = snapshot.value.device?.mediaVolumePercent ?: 50
+            val safeVol = com.bha.assistant.audio.AudioFxManager.resolveSafeConnectionVolume(
+                currentVolumePercent = curVol,
+                earProtectionEnabled = curSettings.earProtectionEnabled,
+                maxSafeVolumePercent = curSettings.earProtectionMaxVolumePercent,
+                ruleTargetVolumePercent = rule.targetVolumePercent
+            )
+            if (safeVol != null) {
+                bluetoothRepo.setMediaVolumePercent(safeVol)
+            }
+            if (rule.eqPreset != null || rule.loudnessEnabled != null) {
+                var updatedFx = com.bha.assistant.data.model.AudioFxSettings()
+                audioFxMutex.withLock {
+                    updatedFx = settingsRepo.updateAudioFxSettings { cur ->
+                        val nextEq = rule.eqPreset ?: cur.eqPreset
+                        val nextBands5 = if (rule.eqPreset != null && rule.eqPreset != com.bha.assistant.data.model.EqPreset.CUSTOM) {
+                            rule.eqPreset.bandsDb
+                        } else {
+                            cur.customBandsDb
+                        }
+                        val nextBands10 = if (rule.eqPreset != null && rule.eqPreset != com.bha.assistant.data.model.EqPreset.CUSTOM) {
+                            rule.eqPreset.bands10Db
+                        } else {
+                            cur.customBands10Db
+                        }
+                        cur.copy(
+                            eqEnabled = rule.eqPreset != null || cur.eqEnabled,
+                            eqPreset = nextEq,
+                            customBandsDb = nextBands5,
+                            customBands10Db = nextBands10,
+                            loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
+                            abBypassPreview = false,
+                            activeSavedProfileId = null
+                        )
+                    }
+                    audioFxManager.applySettings(updatedFx)
+                }
+                bluetoothRepo.syncAudioFxAndSpatializerState()
+                CompositeHubWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    audioFxOverride = updatedFx
+                )
+            }
+            applyRequestAndReconcile(
+                request = CodecPresetRequest(
+                    codecType = rule.codecType,
+                    sampleRate = rule.sampleRate,
+                    bitsPerSample = rule.bitsPerSample,
+                    channelMode = rule.channelMode,
+                    codecSpecific1 = rule.codecSpecific1,
+                    codecSpecific2 = rule.codecSpecific2
+                ),
+                isAutoSwitch = false,
+                twoStepOverride = rule.twoStepSwitch
+            )
+        }
     }
 
     fun upsertAppProfile(profile: AppCodecProfile) {

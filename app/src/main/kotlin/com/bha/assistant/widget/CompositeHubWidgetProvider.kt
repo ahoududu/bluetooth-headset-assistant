@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
@@ -290,8 +291,9 @@ object CompositeHubWidgetProvider {
         views.setOnClickPendingIntent(R.id.hub_widget_root, openAppIntent)
         val configureIntent = PendingIntent.getActivity(
             context,
-            50_000 + (widgetId and 0xFFFF),
+            widgetId,
             Intent(context, WidgetConfigureActivity::class.java)
+                .setData(Uri.parse("bha://widget/hub/config/$widgetId"))
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -367,8 +369,9 @@ object CompositeHubWidgetProvider {
                     val actionStr = toBroadcastAction(act)
                     val intent = Intent(context, WidgetActionReceiver::class.java)
                         .setAction(actionStr)
+                        .setData(Uri.parse("bha://widget/hub/action/$widgetId/$i/$actionStr"))
                         .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                    val reqCode = 60_000 + (widgetId and 0x0FFF) * 16 + i
+                    val reqCode = (widgetId and 0xFFFF) * 16 + i
                     val pi = PendingIntent.getBroadcast(
                         context,
                         reqCode,

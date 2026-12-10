@@ -72,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -186,7 +187,6 @@ fun VisualizerStudioScreen(
         lifecycleOwner,
         snapshot.hasRecordAudioPermission,
         demoPreview,
-        workspaceConfig.studioCustomFps,
         workspaceConfig.visualizerCaptureSize,
         workspaceConfig.visualizerSampleRateOverrideHz
     ) {
@@ -971,6 +971,7 @@ private fun BentoVisualizerGrid(
 ) {
     val density = LocalDensity.current
     val gapPx = with(density) { gapDp.dp.roundToPx() }
+    val fallbackSnapPx = with(density) { 80.dp.toPx() }
     val cardBounds = remember { mutableMapOf<String, Rect>() }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
@@ -991,7 +992,7 @@ private fun BentoVisualizerGrid(
             }?.takeIf { (_, rect) ->
                 val dx = rect.center.x - center.x
                 val dy = rect.center.y - center.y
-                dx * dx + dy * dy < 220f * 220f
+                dx * dx + dy * dy < fallbackSnapPx * fallbackSnapPx
             }?.key
     }
 
@@ -1005,6 +1006,7 @@ private fun BentoVisualizerGrid(
         modifier = Modifier.fillMaxWidth(),
         content = {
             modules.forEachIndexed { modIndex, mod ->
+                key(mod.id) {
                 val cols12 = colSpans[modIndex]
                 val isBeingDragged = draggingId == mod.id
                 val isDropTarget = hoveredTargetId == mod.id
@@ -1068,6 +1070,7 @@ private fun BentoVisualizerGrid(
                             }
                         }
                 )
+                }
             }
         }
     ) { measurables, constraints ->
@@ -1133,9 +1136,19 @@ private fun VisualizerModuleCard(
 ) {
     val density = LocalDensity.current
     var isDraggingHeight by remember(config.id) { mutableStateOf(false) }
+    var pendingHeightCommit by remember(config.id) { mutableStateOf(false) }
     var liveHeightDp by remember(config.id) { mutableFloatStateOf(config.heightDp.toFloat()) }
-    LaunchedEffect(config.heightDp, isDraggingHeight) {
-        if (!isDraggingHeight) {
+    LaunchedEffect(pendingHeightCommit) {
+        if (pendingHeightCommit) {
+            kotlinx.coroutines.delay(350L)
+            pendingHeightCommit = false
+        }
+    }
+    LaunchedEffect(config.heightDp) {
+        pendingHeightCommit = false
+    }
+    LaunchedEffect(config.heightDp, isDraggingHeight, pendingHeightCommit) {
+        if (!isDraggingHeight && !pendingHeightCommit) {
             liveHeightDp = config.heightDp.toFloat()
         }
     }
@@ -1319,9 +1332,11 @@ private fun VisualizerModuleCard(
                                     },
                                     onDragEnd = {
                                         isDraggingHeight = false
+                                        pendingHeightCommit = true
                                         latestOnDragDelta(liveHeightDp - latestHeightDp)
                                     }
-                                ) { _, dragAmount ->
+                                ) { change, dragAmount ->
+                                    change.consume()
                                     val deltaDp = with(density) { dragAmount.toDp().value }
                                     liveHeightDp = (liveHeightDp + deltaDp).coerceIn(
                                         VisualizerLayoutOps.MIN_HEIGHT_DP.toFloat(),
@@ -1654,10 +1669,10 @@ private fun EditVisualizerModuleSheetContent(
                 style = MonoMetricStyle
             )
             Slider(
-                value = maxFreq.toFloat().coerceIn(1000f, 20000f),
+                value = maxFreq.toFloat().coerceIn(300f, 20000f),
                 onValueChange = { maxFreq = it.roundToInt().coerceIn((minFreq + 200).coerceAtMost(20000), 20000) },
                 onValueChangeFinished = { pushUpdate() },
-                valueRange = 1000f..20000f
+                valueRange = 300f..20000f
             )
         }
 

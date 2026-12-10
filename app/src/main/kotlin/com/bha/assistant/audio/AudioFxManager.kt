@@ -107,6 +107,9 @@ class AudioFxManager(private val context: Context) {
                         eqRestricted = true
                         errMsg = "当前系统禁止对全局混音 session 0 挂载 EQ"
                     }
+                } else {
+                    eqRestricted = true
+                    errMsg = "当前系统禁止对全局混音挂载 DynamicsProcessing（前级/平衡/MBC）"
                 }
             }
         } else {

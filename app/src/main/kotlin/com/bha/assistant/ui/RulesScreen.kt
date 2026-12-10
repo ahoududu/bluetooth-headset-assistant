@@ -309,21 +309,27 @@ fun RulesScreen(
             FilledTonalButton(
                 onClick = {
                     val active = snapshot.activeCodec
+                    val firstCap = snapshot.deviceSupportedCodecs.firstOrNull()
+                    val defaultCodecType = active?.codecType ?: firstCap?.codecType ?: CodecConstants.SOURCE_CODEC_TYPE_LDAC
+                    val defaultCodecName = active?.codecName ?: firstCap?.codecName ?: "LDAC"
+                    val defaultRate = active?.sampleRate ?: firstCap?.sampleRates?.firstOrNull() ?: 0
+                    val defaultBits = active?.bitsPerSample ?: firstCap?.bitsPerSample?.firstOrNull() ?: 0
+                    val defaultCh = active?.channelMode ?: firstCap?.channelModes?.firstOrNull() ?: 0
                     editingAppProfile = AppCodecProfile(
                         packageName = "",
                         appName = "",
                         enabled = true,
-                        codecType = active?.codecType ?: CodecConstants.SOURCE_CODEC_TYPE_LDAC,
-                        codecName = active?.codecName ?: "LDAC",
-                        sampleRate = active?.sampleRate ?: CodecConstants.SAMPLE_RATE_96000,
-                        bitsPerSample = active?.bitsPerSample ?: CodecConstants.BITS_PER_SAMPLE_24,
-                        channelMode = active?.channelMode ?: CodecConstants.CHANNEL_MODE_STEREO,
+                        codecType = defaultCodecType,
+                        codecName = defaultCodecName,
+                        sampleRate = defaultRate,
+                        bitsPerSample = defaultBits,
+                        channelMode = defaultCh,
                         codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
-                            active?.codecName.orEmpty(),
+                            defaultCodecName,
                             active?.codecSpecific1 ?: 0L
                         ),
                         codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
-                            active?.codecName.orEmpty(),
+                            defaultCodecName,
                             active?.codecSpecific2 ?: 0L
                         )
                     )
@@ -801,7 +807,7 @@ private fun EditAutoRuleDialog(
                         onClick = { selectedEqPreset = null },
                         label = { Text("保持全局 EQ") }
                     )
-                    EqPreset.entries.forEach { preset ->
+                    EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
                         FilterChip(
                             selected = selectedEqPreset == preset,
                             onClick = { selectedEqPreset = preset },

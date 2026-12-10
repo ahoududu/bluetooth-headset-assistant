@@ -91,18 +91,34 @@ fun SettingsScreen(
     val auditTimeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
     var isDraggingEarCap by remember { mutableStateOf(false) }
+    var pendingEarCapCommit by remember { mutableStateOf(false) }
     var draftEarCap by remember { mutableFloatStateOf(settings.earProtectionMaxVolumePercent.toFloat()) }
-    LaunchedEffect(settings.earProtectionMaxVolumePercent, isDraggingEarCap) {
-        if (!isDraggingEarCap) {
+    LaunchedEffect(pendingEarCapCommit) {
+        if (pendingEarCapCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingEarCapCommit = false
+        }
+    }
+    LaunchedEffect(settings.earProtectionMaxVolumePercent) { pendingEarCapCommit = false }
+    LaunchedEffect(settings.earProtectionMaxVolumePercent, isDraggingEarCap, pendingEarCapCommit) {
+        if (!isDraggingEarCap && !pendingEarCapCommit) {
             draftEarCap = settings.earProtectionMaxVolumePercent.toFloat()
         }
     }
 
     var isDraggingWidgetOpacity by remember { mutableStateOf(false) }
+    var pendingOpacityCommit by remember { mutableStateOf(false) }
     var draftWidgetOpacity by remember { mutableFloatStateOf(visualizerConfig.desktopWidgetOpacityPercent.toFloat()) }
     var showDumpGuideDialog by remember { mutableStateOf(false) }
-    LaunchedEffect(visualizerConfig.desktopWidgetOpacityPercent, isDraggingWidgetOpacity) {
-        if (!isDraggingWidgetOpacity) {
+    LaunchedEffect(pendingOpacityCommit) {
+        if (pendingOpacityCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingOpacityCommit = false
+        }
+    }
+    LaunchedEffect(visualizerConfig.desktopWidgetOpacityPercent) { pendingOpacityCommit = false }
+    LaunchedEffect(visualizerConfig.desktopWidgetOpacityPercent, isDraggingWidgetOpacity, pendingOpacityCommit) {
+        if (!isDraggingWidgetOpacity && !pendingOpacityCommit) {
             draftWidgetOpacity = visualizerConfig.desktopWidgetOpacityPercent.toFloat()
         }
     }
@@ -316,6 +332,7 @@ fun SettingsScreen(
                         },
                         onValueChangeFinished = {
                             isDraggingEarCap = false
+                            pendingEarCapCommit = true
                             val committed = draftEarCap.roundToInt()
                             onUpdateSettings { it.copy(earProtectionMaxVolumePercent = committed) }
                         },
@@ -486,6 +503,7 @@ fun SettingsScreen(
                     },
                     onValueChangeFinished = {
                         isDraggingWidgetOpacity = false
+                        pendingOpacityCommit = true
                         val committed = draftWidgetOpacity.roundToInt().coerceIn(0, 100)
                         onUpdateVisualizerRefresh(null, null, null, committed)
                     },

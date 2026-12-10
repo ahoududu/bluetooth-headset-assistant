@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -34,11 +35,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,7 +92,6 @@ class WidgetConfigureActivity : ComponentActivity() {
         }
 
         val app = application as BluetoothHeadsetAssistantApp
-        val wsConfig = app.settingsRepository.visualizerConfig.value
         val providerClassName = AppWidgetManager.getInstance(this)
             .getAppWidgetInfo(appWidgetId)?.provider?.className.orEmpty()
 
@@ -103,7 +105,23 @@ class WidgetConfigureActivity : ComponentActivity() {
         setContent {
             BluetoothHeadsetAssistantTheme {
                 val scope = rememberCoroutineScope()
-                if (hubTemplate != null) {
+                var loadedWsConfig by remember { mutableStateOf<VisualizerWorkspaceConfig?>(null) }
+                LaunchedEffect(appWidgetId) {
+                    // 等待 DataStore 完成冷启动磁盘加载，避免读取初始默认值覆盖既有实例配置
+                    loadedWsConfig = app.settingsRepository.getVisualizerConfigSnapshot()
+                }
+                val wsConfig = loadedWsConfig
+                if (wsConfig == null) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                } else if (hubTemplate != null) {
                     val initial = wsConfig.compositeInstanceOrDefault(appWidgetId, hubTemplate)
                     CompositeWidgetConfigScreen(
                         appWidgetId = appWidgetId,
@@ -296,9 +314,9 @@ private fun VisualizerWidgetConfigScreen(
                     )
                     Text("自定义频段上限：$maxFreq Hz", style = MonoMetricStyle)
                     Slider(
-                        value = maxFreq.toFloat().coerceIn(1000f, 20000f),
+                        value = maxFreq.toFloat().coerceIn(300f, 20000f),
                         onValueChange = { maxFreq = it.roundToInt().coerceIn((minFreq + 200).coerceAtMost(20000), 20000) },
-                        valueRange = 1000f..20000f
+                        valueRange = 300f..20000f
                     )
 
                     Text("频段柱数 / 密度：${barCount.roundToInt()} 段", style = MonoMetricStyle)

@@ -222,9 +222,19 @@ private fun AudioFxAndSpatializerCard(
     val shortFreqLabels10 = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
     val latestSettings by rememberUpdatedState(settings)
     var draggingBandIdx by remember { mutableIntStateOf(-1) }
+    var pendingEqCommit by remember { mutableStateOf(false) }
     val draftBands10 = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
-    LaunchedEffect(activeBands10, draggingBandIdx) {
-        if (draggingBandIdx == -1) {
+    LaunchedEffect(pendingEqCommit) {
+        if (pendingEqCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingEqCommit = false
+        }
+    }
+    LaunchedEffect(activeBands10) {
+        pendingEqCommit = false
+    }
+    LaunchedEffect(activeBands10, draggingBandIdx, pendingEqCommit) {
+        if (draggingBandIdx == -1 && !pendingEqCommit) {
             for (i in 0 until 10) {
                 draftBands10[i] = activeBands10.getOrElse(i) { 0f }
             }
@@ -232,27 +242,59 @@ private fun AudioFxAndSpatializerCard(
     }
 
     var isDraggingPreAmp by remember { mutableStateOf(false) }
+    var pendingPreAmpCommit by remember { mutableStateOf(false) }
     var draftPreAmpDb by remember { mutableFloatStateOf(settings.preAmpDb) }
-    LaunchedEffect(settings.preAmpDb, isDraggingPreAmp) {
-        if (!isDraggingPreAmp) draftPreAmpDb = settings.preAmpDb
+    LaunchedEffect(pendingPreAmpCommit) {
+        if (pendingPreAmpCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingPreAmpCommit = false
+        }
+    }
+    LaunchedEffect(settings.preAmpDb) { pendingPreAmpCommit = false }
+    LaunchedEffect(settings.preAmpDb, isDraggingPreAmp, pendingPreAmpCommit) {
+        if (!isDraggingPreAmp && !pendingPreAmpCommit) draftPreAmpDb = settings.preAmpDb
     }
 
     var isDraggingBalance by remember { mutableStateOf(false) }
+    var pendingBalanceCommit by remember { mutableStateOf(false) }
     var draftBalanceDb by remember { mutableFloatStateOf(settings.channelBalanceDb) }
-    LaunchedEffect(settings.channelBalanceDb, isDraggingBalance) {
-        if (!isDraggingBalance) draftBalanceDb = settings.channelBalanceDb
+    LaunchedEffect(pendingBalanceCommit) {
+        if (pendingBalanceCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingBalanceCommit = false
+        }
+    }
+    LaunchedEffect(settings.channelBalanceDb) { pendingBalanceCommit = false }
+    LaunchedEffect(settings.channelBalanceDb, isDraggingBalance, pendingBalanceCommit) {
+        if (!isDraggingBalance && !pendingBalanceCommit) draftBalanceDb = settings.channelBalanceDb
     }
 
     var isDraggingBassBoost by remember { mutableStateOf(false) }
+    var pendingBassCommit by remember { mutableStateOf(false) }
     var draftBassStrength by remember { mutableFloatStateOf(settings.bassBoostStrength.toFloat()) }
-    LaunchedEffect(settings.bassBoostStrength, isDraggingBassBoost) {
-        if (!isDraggingBassBoost) draftBassStrength = settings.bassBoostStrength.toFloat()
+    LaunchedEffect(pendingBassCommit) {
+        if (pendingBassCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingBassCommit = false
+        }
+    }
+    LaunchedEffect(settings.bassBoostStrength) { pendingBassCommit = false }
+    LaunchedEffect(settings.bassBoostStrength, isDraggingBassBoost, pendingBassCommit) {
+        if (!isDraggingBassBoost && !pendingBassCommit) draftBassStrength = settings.bassBoostStrength.toFloat()
     }
 
     var isDraggingLoudness by remember { mutableStateOf(false) }
+    var pendingLoudnessCommit by remember { mutableStateOf(false) }
     var draftLoudnessMb by remember { mutableFloatStateOf(settings.loudnessGainMb.toFloat()) }
-    LaunchedEffect(settings.loudnessGainMb, isDraggingLoudness) {
-        if (!isDraggingLoudness) draftLoudnessMb = settings.loudnessGainMb.toFloat()
+    LaunchedEffect(pendingLoudnessCommit) {
+        if (pendingLoudnessCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingLoudnessCommit = false
+        }
+    }
+    LaunchedEffect(settings.loudnessGainMb) { pendingLoudnessCommit = false }
+    LaunchedEffect(settings.loudnessGainMb, isDraggingLoudness, pendingLoudnessCommit) {
+        if (!isDraggingLoudness && !pendingLoudnessCommit) draftLoudnessMb = settings.loudnessGainMb.toFloat()
     }
 
     var showSaveProfileDialog by remember { mutableStateOf(false) }
@@ -570,7 +612,10 @@ private fun AudioFxAndSpatializerCard(
                                     if (finalDbOrNull != null) {
                                         draftBands10[bandIdx] = finalDbOrNull
                                     }
-                                    draggingBandIdx = -1
+                                    if (draggingBandIdx == bandIdx) {
+                                        draggingBandIdx = -1
+                                    }
+                                    pendingEqCommit = true
                                     val committed10 = draftBands10.toList()
                                     val committed5 = toFiveBandFallback(committed10)
                                     onUpdateAudioFx { cur ->
@@ -629,6 +674,7 @@ private fun AudioFxAndSpatializerCard(
                 },
                 onValueChangeFinished = {
                     isDraggingPreAmp = false
+                    pendingPreAmpCommit = true
                     val committed = draftPreAmpDb
                     onUpdateAudioFx { it.copy(preAmpDb = committed, abBypassPreview = false, activeSavedProfileId = null) }
                 },
@@ -651,7 +697,7 @@ private fun AudioFxAndSpatializerCard(
                 Switch(
                     checked = settings.limiterEnabled,
                     onCheckedChange = { enabled ->
-                        onUpdateAudioFx { it.copy(limiterEnabled = enabled, abBypassPreview = false) }
+                        onUpdateAudioFx { it.copy(limiterEnabled = enabled, abBypassPreview = false, activeSavedProfileId = null) }
                     }
                 )
             }
@@ -698,6 +744,7 @@ private fun AudioFxAndSpatializerCard(
                 },
                 onValueChangeFinished = {
                     isDraggingBalance = false
+                    pendingBalanceCommit = true
                     val committed = draftBalanceDb
                     onUpdateAudioFx { it.copy(channelBalanceDb = committed, abBypassPreview = false, activeSavedProfileId = null) }
                 },
@@ -743,7 +790,7 @@ private fun AudioFxAndSpatializerCard(
                 Switch(
                     checked = settings.bassBoostEnabled,
                     onCheckedChange = { enabled ->
-                        onUpdateAudioFx { it.copy(bassBoostEnabled = enabled, abBypassPreview = false) }
+                        onUpdateAudioFx { it.copy(bassBoostEnabled = enabled, abBypassPreview = false, activeSavedProfileId = null) }
                     }
                 )
             }
@@ -757,8 +804,9 @@ private fun AudioFxAndSpatializerCard(
                     },
                     onValueChangeFinished = {
                         isDraggingBassBoost = false
+                        pendingBassCommit = true
                         val committed = draftBassStrength.roundToInt()
-                        onUpdateAudioFx { it.copy(bassBoostStrength = committed, abBypassPreview = false) }
+                        onUpdateAudioFx { it.copy(bassBoostStrength = committed, abBypassPreview = false, activeSavedProfileId = null) }
                     },
                     valueRange = 0f..1000f
                 )
@@ -781,7 +829,7 @@ private fun AudioFxAndSpatializerCard(
                 Switch(
                     checked = settings.loudnessEnabled,
                     onCheckedChange = { enabled ->
-                        onUpdateAudioFx { it.copy(loudnessEnabled = enabled, abBypassPreview = false) }
+                        onUpdateAudioFx { it.copy(loudnessEnabled = enabled, abBypassPreview = false, activeSavedProfileId = null) }
                     }
                 )
             }
@@ -795,8 +843,9 @@ private fun AudioFxAndSpatializerCard(
                     },
                     onValueChangeFinished = {
                         isDraggingLoudness = false
+                        pendingLoudnessCommit = true
                         val finalMb = draftLoudnessMb.roundToInt()
-                        onUpdateAudioFx { it.copy(loudnessGainMb = finalMb, abBypassPreview = false) }
+                        onUpdateAudioFx { it.copy(loudnessGainMb = finalMb, abBypassPreview = false, activeSavedProfileId = null) }
                     },
                     valueRange = 0f..1500f
                 )
@@ -1266,7 +1315,12 @@ private fun TestToneGeneratorCard(
     onStopTestTone: () -> Unit,
     onRefreshProbe: () -> Unit
 ) {
-    var selectedType by remember { mutableStateOf(toneState.signalType) }
+    val isStereoTonePlaying = toneState.isPlaying && !toneState.signalType.isSpatialTest
+    var selectedType by remember {
+        mutableStateOf(
+            if (toneState.signalType.isSpatialTest) TestSignalType.SINE_1KHZ else toneState.signalType
+        )
+    }
     var selectedRate by remember { mutableIntStateOf(toneState.sampleRateHz) }
     var selectedBits by remember { mutableIntStateOf(toneState.bitDepth) }
     var selectedGain by remember { mutableFloatStateOf(toneState.gain) }
@@ -1299,7 +1353,7 @@ private fun TestToneGeneratorCard(
                         selected = selectedRate == sr,
                         onClick = {
                             selectedRate = sr
-                            if (toneState.isPlaying) {
+                            if (isStereoTonePlaying) {
                                 onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
                             }
                         },
@@ -1311,7 +1365,7 @@ private fun TestToneGeneratorCard(
                         selected = selectedBits == b,
                         onClick = {
                             selectedBits = b
-                            if (toneState.isPlaying) {
+                            if (isStereoTonePlaying) {
                                 onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
                             }
                         },
@@ -1330,7 +1384,7 @@ private fun TestToneGeneratorCard(
                         selected = selectedType == sig,
                         onClick = {
                             selectedType = sig
-                            if (toneState.isPlaying) {
+                            if (isStereoTonePlaying) {
                                 onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
                             }
                         },
@@ -1362,7 +1416,7 @@ private fun TestToneGeneratorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (!toneState.isPlaying) {
+                if (!isStereoTonePlaying) {
                     Button(
                         onClick = {
                             onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
@@ -1589,16 +1643,22 @@ private fun VerticalEqFader(
         return snapped.coerceIn(-12f, 12f)
     }
 
+    val lastTapAtMs = remember { longArrayOf(0L) }
+
     Box(
         modifier = modifier
             .pointerInput(Unit) {
                 val padPx = 10.dp.toPx()
                 detectTapGestures(
                     onTap = { offset ->
-                        latestOnCommit(mapYToSnappedDb(offset.y, size.height, padPx))
-                    },
-                    onDoubleTap = {
-                        latestOnCommit(0f)
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastTapAtMs[0] <= 280L) {
+                            lastTapAtMs[0] = 0L
+                            latestOnCommit(0f)
+                        } else {
+                            lastTapAtMs[0] = now
+                            latestOnCommit(mapYToSnappedDb(offset.y, size.height, padPx))
+                        }
                     }
                 )
             }

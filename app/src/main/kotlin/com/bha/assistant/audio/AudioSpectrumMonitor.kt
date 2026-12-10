@@ -265,11 +265,12 @@ object AudioSpectrumMonitor {
         // 截取适中窗口长度（最多 512 采样点）展示 2~4 个完整周期，兼顾高频细腻度与防锯齿
         val remaining = (signed.size - triggerIdx).coerceAtLeast(1)
         val windowLen = remaining.coerceAtMost(384)
+        val lastIdx = signed.lastIndex
         val out = ArrayList<Float>(sampleCount)
         for (i in 0 until sampleCount) {
             val pos = triggerIdx + (i.toFloat() / sampleCount) * windowLen
-            val i0 = pos.toInt().coerceIn(0, remaining - 1)
-            val i1 = (i0 + 1).coerceAtMost(remaining - 1)
+            val i0 = pos.toInt().coerceIn(0, lastIdx)
+            val i1 = (i0 + 1).coerceAtMost(lastIdx)
             val frac = (pos - i0).coerceIn(0f, 1f)
             val interp = signed[i0] * (1f - frac) + signed[i1] * frac
             out.add(interp.coerceIn(-1f, 1f))

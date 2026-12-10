@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonArray
 import java.io.IOException
 import java.util.Locale
 
@@ -252,14 +254,20 @@ class SettingsRepository internal constructor(
 
     private fun decodeRules(raw: String?): List<DeviceAutoRule> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<DeviceAutoRule>>(raw).map { it.sanitized() } }
-            .getOrDefault(emptyList())
+        return runCatching {
+            json.parseToJsonElement(raw).jsonArray.mapNotNull { elem ->
+                runCatching { json.decodeFromJsonElement<DeviceAutoRule>(elem).sanitized() }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun decodeAppProfiles(raw: String?): List<AppCodecProfile> {
         if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<AppCodecProfile>>(raw).map { it.sanitized() } }
-            .getOrDefault(emptyList())
+        return runCatching {
+            json.parseToJsonElement(raw).jsonArray.mapNotNull { elem ->
+                runCatching { json.decodeFromJsonElement<AppCodecProfile>(elem).sanitized() }.getOrNull()
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun decodeSettings(raw: String?): GlobalSettings {

@@ -256,6 +256,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             }
                             app.bluetoothRepository.awaitReadyForCommand(timeoutMs = 1500L)
                             app.bluetoothRepository.resetAudioRoutingSafely()
+                            kotlinx.coroutines.delay(450L)
+                            HeadsetStatusWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
                             CompositeHubWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_REFRESH,
@@ -299,6 +301,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                     }
                                 }
                             }
+                            kotlinx.coroutines.delay(250L)
+                            HeadsetStatusWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
+                            CompositeHubWidgetProvider.updateAll(context, app.bluetoothRepository.snapshot.value)
                             if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
                                 CodecAutoSwitchService.start(context)
                             }

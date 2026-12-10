@@ -7,6 +7,7 @@ import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.util.PermissionHelper
+import com.bha.assistant.widget.CompositeHubWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -48,11 +49,23 @@ class ExternalCommandReceiver : BroadcastReceiver() {
                             app.bluetoothRepository.awaitReadyForCommand(timeoutMs = 1800L)
                             val targetMac = intent.getStringExtra(EXTRA_MAC)
                             if (!targetMac.isNullOrBlank()) {
-                                app.bluetoothRepository.selectActiveDevice(targetMac)
-                                delay(150L)
+                                val currentMac = app.bluetoothRepository.getActiveDevice()?.address
+                                if (!currentMac.equals(targetMac, ignoreCase = true)) {
+                                    app.bluetoothRepository.selectActiveDevice(targetMac)
+                                    delay(150L)
+                                }
+                                val resolvedMac = app.bluetoothRepository.getActiveDevice()?.address
+                                if (!resolvedMac.equals(targetMac, ignoreCase = true)) {
+                                    app.bluetoothRepository.recordExternalEvent("外部广播跳过：指定耳机 ($targetMac) 未连接")
+                                    return@withTimeout
+                                }
                             }
                             val applied = app.bluetoothRepository.executeSavedRuleNow()
-                            if (applied) delay(320L)
+                            if (applied) {
+                                val activeMac = app.bluetoothRepository.getActiveDevice()?.address
+                                val rule = activeMac?.let { app.settingsRepository.findRuleByMac(it) }
+                                delay(if (rule?.twoStepSwitch == true && !settings.backgroundServiceEnabled) 2500L else 320L)
+                            }
                         }
                         ACTION_SET_EQ_PRESET -> {
                             val eqPreset = parseEqPreset(intent.getStringExtra(EXTRA_EQ_PRESET)) ?: return@withTimeout
@@ -60,13 +73,21 @@ class ExternalCommandReceiver : BroadcastReceiver() {
                                 cur.copy(
                                     eqEnabled = true,
                                     eqPreset = eqPreset,
-                                    customBandsDb = if (eqPreset == EqPreset.CUSTOM) cur.customBandsDb else eqPreset.bandsDb
+                                    customBandsDb = if (eqPreset == EqPreset.CUSTOM) cur.customBandsDb else eqPreset.bandsDb,
+                                    customBands10Db = if (eqPreset == EqPreset.CUSTOM) cur.customBands10Db else eqPreset.bands10Db,
+                                    abBypassPreview = false,
+                                    activeSavedProfileId = null
                                 )
                             }
                             withContext(Dispatchers.IO) {
                                 app.audioFxManager.applySettings(updatedFx)
                             }
                             app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updatedFx
+                            )
                             app.bluetoothRepository.recordExternalEvent("外部广播已应用 EQ：${eqPreset.label}")
                         }
                     }

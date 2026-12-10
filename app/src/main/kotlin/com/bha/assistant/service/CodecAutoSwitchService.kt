@@ -184,9 +184,12 @@ class CodecAutoSwitchService : LifecycleService() {
                                 frame = frame,
                                 forceFull = forceFull
                             )
+                            val elapsed = android.os.SystemClock.elapsedRealtime() - loopStartMs
+                            delay((interval - elapsed).coerceAtLeast(4L))
+                        } else {
+                            // 硬件 Visualizer(0) 创建/采集失败时主动退避 250ms，避免 120Hz 空转高频重绑
+                            delay(250L)
                         }
-                        val elapsed = android.os.SystemClock.elapsedRealtime() - loopStartMs
-                        delay((interval - elapsed).coerceAtLeast(4L))
                     } else {
                         if (wasStreaming) {
                             wasStreaming = false
@@ -264,43 +267,75 @@ class CodecAutoSwitchService : LifecycleService() {
                 app.bluetoothRepository.applyQuickPreset(CodecQuickPreset.SAFE_FALLBACK)
             }
             ACTION_WIDGET_CYCLE_VIZ_STYLE -> {
+                val widgetId = intent.getIntExtra(
+                    android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+                )
                 lifecycleScope.launch {
                     val styles = WidgetVisualizerStyle.entries
                     val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                        val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
-                        cur.copy(desktopWidgetStyle = styles[nextIdx])
+                        if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                            val base = cur.visualizerInstanceOrDefault(widgetId)
+                            val nextIdx = (styles.indexOf(base.style) + 1) % styles.size
+                            cur.copy(widgetVisualizerInstances = cur.widgetVisualizerInstances + (widgetId.toString() to base.copy(style = styles[nextIdx])))
+                        } else {
+                            val nextIdx = (styles.indexOf(cur.desktopWidgetStyle) + 1) % styles.size
+                            cur.copy(desktopWidgetStyle = styles[nextIdx])
+                        }
                     }
-                    AudioVisualizerWidgetProvider.updateAll(
-                        context = this@CodecAutoSwitchService,
-                        snapshot = app.bluetoothRepository.snapshot.value,
-                        frame = lastLiveFrame,
-                        forceFull = true,
-                        wsConfigOverride = updatedCfg
-                    )
+                    if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        AudioVisualizerWidgetProvider.refreshSingleWidget(this@CodecAutoSwitchService, widgetId, updatedCfg)
+                    } else {
+                        AudioVisualizerWidgetProvider.updateAll(
+                            context = this@CodecAutoSwitchService,
+                            snapshot = app.bluetoothRepository.snapshot.value,
+                            frame = lastLiveFrame,
+                            forceFull = true,
+                            wsConfigOverride = updatedCfg
+                        )
+                    }
                 }
             }
             ACTION_WIDGET_CYCLE_VIZ_PALETTE -> {
+                val widgetId = intent.getIntExtra(
+                    android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID,
+                    android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID
+                )
                 lifecycleScope.launch {
                     val palettes = VisualizerPalette.entries
                     val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                        val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
-                        cur.copy(desktopWidgetPalette = palettes[nextIdx])
+                        if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                            val base = cur.visualizerInstanceOrDefault(widgetId)
+                            val nextIdx = (palettes.indexOf(base.palette) + 1) % palettes.size
+                            cur.copy(widgetVisualizerInstances = cur.widgetVisualizerInstances + (widgetId.toString() to base.copy(palette = palettes[nextIdx])))
+                        } else {
+                            val nextIdx = (palettes.indexOf(cur.desktopWidgetPalette) + 1) % palettes.size
+                            cur.copy(desktopWidgetPalette = palettes[nextIdx])
+                        }
                     }
-                    AudioVisualizerWidgetProvider.updateAll(
-                        context = this@CodecAutoSwitchService,
-                        snapshot = app.bluetoothRepository.snapshot.value,
-                        frame = lastLiveFrame,
-                        forceFull = true,
-                        wsConfigOverride = updatedCfg
-                    )
+                    if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        AudioVisualizerWidgetProvider.refreshSingleWidget(this@CodecAutoSwitchService, widgetId, updatedCfg)
+                    } else {
+                        AudioVisualizerWidgetProvider.updateAll(
+                            context = this@CodecAutoSwitchService,
+                            snapshot = app.bluetoothRepository.snapshot.value,
+                            frame = lastLiveFrame,
+                            forceFull = true,
+                            wsConfigOverride = updatedCfg
+                        )
+                    }
                 }
             }
             ACTION_WIDGET_CYCLE_REFRESH_MODE -> {
                 lifecycleScope.launch {
-                    val modes = WidgetRefreshMode.entries
+                    val modes = WidgetRefreshMode.entries.sortedBy { it.hz }
                     val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                        val nextIdx = (modes.indexOf(cur.desktopRefreshMode) + 1) % modes.size
-                        cur.copy(desktopRefreshMode = modes[nextIdx])
+                        val nextIdx = (modes.indexOfFirst { it == cur.desktopRefreshMode } + 1) % modes.size
+                        val nextMode = modes[nextIdx]
+                        cur.copy(
+                            desktopRefreshMode = nextMode,
+                            widgetCustomRefreshHz = nextMode.hz
+                        )
                     }
                     Toast.makeText(
                         this@CodecAutoSwitchService,

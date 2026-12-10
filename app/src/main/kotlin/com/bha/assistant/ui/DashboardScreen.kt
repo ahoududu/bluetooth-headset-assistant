@@ -109,6 +109,7 @@ fun DashboardScreen(
     onResetDraft: () -> Unit,
     onSetMediaVolume: (Int) -> Unit,
     onSaveAutoRule: (delayMs: Long, targetVolume: Int?, twoStep: Boolean, eqPreset: EqPreset?, loudnessEnabled: Boolean?) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     adaptiveSamplingEnabled: Boolean = false,
     instantSwitch: Boolean? = null,
     onToggleInstantSwitch: ((Boolean) -> Unit)? = null
@@ -151,6 +152,7 @@ fun DashboardScreen(
                         onSetMediaVolume = onSetMediaVolume,
                         onOpenSaveRuleDialog = { showSaveRuleDialog = true },
                         onRefresh = onRefresh,
+                        onShowMessage = onShowMessage,
                         includeCapabilities = true
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -261,6 +263,7 @@ fun DashboardScreen(
                             onSetMediaVolume = onSetMediaVolume,
                             onOpenSaveRuleDialog = { showSaveRuleDialog = true },
                             onRefresh = onRefresh,
+                            onShowMessage = onShowMessage,
                             includeCapabilities = false
                         )
                         QuickPresetsCard(
@@ -325,6 +328,7 @@ private fun ConnectedLeftStatusColumn(
     onSetMediaVolume: (Int) -> Unit,
     onOpenSaveRuleDialog: () -> Unit,
     onRefresh: () -> Unit,
+    onShowMessage: (String) -> Unit,
     includeCapabilities: Boolean
 ) {
     val device = snapshot.device
@@ -352,7 +356,8 @@ private fun ConnectedLeftStatusColumn(
         hasExistingRule = existingRules.any { it.mac.equals(device?.address, ignoreCase = true) },
         onSetMediaVolume = onSetMediaVolume,
         onOpenSaveRuleDialog = onOpenSaveRuleDialog,
-        onRefresh = onRefresh
+        onRefresh = onRefresh,
+        onShowMessage = onShowMessage
     )
     if (includeCapabilities) {
         SupportedCapabilitiesCard(snapshot = snapshot)
@@ -518,7 +523,8 @@ private fun DeviceAndCodecTelemetryCard(
     hasExistingRule: Boolean,
     onSetMediaVolume: (Int) -> Unit,
     onOpenSaveRuleDialog: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
     val device = snapshot.device ?: return
     val codec = snapshot.activeCodec
@@ -738,7 +744,8 @@ private fun DeviceAndCodecTelemetryCard(
                 SourceTracksAndSrcPanel(
                     snapshot = snapshot,
                     outputSampleRateMask = codec.sampleRate,
-                    onRefresh = onRefresh
+                    onRefresh = onRefresh,
+                    onShowMessage = onShowMessage
                 )
             } else {
                 Surface(
@@ -837,7 +844,8 @@ private fun DeviceAndCodecTelemetryCard(
 private fun SourceTracksAndSrcPanel(
     snapshot: BluetoothAudioSnapshot,
     outputSampleRateMask: Int,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
     val srcAnalysis = CodecTranslator.analyzeSrcMatch(
         sourceSampleRateHz = snapshot.sourceSampleRateHz,
@@ -917,7 +925,7 @@ private fun SourceTracksAndSrcPanel(
                     DumpPermissionGuideDialog(
                         hasDumpPermission = snapshot.hasDumpPermission,
                         onRefreshProbe = onRefresh,
-                        onShowMessage = { /* snackbar not required here, dialog updates live */ },
+                        onShowMessage = onShowMessage,
                         onDismiss = { showDumpGuide = false }
                     )
                 }
@@ -1515,7 +1523,7 @@ private fun SaveCurrentAsRuleDialog(
                         onClick = { selectedEqPreset = null },
                         label = { Text("保持全局 EQ") }
                     )
-                    EqPreset.entries.forEach { preset ->
+                    EqPreset.entries.filter { it != EqPreset.CUSTOM }.forEach { preset ->
                         FilterChip(
                             selected = selectedEqPreset == preset,
                             onClick = { selectedEqPreset = preset },

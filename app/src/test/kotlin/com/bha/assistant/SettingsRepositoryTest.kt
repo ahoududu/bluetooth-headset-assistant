@@ -440,4 +440,24 @@ class SettingsRepositoryTest {
         assertEquals("夜听微调", updatedFx.savedProfiles[0].name)
         assertEquals("p1", repo.getAudioFxSettingsSnapshot().activeSavedProfileId)
     }
+
+    @Test
+    fun decodeRules_toleratesSingleCorruptedEntryWithoutWipingValidRules() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { newPrefsFile("corrupt_rule_item") }
+        )
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("device_auto_rules_json")] = """
+                [
+                  {"bad_missing_required": 123},
+                  {"mac":"AA:BB:CC:DD:EE:FF","deviceName":"ValidHeadset","codecType":4,"codecName":"LDAC","sampleRate":4}
+                ]
+            """.trimIndent()
+        }
+        val repo = SettingsRepository(dataStore, backgroundScope)
+        val rules = repo.getRulesSnapshot()
+        assertEquals(1, rules.size)
+        assertEquals("ValidHeadset", rules[0].deviceName)
+    }
 }

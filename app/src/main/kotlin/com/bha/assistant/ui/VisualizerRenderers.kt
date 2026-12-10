@@ -16,8 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -1024,6 +1026,13 @@ fun SpectrogramCanvas(
     val bitmap = remember(texW, texH) {
         android.graphics.Bitmap.createBitmap(texW, texH, android.graphics.Bitmap.Config.ARGB_8888)
     }
+    DisposableEffect(bitmap) {
+        onDispose {
+            runCatching {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
     val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
     val pixelBuffer = remember(texW, texH) { IntArray(texW * texH) }
     val columnScratch = remember(freqBins) { FloatArray(freqBins) }
@@ -1726,6 +1735,7 @@ fun FloatingParticleSpectrumCanvas(
     colors: VisualizerPaletteColors
 ) {
     val barsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
+    val capsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
     val brushCache = remember { CanvasBrushCache() }
     val particleCount = 48
     val pXNorm = remember { FloatArray(particleCount) { -1f } }
@@ -1734,6 +1744,7 @@ fun FloatingParticleSpectrumCanvas(
     val pAlpha = remember { FloatArray(particleCount) }
     val prevPeakBars = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
     val particleCursor = remember { intArrayOf(0) }
+    var lastParticleTick by remember { mutableLongStateOf(-1L) }
 
     Surface(
         color = colors.background,
@@ -1750,7 +1761,12 @@ fun FloatingParticleSpectrumCanvas(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                runtime.drawTick
+                val curTick = runtime.drawTick
+                val shouldStepPhysics = curTick != lastParticleTick
+                if (shouldStepPhysics) {
+                    lastParticleTick = curTick
+                }
+
                 val modBars = runtime.barsArrayFor(config.id)
                 val count = AudioSpectrumMonitor.extractModuleBarsInto(
                     modBars, barsScratch, config.barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
@@ -1773,25 +1789,29 @@ fun FloatingParticleSpectrumCanvas(
                         size = Size(barW, barH),
                         cornerRadius = r
                     )
-                    // 峰值骤升触发星尘粒子向上浮起
-                    val spawnThresh = (0.08f - config.glowIntensity * 0.04f).coerceIn(0.03f, 0.08f)
-                    if (amp - prevPeakBars[i] > spawnThresh && amp > 0.22f) {
-                        val slot = particleCursor[0] % particleCount
-                        particleCursor[0]++
-                        pXNorm[slot] = (x + barW * 0.5f) / size.width.coerceAtLeast(1f)
-                        pYNorm[slot] = 1f - amp
-                        pVy[slot] = 0.008f + amp * 0.016f
-                        pAlpha[slot] = (0.55f + config.glowIntensity * 0.45f).coerceIn(0.35f, 1f)
+                    if (shouldStepPhysics) {
+                        val spawnThresh = (0.08f - config.glowIntensity * 0.04f).coerceIn(0.03f, 0.08f)
+                        if (amp - prevPeakBars[i] > spawnThresh && amp > 0.22f) {
+                            val slot = particleCursor[0] % particleCount
+                            particleCursor[0]++
+                            pXNorm[slot] = (x + barW * 0.5f) / size.width.coerceAtLeast(1f)
+                            pYNorm[slot] = 1f - amp
+                            pVy[slot] = 0.008f + amp * 0.016f
+                            pAlpha[slot] = (0.55f + config.glowIntensity * 0.45f).coerceIn(0.35f, 1f)
+                        }
+                        prevPeakBars[i] = prevPeakBars[i] * 0.85f + amp * 0.15f
                     }
-                    prevPeakBars[i] = prevPeakBars[i] * 0.85f + amp * 0.15f
                 }
 
                 if (config.showPeakHold) {
                     val caps = runtime.capsArrayFor(config.id)
+                    val capCount = AudioSpectrumMonitor.extractModuleBarsInto(
+                        caps, capsScratch, count, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+                    )
                     val capH = 2.dp.toPx()
-                    for (i in 0 until count) {
-                        val capVal = caps.getOrElse(i * (AudioSpectrumMonitor.SPECTRUM_BINS / count).coerceAtLeast(1)) { 0f }
-                        val cy = (size.height * (1f - (capVal * config.gainMultiplier).coerceIn(0.03f, 1f))).coerceIn(0f, size.height - capH)
+                    for (i in 0 until minOf(count, capCount)) {
+                        val capVal = capsScratch[i].coerceIn(0.03f, 1f)
+                        val cy = (size.height * (1f - capVal)).coerceIn(0f, size.height - capH)
                         drawRect(color = colors.peakCap, topLeft = Offset(i * (barW + gap), cy), size = Size(barW, capH))
                     }
                 }
@@ -1805,8 +1825,10 @@ fun FloatingParticleSpectrumCanvas(
                             radius = particleRadius * (0.6f + a * 0.6f),
                             center = Offset(pXNorm[p] * size.width, pYNorm[p] * size.height)
                         )
-                        pYNorm[p] = (pYNorm[p] - pVy[p]).coerceAtLeast(-0.05f)
-                        pAlpha[p] = (a - 0.022f).coerceAtLeast(0f)
+                        if (shouldStepPhysics) {
+                            pYNorm[p] = (pYNorm[p] - pVy[p]).coerceAtLeast(-0.05f)
+                            pAlpha[p] = (a - 0.022f).coerceAtLeast(0f)
+                        }
                     }
                 }
             }

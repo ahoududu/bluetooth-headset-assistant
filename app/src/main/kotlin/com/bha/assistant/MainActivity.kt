@@ -75,35 +75,25 @@ private const val ACTION_SHORTCUT_HIRES = "com.bha.assistant.SHORTCUT_HIRES"
 private const val ACTION_SHORTCUT_LOW_LATENCY = "com.bha.assistant.SHORTCUT_LOW_LATENCY"
 private const val ACTION_SHORTCUT_VISUALIZER = "com.bha.assistant.SHORTCUT_VISUALIZER"
 private const val KEY_PENDING_EXPORT_JSON = "pending_export_json"
+private const val KEY_PENDING_SHORTCUT_ACTION = "pending_shortcut_action"
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: CodecViewModel by viewModels()
 
+    private var pendingExportJson: String? = null
+    private var pendingEnableRuleAction: (() -> Unit)? = null
+    private val resumeTickState = mutableIntStateOf(0)
+
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         viewModel.onAppStartOrResume()
+        if (PermissionHelper.hasBluetoothPermission(this)) {
+            pendingEnableRuleAction?.invoke()
+            pendingEnableRuleAction = null
+        }
     }
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        viewModel.onAppStartOrResume()
-    }
-
-    private val recordAudioPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.refreshNow()
-        viewModel.emitStatusMessage(
-            if (granted) "已授予频谱读取权限，实时频谱已开启"
-            else "未授予录音权限，首页与桌面频谱将继续展示静态状态视图"
-        )
-    }
-
-    private var pendingExportJson: String? = null
-    private val resumeTickState = mutableIntStateOf(0)
 
     private val exportRulesLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -164,15 +154,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.onAppStartOrResume()
+    }
+
+    private val recordAudioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshNow()
+        viewModel.emitStatusMessage(
+            if (granted) "已授予频谱读取权限，实时频谱已开启"
+            else "未授予录音权限，首页与桌面频谱将继续展示静态状态视图"
+        )
+    }
+
     private val shortcutActionState = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingExportJson = savedInstanceState?.getString(KEY_PENDING_EXPORT_JSON)
-        if (savedInstanceState == null) {
-            shortcutActionState.value = intent?.action
-        }
+        shortcutActionState.value = savedInstanceState?.getString(KEY_PENDING_SHORTCUT_ACTION)
+            ?: if (savedInstanceState == null) intent?.action else null
 
         if (!PermissionHelper.hasBluetoothPermission(this)) {
             bluetoothPermissionLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
@@ -185,7 +190,12 @@ class MainActivity : ComponentActivity() {
                     resumeTick = resumeTickState.intValue,
                     shortcutAction = shortcutActionState.value,
                     onConsumeShortcutAction = { shortcutActionState.value = null },
+                    onRequestBluetoothPermissionsWithPending = { pending ->
+                        pendingEnableRuleAction = pending
+                        bluetoothPermissionLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
+                    },
                     onRequestBluetoothPermissions = {
+                        pendingEnableRuleAction = null
                         bluetoothPermissionLauncher.launch(PermissionHelper.requiredBluetoothPermissions())
                     },
                     onRequestNotificationPermission = {
@@ -232,6 +242,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         pendingExportJson?.let { outState.putString(KEY_PENDING_EXPORT_JSON, it) }
+        shortcutActionState.value?.let { outState.putString(KEY_PENDING_SHORTCUT_ACTION, it) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -256,6 +267,7 @@ private fun BluetoothHeadsetAssistantRoot(
     resumeTick: Int,
     shortcutAction: String?,
     onConsumeShortcutAction: () -> Unit,
+    onRequestBluetoothPermissionsWithPending: (() -> Unit) -> Unit = {},
     onRequestBluetoothPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
@@ -295,7 +307,7 @@ private fun BluetoothHeadsetAssistantRoot(
         isVisualizerFullscreen = false
     }
 
-    LaunchedEffect(shortcutAction) {
+    LaunchedEffect(shortcutAction, resumeTick) {
         when (shortcutAction) {
             ACTION_SHORTCUT_VISUALIZER -> {
                 currentTab = MainTab.VISUALIZER
@@ -304,16 +316,20 @@ private fun BluetoothHeadsetAssistantRoot(
             ACTION_SHORTCUT_HIRES -> {
                 isVisualizerFullscreen = false
                 currentTab = MainTab.DASHBOARD
-                viewModel.awaitBluetoothReady()
-                viewModel.applyQuickPreset(CodecQuickPreset.HI_RES)
-                onConsumeShortcutAction()
+                if (PermissionHelper.hasBluetoothPermission(context)) {
+                    viewModel.awaitBluetoothReady()
+                    viewModel.applyQuickPreset(CodecQuickPreset.HI_RES)
+                    onConsumeShortcutAction()
+                }
             }
             ACTION_SHORTCUT_LOW_LATENCY -> {
                 isVisualizerFullscreen = false
                 currentTab = MainTab.DASHBOARD
-                viewModel.awaitBluetoothReady()
-                viewModel.applyQuickPreset(CodecQuickPreset.LOW_LATENCY)
-                onConsumeShortcutAction()
+                if (PermissionHelper.hasBluetoothPermission(context)) {
+                    viewModel.awaitBluetoothReady()
+                    viewModel.applyQuickPreset(CodecQuickPreset.LOW_LATENCY)
+                    onConsumeShortcutAction()
+                }
             }
         }
     }
@@ -450,6 +466,7 @@ private fun BluetoothHeadsetAssistantRoot(
                     onApplyDraftBatch = { viewModel.applyDraftBatch() },
                     onResetDraft = { viewModel.resetDraftToActive() },
                     onSetMediaVolume = { viewModel.setMediaVolume(it) },
+                    onShowMessage = { showQuickSnackbar(it) },
                     onSaveAutoRule = { delayMs, vol, twoStep, eqPreset, loudness ->
                         val saved = viewModel.saveRuleFromCurrentOrDraft(delayMs, vol, twoStep, eqPreset, loudness)
                         showQuickSnackbar(
@@ -518,7 +535,10 @@ private fun BluetoothHeadsetAssistantRoot(
                     resumeTick = resumeTick,
                     onEnableBackgroundService = {
                         if (!PermissionHelper.hasBluetoothPermission(context)) {
-                            onRequestBluetoothPermissions()
+                            onRequestBluetoothPermissionsWithPending {
+                                viewModel.setBackgroundServiceEnabled(true)
+                                viewModel.updateGlobalSettings { it.copy(autoSwitchEnabled = true) }
+                            }
                         } else {
                             viewModel.setBackgroundServiceEnabled(true)
                             viewModel.updateGlobalSettings { it.copy(autoSwitchEnabled = true) }
@@ -526,7 +546,10 @@ private fun BluetoothHeadsetAssistantRoot(
                     },
                     onEnableAppAutoSwitch = {
                         if (!PermissionHelper.hasBluetoothPermission(context)) {
-                            onRequestBluetoothPermissions()
+                            onRequestBluetoothPermissionsWithPending {
+                                viewModel.setBackgroundServiceEnabled(true)
+                                viewModel.updateGlobalSettings { it.copy(appAutoSwitchEnabled = true) }
+                            }
                         } else {
                             viewModel.setBackgroundServiceEnabled(true)
                             viewModel.updateGlobalSettings { it.copy(appAutoSwitchEnabled = true) }
@@ -558,10 +581,15 @@ private fun BluetoothHeadsetAssistantRoot(
                     onLoadLaunchableApps = { viewModel.loadLaunchableApps() },
                     onShowMessage = { msg -> showQuickSnackbar(msg) }
                 )
-                MainTab.SETTINGS -> SettingsScreen(
-                    settings = settings,
-                    snapshot = snapshot,
-                    associatedMacs = viewModel.getAssociatedMacs(),
+                MainTab.SETTINGS -> {
+                    var associatedMacs by remember { mutableStateOf(emptySet<String>()) }
+                    LaunchedEffect(resumeTick, snapshot.device?.isCdmAssociated) {
+                        associatedMacs = withContext(Dispatchers.IO) { viewModel.getAssociatedMacs() }
+                    }
+                    SettingsScreen(
+                        settings = settings,
+                        snapshot = snapshot,
+                        associatedMacs = associatedMacs,
                     visualizerConfig = visualizerConfig,
                     resumeTick = resumeTick,
                     onSetBackgroundService = { viewModel.setBackgroundServiceEnabled(it) },
@@ -573,9 +601,10 @@ private fun BluetoothHeadsetAssistantRoot(
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                     onResetAudioRoutingSafely = { viewModel.resetAudioRoutingSafely() },
-                    onRefreshDumpState = { viewModel.refreshNow() },
-                    onShowMessage = { msg -> showQuickSnackbar(msg) }
-                )
+                        onRefreshDumpState = { viewModel.refreshNow() },
+                        onShowMessage = { msg -> showQuickSnackbar(msg) }
+                    )
+                }
             }
         }
     }

@@ -56,6 +56,8 @@ class TestToneGenerator(private val context: Context? = null) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playJob: Job? = null
     private var beepJob: Job? = null
+    @Volatile
+    private var activeTrack: AudioTrack? = null
     private val sessionCounter = AtomicLong(0L)
 
     private val _state = MutableStateFlow(TestToneState())
@@ -69,6 +71,7 @@ class TestToneGenerator(private val context: Context? = null) {
     ) {
         val mySession = sessionCounter.incrementAndGet()
         val prevJob = playJob
+        runCatching { activeTrack?.pause() }
         val safeRate = sampleRateHz.coerceIn(44_100, 192_000)
         val safeBits = if (bitDepth == 16) 16 else 24
         val safeGain = gain.coerceIn(0.03f, 0.75f)
@@ -96,6 +99,7 @@ class TestToneGenerator(private val context: Context? = null) {
 
     fun stop() {
         sessionCounter.incrementAndGet()
+        runCatching { activeTrack?.pause() }
         playJob?.cancel()
         playJob = null
         _state.value = _state.value.copy(
@@ -123,10 +127,18 @@ class TestToneGenerator(private val context: Context? = null) {
             AudioFormat.ENCODING_PCM_FLOAT
         }
 
-        val track = runCatching {
+        val primaryRaw = runCatching {
             val bufBytes = computeAlignedBufferBytes(sampleRateHz, requestedEncoding)
             buildAudioTrack(sampleRateHz, requestedEncoding, bufBytes)
-        }.getOrNull() ?: runCatching {
+        }.getOrNull()
+        val primaryTrack = if (primaryRaw != null && primaryRaw.state == AudioTrack.STATE_INITIALIZED) {
+            primaryRaw
+        } else {
+            runCatching { primaryRaw?.release() }
+            null
+        }
+
+        val track = primaryTrack ?: runCatching {
             val fallbackBufBytes = computeAlignedBufferBytes(sampleRateHz, AudioFormat.ENCODING_PCM_16BIT)
             buildAudioTrack(sampleRateHz, AudioFormat.ENCODING_PCM_16BIT, fallbackBufBytes)
         }.getOrNull()
@@ -138,6 +150,7 @@ class TestToneGenerator(private val context: Context? = null) {
             }
             return
         }
+        activeTrack = track
         val actualEncoding = track.audioFormat
 
         val framesPerChunk = (sampleRateHz / 25).coerceIn(1024, 8192)
@@ -150,6 +163,7 @@ class TestToneGenerator(private val context: Context? = null) {
             _state.value = _state.value.copy(spatialHardwareActive = false)
         }
 
+        activeTrack = track
         try {
             track.play()
             while (isActive && sessionCounter.get() == sessionId) {
@@ -196,6 +210,7 @@ class TestToneGenerator(private val context: Context? = null) {
         } catch (_: Throwable) {
             // 退出播放或释放时忽略中断
         } finally {
+            if (activeTrack === track) activeTrack = null
             runCatching { track.pause() }
             runCatching { track.flush() }
             runCatching { track.release() }
@@ -255,6 +270,7 @@ class TestToneGenerator(private val context: Context? = null) {
             _state.value = _state.value.copy(spatialHardwareActive = true)
         }
 
+        activeTrack = track
         try {
             track.play()
             while (isActive && sessionCounter.get() == sessionId) {
@@ -282,6 +298,7 @@ class TestToneGenerator(private val context: Context? = null) {
             }
         } catch (_: Throwable) {
         } finally {
+            if (activeTrack === track) activeTrack = null
             runCatching { track.pause() }
             runCatching { track.flush() }
             runCatching { track.release() }
