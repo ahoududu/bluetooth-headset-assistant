@@ -159,10 +159,16 @@ class AudioVisualizerWidgetProvider :
         )
 
         private val dspLock = Any()
-        private val widgetSmoothBars = FloatArray(36) { 0.08f }
-        private val widgetPeakCaps = FloatArray(36) { 0.08f }
+        private const val WIDGET_SPECTRUM_BINS = 48
+        private const val WIDGET_HISTORY_INTERVAL_MS = 24L
+        private val widgetSmoothBars = FloatArray(WIDGET_SPECTRUM_BINS) { 0.08f }
+        private val widgetPeakCaps = FloatArray(WIDGET_SPECTRUM_BINS) { 0.08f }
+        private val widgetCapVelocity = FloatArray(WIDGET_SPECTRUM_BINS) { 0f }
+        private val widgetSmoothedWave = FloatArray(192) { 0f }
+        private var widgetSmoothedWaveLen = 72
         private var widgetSmoothedRms = 0.28f
         private var wasLiveStream = false
+        private var lastHistoryPushMs = 0L
         private val spectrogramHistory = ArrayDeque<List<Float>>()
         private val envelopeHistory = ArrayDeque<Float>()
         private val initializedWidgetIds = Collections.synchronizedSet(HashSet<Int>())
@@ -182,10 +188,10 @@ class AudioVisualizerWidgetProvider :
         private var lastLiveFrameMs: Long = 0L
 
         private val staticSpecHistory: List<List<Float>> by lazy {
-            val base16 = AudioSpectrumMonitor.resampleBars(STATIC_BARS_24, 16)
-            List(24) { col ->
-                val wave = 0.65f + 0.35f * sin(col * 0.45f)
-                base16.map { v -> (v * wave).coerceIn(0.08f, 0.92f) }
+            val base48 = AudioSpectrumMonitor.resampleBars(STATIC_BARS_24, WIDGET_SPECTRUM_BINS)
+            List(160) { col ->
+                val wave = 0.62f + 0.38f * sin(col * 0.14f)
+                base48.map { v -> (v * wave).coerceIn(0.06f, 0.92f) }
             }
         }
 
@@ -362,41 +368,66 @@ class AudioVisualizerWidgetProvider :
         private fun prepareFrameState(frame: AudioVisualFrame?, intervalMs: Long = 33L): PreparedVizFrame = synchronized(dspLock) {
             val liveFrame = frame?.takeUnless { it.isSilent }
             if (liveFrame != null) {
+                val nowMs = SystemClock.elapsedRealtime()
                 lastLiveFrame = liveFrame
-                lastLiveFrameMs = SystemClock.elapsedRealtime()
+                lastLiveFrameMs = nowMs
                 wasLiveStream = true
-                val raw36 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars128, 36)
-                val attackA = AudioSpectrumMonitor.scaleAlphaForFps(0.46f, intervalMs)
-                val decayA = AudioSpectrumMonitor.scaleAlphaForFps(0.18f, intervalMs)
-                val displayBars36 = AudioSpectrumMonitor.smoothSpectrumBars(
+                val raw48 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars128, WIDGET_SPECTRUM_BINS)
+                val attackA = AudioSpectrumMonitor.scaleAlphaForFps(0.40f, intervalMs)
+                val decayA = AudioSpectrumMonitor.scaleAlphaForFps(0.14f, intervalMs)
+                val displayBars48 = AudioSpectrumMonitor.smoothSpectrumBars(
                     previous = widgetSmoothBars,
-                    target = raw36,
+                    target = raw48,
                     attackAlpha = attackA,
                     decayAlpha = decayA
                 )
-                val capDrop = 0.022f * (intervalMs / 16f).coerceIn(0.35f, 2.5f)
-                for (i in 0 until 36) {
-                    val v = displayBars36[i]
-                    widgetPeakCaps[i] = if (v >= widgetPeakCaps[i]) v else (widgetPeakCaps[i] - capDrop).coerceAtLeast(v)
+
+                val dtRatio = (intervalMs.coerceIn(4L, 100L) / 16f).coerceIn(0.35f, 3.0f)
+                val decayAccel = 0.0028f * dtRatio
+                val maxVel = 0.045f * dtRatio
+                for (i in 0 until WIDGET_SPECTRUM_BINS) {
+                    val v = displayBars48[i]
+                    if (v >= widgetPeakCaps[i]) {
+                        widgetPeakCaps[i] = v
+                        widgetCapVelocity[i] = 0f
+                    } else {
+                        widgetCapVelocity[i] = (widgetCapVelocity[i] + decayAccel).coerceAtMost(maxVel)
+                        widgetPeakCaps[i] = (widgetPeakCaps[i] - widgetCapVelocity[i]).coerceAtLeast(v)
+                    }
                 }
-                val rmsA = AudioSpectrumMonitor.scaleAlphaForFps(0.32f, intervalMs)
+
+                val waveA = AudioSpectrumMonitor.scaleAlphaForFps(0.55f, intervalMs)
+                val wLen = liveFrame.waveform.size.coerceIn(16, widgetSmoothedWave.size)
+                widgetSmoothedWaveLen = wLen
+                for (i in 0 until wLen) {
+                    val s = liveFrame.waveform[i]
+                    widgetSmoothedWave[i] = widgetSmoothedWave[i] * (1f - waveA) + s * waveA
+                }
+
+                val rmsA = AudioSpectrumMonitor.scaleAlphaForFps(
+                    if (liveFrame.rmsLevel > widgetSmoothedRms) 0.24f else 0.10f,
+                    intervalMs
+                )
                 widgetSmoothedRms = widgetSmoothedRms * (1f - rmsA) + liveFrame.rmsLevel * rmsA
 
-                val bars32 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars128, 32)
-                spectrogramHistory.addLast(bars32)
-                while (spectrogramHistory.size > 64) {
-                    spectrogramHistory.removeFirst()
-                }
-                envelopeHistory.addLast(liveFrame.peakLevel)
-                while (envelopeHistory.size > 40) {
-                    envelopeHistory.removeFirst()
+                // 按真实物理时间节流推进瀑布图/山脊/波包历史（~41 列/秒，180 列覆盖 ~4.3 秒窗口），避免高刷下飞快掠过或重复列成块
+                if (spectrogramHistory.isEmpty() || nowMs - lastHistoryPushMs >= WIDGET_HISTORY_INTERVAL_MS) {
+                    lastHistoryPushMs = nowMs
+                    spectrogramHistory.addLast(displayBars48)
+                    while (spectrogramHistory.size > 180) {
+                        spectrogramHistory.removeFirst()
+                    }
+                    envelopeHistory.addLast(liveFrame.peakLevel)
+                    while (envelopeHistory.size > 120) {
+                        envelopeHistory.removeFirst()
+                    }
                 }
 
                 PreparedVizFrame(
                     isLive = true,
-                    bars24 = displayBars36,
+                    bars24 = displayBars48,
                     caps24 = widgetPeakCaps.toList(),
-                    waveform = liveFrame.waveform,
+                    waveform = List(wLen) { idx -> widgetSmoothedWave[idx] },
                     rms = widgetSmoothedRms,
                     peak = liveFrame.peakLevel,
                     dbfs = liveFrame.peakDbfs,
@@ -407,10 +438,13 @@ class AudioVisualizerWidgetProvider :
                 if (wasLiveStream) {
                     wasLiveStream = false
                     lastLiveFrame = null
+                    lastHistoryPushMs = 0L
                     spectrogramHistory.clear()
                     envelopeHistory.clear()
                     widgetSmoothBars.fill(0.08f)
                     widgetPeakCaps.fill(0.08f)
+                    widgetCapVelocity.fill(0f)
+                    widgetSmoothedWave.fill(0f)
                     widgetSmoothedRms = 0.28f
                 }
                 PreparedVizFrame(
@@ -798,9 +832,9 @@ class AudioVisualizerWidgetProvider :
         ): Pair<Int, Int> {
             val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
             val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-            // 高于 30Hz 时适度压低单帧位图尺寸，减轻 Binder IPC 传输开销确保高帧率顺滑
-            val highFpsCapW = if (refreshHz > 30) 280 else 460
-            val highFpsCapH = if (refreshHz > 30) 156 else 260
+            // 高于 30Hz 时保留足够画布像素避免大色块模糊，同时通过 RGB_565 控制单帧体积保证 IPC 顺滑
+            val highFpsCapW = if (refreshHz > 30) 380 else 480
+            val highFpsCapH = if (refreshHz > 30) 212 else 270
             if (minW > 0 && minH > 0) {
                 val chromeH = if (minimalMode) 6 else when (sizeTier) {
                     VizWidgetSizeTier.MINI -> 34
@@ -812,7 +846,7 @@ class AudioVisualizerWidgetProvider :
                 val canvasWdp = (minW - chromeW).coerceAtLeast(80)
                 val canvasHdp = (minH - chromeH).coerceAtLeast(32)
                 val aspect = (canvasWdp.toFloat() / canvasHdp.toFloat()).coerceIn(0.65f, 6.2f)
-                val scale = if (refreshHz > 30) 1.35f else 1.95f
+                val scale = if (refreshHz > 30) 1.65f else 2.05f
                 var targetW = (canvasWdp * scale).toInt().coerceIn(160, highFpsCapW)
                 var targetH = (targetW / aspect).toInt()
                 if (targetH > highFpsCapH) {
