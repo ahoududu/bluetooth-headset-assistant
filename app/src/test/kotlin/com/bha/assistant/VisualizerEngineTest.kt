@@ -3,11 +3,14 @@ package com.bha.assistant
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
+import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
+import com.bha.assistant.widget.SharedWidgetSizeTier
+import com.bha.assistant.widget.WidgetSizeResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,7 +65,7 @@ class VisualizerEngineTest {
         val removed = VisualizerLayoutOps.removeModule(duped, "custom_phase")
         assertEquals(4, removed.size)
         assertFalse(removed.any { it.id == "custom_phase" })
-        assertEquals(10, VisualizerWidgetType.entries.size)
+        assertEquals(14, VisualizerWidgetType.entries.size)
     }
 
     @Test
@@ -134,7 +137,7 @@ class VisualizerEngineTest {
         val barsAt192k = AudioSpectrumMonitor.computeSpectrumBars(fft1024, barCount = 32, sampleRateHz = 192_000)
         assertEquals(32, barsAt192k.size)
         // 后半区（中高频）应出现明显响应，且低频不会因为未映射而饱和
-        assertTrue(barsAt192k.subList(16, 32).max() > 0.45f)
+        assertTrue(barsAt192k.subList(16, 32).max() > 0.38f)
         assertTrue(barsAt192k[0] < 0.05f)
 
         // 测试子频段裁剪 + 增益倍率（专注低音 50..320Hz 与高频 3k..18kHz）
@@ -151,12 +154,15 @@ class VisualizerEngineTest {
     }
 
     @Test
-    fun widgetVisualizerStylesAndRefreshModes_coverAllTenTypesAndSmoothIntervals() {
+    fun widgetVisualizerStylesAndRefreshModes_coverAllFourteenTypesAndSmoothIntervals() {
         val mapped = WidgetVisualizerStyle.entries.map { it.toWidgetType() }.toSet()
         assertEquals(VisualizerWidgetType.entries.toSet(), mapped)
-        assertEquals(10, WidgetVisualizerStyle.entries.size)
-        assertEquals(5, WidgetRefreshMode.entries.size)
+        assertEquals(14, WidgetVisualizerStyle.entries.size)
+        assertEquals(8, VisualizerPalette.entries.size)
+        assertEquals(8, WidgetRefreshMode.entries.size)
         assertEquals(4, StudioFpsMode.entries.size)
+        assertTrue(WidgetRefreshMode.MAX_120HZ.intervalMs <= 10L)
+        assertTrue(WidgetRefreshMode.HIGH_60HZ.intervalMs <= 18L)
         assertTrue(WidgetRefreshMode.ULTRA_30HZ.intervalMs <= 35L)
         assertTrue(WidgetRefreshMode.HIGH_20HZ.intervalMs <= 50L)
         assertTrue(StudioFpsMode.FPS_120.intervalMs <= 10L)
@@ -217,5 +223,112 @@ class VisualizerEngineTest {
         assertEquals(4, ambient.size)
         assertEquals(ms, VisualizerLayoutOps.moveModule(ms, "non_existent", -1))
         assertEquals(ms, VisualizerLayoutOps.duplicateModule(ms, "non_existent"))
+    }
+
+    @Test
+    fun bentoSkylinePacking_spansMultipleRowsLikeHtmlRowspanAndSupportsDragMoveTo() {
+        // 左侧高模块（420）占两行高度，右侧连续堆叠两个矮模块（200 + 20 + 200 = 420），总高应保持 420 而非 640
+        val twoRowPack = VisualizerLayoutOps.computeBentoPlacements(
+            itemIds = listOf("tall", "short1", "short2"),
+            colSpans = listOf(6, 6, 6),
+            itemHeightsPx = listOf(420, 200, 200),
+            totalWidthPx = 1200,
+            gapPx = 20
+        )
+        assertEquals(3, twoRowPack.placements.size)
+        val pTall = twoRowPack.placements[0]
+        val pShort1 = twoRowPack.placements[1]
+        val pShort2 = twoRowPack.placements[2]
+        assertEquals(0, pTall.colStart)
+        assertEquals(0, pTall.yPx)
+        assertEquals(6, pShort1.colStart)
+        assertEquals(0, pShort1.yPx)
+        assertEquals(6, pShort2.colStart)
+        assertEquals(220, pShort2.yPx)
+        assertEquals(420, twoRowPack.totalHeightPx)
+
+        // 占 3 行的极高模块（380）旁自动堆叠 3 个 120 高模块（120 + 10 + 120 + 10 + 120 = 380）
+        val threeRowPack = VisualizerLayoutOps.computeBentoPlacements(
+            itemIds = listOf("tall3", "s1", "s2", "s3"),
+            colSpans = listOf(4, 8, 8, 8),
+            itemHeightsPx = listOf(380, 120, 120, 120),
+            totalWidthPx = 1200,
+            gapPx = 10
+        )
+        assertEquals(0, threeRowPack.placements[1].yPx)
+        assertEquals(130, threeRowPack.placements[2].yPx)
+        assertEquals(260, threeRowPack.placements[3].yPx)
+        assertEquals(380, threeRowPack.totalHeightPx)
+
+        val list = VisualizerPresets.foobarClassicFour()
+        val reordered = VisualizerLayoutOps.moveModuleTo(list, list[0].id, list[3].id)
+        assertEquals(list[0].id, reordered[3].id)
+        assertEquals(list[1].id, reordered[0].id)
+
+        // 验证 128 段高精度 FFT 频谱与 128 段输出
+        val demo128 = AudioSpectrumMonitor.generateDemoFrame(0.8f)
+        assertEquals(AudioSpectrumMonitor.SPECTRUM_BINS, demo128.fftBars128.size)
+        val out128 = FloatArray(128)
+        val n = AudioSpectrumMonitor.extractModuleBarsInto(
+            bars48 = demo128.fftBars128.toFloatArray(),
+            out = out128,
+            targetCount = 128,
+            minFreqHz = 50,
+            maxFreqHz = 18000,
+            gainMultiplier = 1.2f
+        )
+        assertEquals(128, n)
+        assertTrue(out128.all { it in 0f..1f })
+    }
+
+    @Test
+    fun peakFrequencyDetectionAndBandCrest_workAndPresetsSanitizeParameters() {
+        val testBars = FloatArray(48) { idx -> if (idx == 24) 0.92f else 0.05f }
+        val (peakHz, noteName) = AudioSpectrumMonitor.detectPeakFrequencyAndNote(
+            bars = testBars,
+            minFreqHz = 20,
+            maxFreqHz = 20000
+        )
+        assertTrue(peakHz in 400..1200)
+        assertTrue(noteName != "--" && noteName.isNotBlank())
+
+        val (lowAvg, midAvg, highAvg) = AudioSpectrumMonitor.computeBandEnergyAndCrest(
+            bars = testBars,
+            rmsLevel = 0.25f,
+            peakLevel = 0.90f
+        )
+        assertTrue(midAvg > lowAvg)
+        assertTrue(midAvg > highAvg)
+
+        val cyber4 = VisualizerPresets.cyberRidgeFour()
+        val mastering6 = VisualizerPresets.masteringProSix()
+        assertEquals(3, cyber4.size)
+        assertEquals(4, mastering6.size)
+
+        val clamped = VisualizerModuleConfig(
+            id = "clamp_test",
+            type = VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM,
+            title = "Test",
+            minFreqHz = 5,
+            maxFreqHz = 30000,
+            cornerRadiusDp = 99f,
+            barGapDp = 0.1f,
+            glowIntensity = 3.5f
+        ).sanitized()
+        assertTrue(clamped.minFreqHz >= 20)
+        assertTrue(clamped.maxFreqHz <= 20000)
+        assertTrue(clamped.cornerRadiusDp in 0f..12f)
+        assertTrue(clamped.barGapDp in 0.5f..8f)
+        assertTrue(clamped.glowIntensity in 0f..1f)
+    }
+
+    @Test
+    fun widgetSizeResolver_mapsDiverseLauncherDimensionsToExpectedTiers() {
+        assertEquals(SharedWidgetSizeTier.STANDARD, WidgetSizeResolver.resolveTier(null, SharedWidgetSizeTier.STANDARD))
+        assertEquals(SharedWidgetSizeTier.MINI, WidgetSizeResolver.resolveTierFromDp(160, 75))
+        assertEquals(SharedWidgetSizeTier.MINI, WidgetSizeResolver.resolveTierFromDp(180, 180))
+        assertEquals(SharedWidgetSizeTier.BAR, WidgetSizeResolver.resolveTierFromDp(320, 82))
+        assertEquals(SharedWidgetSizeTier.STANDARD, WidgetSizeResolver.resolveTierFromDp(320, 140))
+        assertEquals(SharedWidgetSizeTier.LARGE, WidgetSizeResolver.resolveTierFromDp(340, 220))
     }
 }

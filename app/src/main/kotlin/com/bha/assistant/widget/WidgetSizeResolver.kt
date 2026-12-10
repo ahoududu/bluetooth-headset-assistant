@@ -19,14 +19,21 @@ object WidgetSizeResolver {
         if (options == null) return defaultTier
         val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
         val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+        return resolveTierFromDp(minW, minH, defaultTier)
+    }
+
+    fun resolveTierFromDp(
+        minW: Int,
+        minH: Int,
+        defaultTier: SharedWidgetSizeTier = SharedWidgetSizeTier.STANDARD
+    ): SharedWidgetSizeTier {
         if (minW <= 0 && minH <= 0) return defaultTier
 
         return when {
-            // 极窄或 2x1/2x2 小方格先保障可读性，避免强行塞入多列按钮
-            minW < 180 && minH < 140 -> SharedWidgetSizeTier.MINI
-            minW < 180 && minH >= 140 -> SharedWidgetSizeTier.MINI
-            minH >= 165 -> SharedWidgetSizeTier.LARGE
+            // 极窄或 2x1/2x2 小宽度方格使用紧凑头部布局，避免多列按钮挤出边界
+            minW < 200 -> SharedWidgetSizeTier.MINI
             minH < 95 -> SharedWidgetSizeTier.BAR
+            minH >= 175 -> SharedWidgetSizeTier.LARGE
             else -> SharedWidgetSizeTier.STANDARD
         }
     }

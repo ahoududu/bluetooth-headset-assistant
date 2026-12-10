@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bha.assistant.BluetoothHeadsetAssistantApp
+import com.bha.assistant.audio.SpatializerDiagnosticReport
 import com.bha.assistant.audio.TestSignalType
 import com.bha.assistant.audio.TestToneState
 import com.bha.assistant.bluetooth.CodecQuickPreset
@@ -80,7 +81,17 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     private val _connectedDeviceItems = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val connectedDeviceItems: StateFlow<List<Pair<String, String>>> = _connectedDeviceItems.asStateFlow()
 
+    private val _spatializerDiagnostics = MutableStateFlow(audioFxManager.probeSpatializerDiagnostics())
+    val spatializerDiagnostics: StateFlow<SpatializerDiagnosticReport> = _spatializerDiagnostics.asStateFlow()
+
+    private var spatializerUnsubscribe: (() -> Unit)? = null
+
     init {
+        spatializerUnsubscribe = audioFxManager.observeSpatializerChanges(
+            androidx.core.content.ContextCompat.getMainExecutor(application)
+        ) {
+            refreshSpatializerDiagnostics()
+        }
         viewModelScope.launch {
             snapshot.collect { snap ->
                 syncConnectedList()
@@ -441,7 +452,9 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             0 -> VisualizerPresets.foobarClassicFour()
             1 -> VisualizerPresets.masteringSuiteSix()
             2 -> VisualizerPresets.hiResAnalyzer()
-            else -> VisualizerPresets.ambientDesk()
+            3 -> VisualizerPresets.ambientDesk()
+            4 -> VisualizerPresets.cyberRidgeFour()
+            else -> VisualizerPresets.masteringProSix()
         }
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { it.copy(modules = modules) }
@@ -476,6 +489,82 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
                 cfg.copy(modules = VisualizerLayoutOps.moveModule(cfg.modules, id, delta))
+            }
+        }
+    }
+
+    fun reorderVisualizerModule(sourceId: String, targetId: String) {
+        if (sourceId == targetId) return
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(modules = VisualizerLayoutOps.moveModuleTo(cfg.modules, sourceId, targetId))
+            }
+        }
+    }
+
+    fun toggleStudioMinimalMode(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(studioMinimalMode = enabled ?: !cfg.studioMinimalMode)
+            }
+        }
+    }
+
+    fun toggleCompactMultiColumn(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(compactMultiColumnEnabled = enabled ?: !cfg.compactMultiColumnEnabled)
+            }
+        }
+    }
+
+    fun updateSamplingAndFpsSettings(
+        studioCustomFps: Int? = null,
+        widgetCustomRefreshHz: Int? = null,
+        visualizerCaptureSize: Int? = null,
+        visualizerSampleRateOverrideHz: Int? = null
+    ) {
+        viewModelScope.launch {
+            val updatedCfg = settingsRepo.updateVisualizerConfig { cur ->
+                val nextFps = (studioCustomFps ?: cur.studioCustomFps).coerceIn(20, 240)
+                val nextWidgetHz = (widgetCustomRefreshHz ?: cur.widgetCustomRefreshHz).coerceIn(2, 120)
+                val nextFpsEnum = when {
+                    nextFps >= 105 -> StudioFpsMode.FPS_120
+                    nextFps >= 75 -> StudioFpsMode.FPS_90
+                    nextFps >= 45 -> StudioFpsMode.FPS_60
+                    else -> StudioFpsMode.FPS_30
+                }
+                val nextWidgetEnum = when {
+                    nextWidgetHz >= 105 -> WidgetRefreshMode.MAX_120HZ
+                    nextWidgetHz >= 75 -> WidgetRefreshMode.ULTRA_90HZ
+                    nextWidgetHz >= 45 -> WidgetRefreshMode.HIGH_60HZ
+                    nextWidgetHz >= 25 -> WidgetRefreshMode.ULTRA_30HZ
+                    nextWidgetHz >= 16 -> WidgetRefreshMode.HIGH_20HZ
+                    nextWidgetHz >= 9 -> WidgetRefreshMode.SMOOTH_12HZ
+                    nextWidgetHz >= 4 -> WidgetRefreshMode.BALANCED_6HZ
+                    else -> WidgetRefreshMode.ECO_2HZ
+                }
+                cur.copy(
+                    studioCustomFps = nextFps,
+                    studioFpsMode = nextFpsEnum,
+                    widgetCustomRefreshHz = nextWidgetHz,
+                    desktopRefreshMode = nextWidgetEnum,
+                    visualizerCaptureSize = visualizerCaptureSize ?: cur.visualizerCaptureSize,
+                    visualizerSampleRateOverrideHz = visualizerSampleRateOverrideHz ?: cur.visualizerSampleRateOverrideHz
+                )
+            }
+            com.bha.assistant.audio.SharedVisualizerHub.configure(
+                captureSize = updatedCfg.visualizerCaptureSize,
+                sampleRateOverrideHz = updatedCfg.visualizerSampleRateOverrideHz
+            )
+            if (widgetCustomRefreshHz != null) {
+                AudioVisualizerWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                    forceFull = true,
+                    wsConfigOverride = updatedCfg
+                )
             }
         }
     }
@@ -558,8 +647,15 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothRepo.resetAudioRoutingSafely()
     }
 
+    fun refreshSpatializerDiagnostics() {
+        _spatializerDiagnostics.value = audioFxManager.probeSpatializerDiagnostics()
+        bluetoothRepo.syncAudioFxAndSpatializerState()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        spatializerUnsubscribe?.invoke()
+        spatializerUnsubscribe = null
         testToneGenerator.stop()
     }
 
@@ -577,6 +673,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     desktopWidgetStyle = style,
                     desktopWidgetPalette = palette,
                     desktopRefreshMode = refreshMode,
+                    widgetCustomRefreshHz = refreshMode.hz,
                     desktopWidgetMinimalMode = minimalMode,
                     desktopWidgetOpacityPercent = clampedOpacity
                 )
@@ -603,9 +700,19 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         val clampedOpacity = desktopOpacityPercent?.coerceIn(0, 100)
         viewModelScope.launch {
             val updatedCfg = settingsRepo.updateVisualizerConfig { cur ->
+                val nextWidgetHz = desktopRefreshMode?.hz ?: cur.widgetCustomRefreshHz
+                val nextStudioFps = when (studioFpsMode) {
+                    StudioFpsMode.FPS_120 -> 120
+                    StudioFpsMode.FPS_90 -> 90
+                    StudioFpsMode.FPS_60 -> 60
+                    StudioFpsMode.FPS_30 -> 30
+                    null -> cur.studioCustomFps
+                }
                 cur.copy(
                     desktopRefreshMode = desktopRefreshMode ?: cur.desktopRefreshMode,
+                    widgetCustomRefreshHz = nextWidgetHz,
                     studioFpsMode = studioFpsMode ?: cur.studioFpsMode,
+                    studioCustomFps = nextStudioFps,
                     desktopWidgetMinimalMode = desktopMinimalMode ?: cur.desktopWidgetMinimalMode,
                     desktopWidgetOpacityPercent = clampedOpacity ?: cur.desktopWidgetOpacityPercent
                 )

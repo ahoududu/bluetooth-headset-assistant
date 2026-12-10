@@ -76,10 +76,14 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             )
                         }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE -> {
-                            val modes = WidgetRefreshMode.entries
+                            val modes = WidgetRefreshMode.entries.sortedBy { it.hz }
                             val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
-                                val nextIdx = (modes.indexOf(cur.desktopRefreshMode) + 1) % modes.size
-                                cur.copy(desktopRefreshMode = modes[nextIdx])
+                                val curIdx = modes.indexOfFirst { it == cur.desktopRefreshMode }
+                                val nextMode = modes[(curIdx + 1) % modes.size]
+                                cur.copy(
+                                    desktopRefreshMode = nextMode,
+                                    widgetCustomRefreshHz = nextMode.hz
+                                )
                             }
                             Toast.makeText(
                                 context,

@@ -418,7 +418,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = "注：Android 系统 Visualizer 底层硬件采样上限通常约 20Hz，工作台 90/120 FPS 会做帧间时间阻尼插值实现高刷顺滑效果；桌面小组件最高支持 30Hz (33ms)，若桌面想省电可调至 12Hz/6Hz。",
+                    text = "注：工作台支持 20–240 FPS 与最高 4096 点 FFT；桌面小组件也已开放 60/90/120Hz 高刷选项（默认 20Hz，>30Hz 时自动启用帧间时间插值并适度压缩位图尺寸以减少跨进程 Binder 开销，桌面本身支持高刷时可在组件上直接循环切换）。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

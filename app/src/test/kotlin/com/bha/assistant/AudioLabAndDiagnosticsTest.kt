@@ -8,6 +8,7 @@ import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.ActiveCodecInfo
+import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.EqPreset
@@ -243,5 +244,74 @@ class AudioLabAndDiagnosticsTest {
         assertEquals(2048, sweep.size)
         assertTrue(sweep.all { it in -1f..1f })
         assertTrue(sweep.any { abs(it) > 0.25f })
+    }
+
+    @Test
+    fun proAudioTuningAndSpatial51Generator_workAccurately() {
+        // 12 套预设均具备完整的 5 段与 10 段曲线
+        assertEquals(12, EqPreset.entries.size)
+        assertTrue(EqPreset.entries.all { it.bandsDb.size == 5 && it.bands10Db.size == 10 })
+
+        // 旧版 5 段自定义配置自动插值升维至 10 段
+        val legacyCustom = AudioFxSettings(
+            eqEnabled = true,
+            eqPreset = EqPreset.CUSTOM,
+            customBandsDb = listOf(6f, 2f, 0f, -2f, 4f),
+            customBands10Db = emptyList()
+        )
+        val resolved10 = AudioFxManager.resolveBands10ForSettings(legacyCustom)
+        assertEquals(10, resolved10.size)
+        assertEquals(6f, resolved10[0], 0.001f) // 31Hz <= 60Hz -> 6dB
+        assertTrue(resolved10[1] in 5.8f..6.0f) // 62Hz 接近 60Hz 锚点
+
+        // 10 段对数频率插值
+        val curve10 = EqPreset.ACG_ENERGETIC.bands10Db
+        assertEquals(curve10[5], AudioFxManager.interpolateBandGain10Db(1000f, curve10), 0.001f)
+        assertEquals(curve10[9], AudioFxManager.interpolateBandGain10Db(18000f, curve10), 0.001f)
+
+        // 前级与声道平衡衰减策略：不超前级上限，偏右时压低左声道
+        val (lRight, rRight) = AudioFxManager.computeChannelInputGainsDb(preAmpDb = -2f, channelBalanceDb = 3f)
+        assertEquals(-5f, lRight, 0.001f)
+        assertEquals(-2f, rRight, 0.001f)
+
+        val (lLeft, rLeft) = AudioFxManager.computeChannelInputGainsDb(preAmpDb = 0f, channelBalanceDb = -4f)
+        assertEquals(0f, lLeft, 0.001f)
+        assertEquals(-4f, rLeft, 0.001f)
+
+        // 验证 5.1 头部追踪锚点测试音仅激励前中置 FC 声道（索引 2），其余 FL/FR/LFE/BL/BR 保持静音
+        val anchor51 = TestToneGenerator.generate51SpatialSamples(
+            type = TestSignalType.HEAD_TRACKING_ANCHOR,
+            sampleRateHz = 48_000,
+            frameCount = 512,
+            gain = 0.5f
+        )
+        assertEquals(512 * 6, anchor51.size)
+        var fcPeak = 0f
+        for (i in 0 until 512) {
+            val base = i * 6
+            assertEquals(0f, anchor51[base], 0.0001f)
+            assertEquals(0f, anchor51[base + 1], 0.0001f)
+            fcPeak = maxOf(fcPeak, abs(anchor51[base + 2]))
+            assertEquals(0f, anchor51[base + 3], 0.0001f)
+            assertEquals(0f, anchor51[base + 4], 0.0001f)
+            assertEquals(0f, anchor51[base + 5], 0.0001f)
+        }
+        assertTrue(fcPeak > 0.25f)
+
+        // 验证 360° 空间旋转与 5.1 逐点位样本与方位角状态标签
+        val orbit51 = TestToneGenerator.generate51SpatialSamples(
+            type = TestSignalType.SPATIAL_360_ORBIT,
+            sampleRateHz = 48_000,
+            frameCount = 1024,
+            gain = 0.45f
+        )
+        assertTrue(orbit51.all { it in -1f..1f })
+        assertTrue(orbit51.any { abs(it) > 0.05f })
+        val (deg0, label0) = TestToneGenerator.resolveSpatialStatusLabel(TestSignalType.SPATIAL_51_CHANNELS, 0.2)
+        val (deg1, label1) = TestToneGenerator.resolveSpatialStatusLabel(TestSignalType.SPATIAL_51_CHANNELS, 1.5)
+        assertEquals(330f, deg0, 0.01f)
+        assertTrue(label0.contains("左前"))
+        assertEquals(0f, deg1, 0.01f)
+        assertTrue(label1.contains("中置"))
     }
 }

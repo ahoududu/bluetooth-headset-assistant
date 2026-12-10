@@ -159,8 +159,8 @@ class AudioVisualizerWidgetProvider :
         )
 
         private val dspLock = Any()
-        private val widgetSmoothBars = FloatArray(24) { 0.08f }
-        private val widgetPeakCaps = FloatArray(24) { 0.08f }
+        private val widgetSmoothBars = FloatArray(36) { 0.08f }
+        private val widgetPeakCaps = FloatArray(36) { 0.08f }
         private var widgetSmoothedRms = 0.28f
         private var wasLiveStream = false
         private val spectrogramHistory = ArrayDeque<List<Float>>()
@@ -308,7 +308,10 @@ class AudioVisualizerWidgetProvider :
             forceFull: Boolean = (frame == null),
             wsConfigOverride: VisualizerWorkspaceConfig? = null
         ) {
-            val prepared = prepareFrameState(frame)
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val wsCfg = wsConfigOverride ?: app?.settingsRepository?.visualizerConfig?.value
+            val intervalMs = wsCfg?.effectiveWidgetIntervalMs() ?: 33L
+            val prepared = prepareFrameState(frame, intervalMs)
             val manager = AppWidgetManager.getInstance(context)
             for (spec in ALL_PROVIDERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, spec.cls))
@@ -339,7 +342,10 @@ class AudioVisualizerWidgetProvider :
             forceFull: Boolean,
             wsConfigOverride: VisualizerWorkspaceConfig? = null
         ) {
-            val prepared = prepareFrameState(frame)
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val wsCfg = wsConfigOverride ?: app?.settingsRepository?.visualizerConfig?.value
+            val intervalMs = wsCfg?.effectiveWidgetIntervalMs() ?: 33L
+            val prepared = prepareFrameState(frame, intervalMs)
             renderProviderWidgets(
                 context = context,
                 manager = manager,
@@ -353,28 +359,32 @@ class AudioVisualizerWidgetProvider :
             )
         }
 
-        private fun prepareFrameState(frame: AudioVisualFrame?): PreparedVizFrame = synchronized(dspLock) {
+        private fun prepareFrameState(frame: AudioVisualFrame?, intervalMs: Long = 33L): PreparedVizFrame = synchronized(dspLock) {
             val liveFrame = frame?.takeUnless { it.isSilent }
             if (liveFrame != null) {
                 lastLiveFrame = liveFrame
                 lastLiveFrameMs = SystemClock.elapsedRealtime()
                 wasLiveStream = true
-                val raw24 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars48, 24)
-                val displayBars24 = AudioSpectrumMonitor.smoothSpectrumBars(
+                val raw36 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars128, 36)
+                val attackA = AudioSpectrumMonitor.scaleAlphaForFps(0.46f, intervalMs)
+                val decayA = AudioSpectrumMonitor.scaleAlphaForFps(0.18f, intervalMs)
+                val displayBars36 = AudioSpectrumMonitor.smoothSpectrumBars(
                     previous = widgetSmoothBars,
-                    target = raw24,
-                    attackAlpha = 0.56f,
-                    decayAlpha = 0.24f
+                    target = raw36,
+                    attackAlpha = attackA,
+                    decayAlpha = decayA
                 )
-                for (i in 0 until 24) {
-                    val v = displayBars24[i]
-                    widgetPeakCaps[i] = if (v >= widgetPeakCaps[i]) v else (widgetPeakCaps[i] - 0.045f).coerceAtLeast(v)
+                val capDrop = 0.022f * (intervalMs / 16f).coerceIn(0.35f, 2.5f)
+                for (i in 0 until 36) {
+                    val v = displayBars36[i]
+                    widgetPeakCaps[i] = if (v >= widgetPeakCaps[i]) v else (widgetPeakCaps[i] - capDrop).coerceAtLeast(v)
                 }
-                widgetSmoothedRms = widgetSmoothedRms * 0.55f + liveFrame.rmsLevel * 0.45f
+                val rmsA = AudioSpectrumMonitor.scaleAlphaForFps(0.32f, intervalMs)
+                widgetSmoothedRms = widgetSmoothedRms * (1f - rmsA) + liveFrame.rmsLevel * rmsA
 
-                val bars16 = AudioSpectrumMonitor.resampleBars(displayBars24, 16)
-                spectrogramHistory.addLast(bars16)
-                while (spectrogramHistory.size > 32) {
+                val bars32 = AudioSpectrumMonitor.resampleBars(liveFrame.fftBars128, 32)
+                spectrogramHistory.addLast(bars32)
+                while (spectrogramHistory.size > 64) {
                     spectrogramHistory.removeFirst()
                 }
                 envelopeHistory.addLast(liveFrame.peakLevel)
@@ -384,7 +394,7 @@ class AudioVisualizerWidgetProvider :
 
                 PreparedVizFrame(
                     isLive = true,
-                    bars24 = displayBars24,
+                    bars24 = displayBars36,
                     caps24 = widgetPeakCaps.toList(),
                     waveform = liveFrame.waveform,
                     rms = widgetSmoothedRms,
@@ -436,6 +446,7 @@ class AudioVisualizerWidgetProvider :
             val renderType = fixedType ?: activeGlobalType
             val palette = wsConfig.desktopWidgetPalette
             val refreshMode = wsConfig.desktopRefreshMode
+            val customRefreshHz = wsConfig.widgetCustomRefreshHz.coerceIn(2, 120)
             val minimalMode = wsConfig.desktopWidgetMinimalMode
             val opacityPercent = wsConfig.desktopWidgetOpacityPercent.coerceIn(0, 100)
             val isLive = prepared.isLive
@@ -452,7 +463,7 @@ class AudioVisualizerWidgetProvider :
             for (widgetId in appWidgetIds) {
                 val options = manager.getAppWidgetOptions(widgetId)
                 val sizeTier = WidgetSizeResolver.resolveTier(options, defaultSizeTier)
-                val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType, minimalMode)
+                val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType, minimalMode, customRefreshHz)
                 val cacheKey = Triple(renderType, bmpW, bmpH)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
@@ -519,6 +530,7 @@ class AudioVisualizerWidgetProvider :
                     val cycleRefreshIntent = widgetBroadcastIntent(
                         context, baseReq + 3, CodecAutoSwitchService.ACTION_WIDGET_CYCLE_REFRESH_MODE, widgetId
                     )
+                    val refreshBadgeText = "${customRefreshHz}Hz"
                     val views = if (minimalMode) {
                         val toggleHudIntent = widgetBroadcastIntent(
                             context, baseReq + 4, CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_PURE_HUD, widgetId
@@ -533,7 +545,7 @@ class AudioVisualizerWidgetProvider :
                             renderType = renderType,
                             isFixedType = fixedType != null,
                             palette = palette,
-                            refreshLabel = refreshMode.shortLabel,
+                            refreshLabel = refreshBadgeText,
                             opacityPercent = opacityPercent,
                             snapshot = snapshot,
                             isLive = isLive,
@@ -554,7 +566,7 @@ class AudioVisualizerWidgetProvider :
                             renderType = renderType,
                             isFixedType = fixedType != null,
                             palette = palette,
-                            refreshLabel = refreshMode.shortLabel,
+                            refreshLabel = refreshBadgeText,
                             opacityPercent = opacityPercent,
                             snapshot = snapshot,
                             isLive = isLive,
@@ -781,36 +793,53 @@ class AudioVisualizerWidgetProvider :
             options: Bundle?,
             sizeTier: VizWidgetSizeTier,
             type: VisualizerWidgetType,
-            minimalMode: Boolean
+            minimalMode: Boolean,
+            refreshHz: Int = 20
         ): Pair<Int, Int> {
             val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
             val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-            if (minimalMode) {
-                if (minW > 0 && minH > 0) {
-                    val aspect = (minW.toFloat() / minH.toFloat()).coerceIn(0.65f, 5.2f)
-                    val targetW = (minW * 2.1f).toInt().coerceIn(220, 460)
-                    val targetH = (targetW / aspect).toInt().coerceIn(84, 260)
-                    return targetW to targetH
+            // 高于 30Hz 时适度压低单帧位图尺寸，减轻 Binder IPC 传输开销确保高帧率顺滑
+            val highFpsCapW = if (refreshHz > 30) 280 else 460
+            val highFpsCapH = if (refreshHz > 30) 156 else 260
+            if (minW > 0 && minH > 0) {
+                val chromeH = if (minimalMode) 6 else when (sizeTier) {
+                    VizWidgetSizeTier.MINI -> 34
+                    VizWidgetSizeTier.BAR -> 36
+                    VizWidgetSizeTier.STANDARD -> 72
+                    VizWidgetSizeTier.LARGE -> 114
                 }
-                return when (sizeTier) {
+                val chromeW = if (minimalMode) 6 else 22
+                val canvasWdp = (minW - chromeW).coerceAtLeast(80)
+                val canvasHdp = (minH - chromeH).coerceAtLeast(32)
+                val aspect = (canvasWdp.toFloat() / canvasHdp.toFloat()).coerceIn(0.65f, 6.2f)
+                val scale = if (refreshHz > 30) 1.35f else 1.95f
+                var targetW = (canvasWdp * scale).toInt().coerceIn(160, highFpsCapW)
+                var targetH = (targetW / aspect).toInt()
+                if (targetH > highFpsCapH) {
+                    targetH = highFpsCapH
+                    targetW = (targetH * aspect).toInt().coerceIn(140, highFpsCapW)
+                }
+                return targetW to targetH.coerceIn(52, highFpsCapH)
+            }
+            if (minimalMode) {
+                val base = when (sizeTier) {
                     VizWidgetSizeTier.MINI -> 240 to 124
                     VizWidgetSizeTier.BAR -> 420 to 108
                     VizWidgetSizeTier.STANDARD -> 400 to 200
                     VizWidgetSizeTier.LARGE -> 460 to 260
                 }
+                return base.first.coerceAtMost(highFpsCapW) to base.second.coerceAtMost(highFpsCapH)
             }
-            val isSquareWidget = minW in 90..195 && minH >= 85
-            if (isSquareWidget) {
-                return 220 to 150
-            }
-            return when (sizeTier) {
-                VizWidgetSizeTier.MINI -> 220 to 68
-                VizWidgetSizeTier.BAR -> 380 to 68
+            val base = when (sizeTier) {
+                VizWidgetSizeTier.MINI -> 220 to 72
+                VizWidgetSizeTier.BAR -> 380 to 64
                 VizWidgetSizeTier.STANDARD -> if (type == VisualizerWidgetType.RADIAL_SPECTRUM ||
-                    type == VisualizerWidgetType.LISSAJOUS_PHASE
-                ) 320 to 140 else 360 to 124
-                VizWidgetSizeTier.LARGE -> 440 to 190
+                    type == VisualizerWidgetType.LISSAJOUS_PHASE ||
+                    type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT
+                ) 320 to 148 else 360 to 126
+                VizWidgetSizeTier.LARGE -> 440 to 198
             }
+            return base.first.coerceAtMost(highFpsCapW) to base.second.coerceAtMost(highFpsCapH)
         }
 
         private fun widgetBroadcastIntent(

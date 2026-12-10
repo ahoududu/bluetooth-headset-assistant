@@ -1,7 +1,9 @@
 package com.bha.assistant.audio
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
@@ -22,14 +24,17 @@ import kotlin.math.ln
 import kotlin.math.sin
 import kotlin.random.Random
 
-enum class TestSignalType(val label: String, val subtitle: String) {
+enum class TestSignalType(val label: String, val subtitle: String, val isSpatialTest: Boolean = false) {
     SINE_1KHZ("1 kHz 纯正弦波", "纯单音信号，适合验证失真与频谱主峰"),
     SINE_440HZ("440 Hz 标准音", "中频参考基准音"),
     LOG_SWEEP("对数扫频 (20Hz–20kHz)", "自动全频段扫频，配合工作台观察频响曲线"),
     PINK_NOISE("粉红噪声", "等每倍频程能量噪声，适合试听 EQ 与整体频响"),
     CHANNEL_LEFT("仅左声道 (L)", "右声道完全静音，检查左耳单元与声道分离度"),
     CHANNEL_RIGHT("仅右声道 (R)", "左声道完全静音，检查右耳单元与声道分离度"),
-    OUT_OF_PHASE("左右反相测试", "左正右反相位信号，检查耳机极性与声场发散度")
+    OUT_OF_PHASE("左右反相测试", "左正右反相位信号，检查耳机极性与声场发散度"),
+    SPATIAL_360_ORBIT("360° 空间环绕旋转", "优先开启 5.1 硬件 Spatializer 环绕流（未开启时自动双耳模拟环绕）", true),
+    SPATIAL_51_CHANNELS("5.1 多声道逐点位", "依次激活 FL 左前 → C 中置 → FR 右前 → RR 右环绕 → RL 左环绕", true),
+    HEAD_TRACKING_ANCHOR("头部追踪锚点音", "锁定正前方 5.1 中置脉动声源，转头验证头部追踪是否锁稳前方声场", true)
 }
 
 data class TestToneState(
@@ -37,13 +42,16 @@ data class TestToneState(
     val signalType: TestSignalType = TestSignalType.SINE_1KHZ,
     val sampleRateHz: Int = 96_000,
     val bitDepth: Int = 24,
-    val gain: Float = 0.28f
+    val gain: Float = 0.28f,
+    val spatialHardwareActive: Boolean = false,
+    val spatialAzimuthDeg: Float = 0f,
+    val spatialActiveLabel: String = ""
 )
 
 /**
- * 内置高解析音频信号发生器与视听延迟脉冲播放器（无需切换外部音乐 App）。
+ * 内置高解析音频信号发生器、5.1 空间音频/头部追踪测试音源与视听延迟脉冲播放器（无需切换外部音乐 App）。
  */
-class TestToneGenerator {
+class TestToneGenerator(private val context: Context? = null) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var playJob: Job? = null
@@ -69,7 +77,10 @@ class TestToneGenerator {
             signalType = signalType,
             sampleRateHz = safeRate,
             bitDepth = safeBits,
-            gain = safeGain
+            gain = safeGain,
+            spatialHardwareActive = false,
+            spatialAzimuthDeg = 0f,
+            spatialActiveLabel = if (signalType.isSpatialTest) "准备空间音频通道…" else ""
         )
 
         playJob = scope.launch {
@@ -87,7 +98,11 @@ class TestToneGenerator {
         sessionCounter.incrementAndGet()
         playJob?.cancel()
         playJob = null
-        _state.value = _state.value.copy(isPlaying = false)
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            spatialHardwareActive = false,
+            spatialActiveLabel = ""
+        )
     }
 
     private suspend fun kotlinx.coroutines.CoroutineScope.runStreamingTrack(
@@ -96,6 +111,10 @@ class TestToneGenerator {
         sampleRateHz: Int,
         bitDepth: Int
     ) {
+        if (signalType.isSpatialTest && tryRunHardware51SpatialTrack(sessionId, signalType)) {
+            return
+        }
+
         val requestedEncoding = if (bitDepth == 16) {
             AudioFormat.ENCODING_PCM_16BIT
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -127,6 +146,10 @@ class TestToneGenerator {
         val floatBuf = FloatArray(framesPerChunk * 2)
         val byte24Buf = ByteArray(framesPerChunk * 6)
 
+        if (signalType.isSpatialTest && sessionCounter.get() == sessionId) {
+            _state.value = _state.value.copy(spatialHardwareActive = false)
+        }
+
         try {
             track.play()
             while (isActive && sessionCounter.get() == sessionId) {
@@ -138,6 +161,13 @@ class TestToneGenerator {
                     gain = curGain,
                     state = synthState
                 )
+                if (signalType.isSpatialTest && sessionCounter.get() == sessionId) {
+                    val (deg, lbl) = resolveSpatialStatusLabel(signalType, synthState.sweepElapsedSec)
+                    _state.value = _state.value.copy(
+                        spatialAzimuthDeg = deg,
+                        spatialActiveLabel = if (lbl.isNotEmpty()) "$lbl（双耳模拟）" else "双耳模拟环绕"
+                    )
+                }
                 val written = when (actualEncoding) {
                     AudioFormat.ENCODING_PCM_16BIT -> {
                         for (i in stereo.indices) {
@@ -170,9 +200,96 @@ class TestToneGenerator {
             runCatching { track.flush() }
             runCatching { track.release() }
             if (sessionCounter.get() == sessionId) {
-                _state.value = _state.value.copy(isPlaying = false)
+                _state.value = _state.value.copy(isPlaying = false, spatialHardwareActive = false)
             }
         }
+    }
+
+    /**
+     * 当系统 Android 13+ Spatializer 已开启且支持 5.1 电影环绕流时，创建真实 6 声道 AudioTrack 激活硬件空间音频与头部追踪。
+     */
+    private fun kotlinx.coroutines.CoroutineScope.tryRunHardware51SpatialTrack(
+        sessionId: Long,
+        signalType: TestSignalType
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val am = context?.getSystemService(AudioManager::class.java) ?: return false
+        val sp = runCatching { am.spatializer }.getOrNull() ?: return false
+        if (!sp.isAvailable || !sp.isEnabled) return false
+
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        val sr = 48_000
+        val fmt = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(sr)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_5POINT1)
+            .build()
+        if (!runCatching { sp.canBeSpatialized(attrs, fmt) }.getOrDefault(false)) return false
+
+        val sysMin = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_5POINT1, AudioFormat.ENCODING_PCM_16BIT)
+        val bufBytes = ((if (sysMin > 0) sysMin else 12 * 1024) * 2).let { b ->
+            val rem = b % 12
+            if (rem == 0) b else b + (12 - rem)
+        }
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setBufferSizeInBytes(bufBytes)
+                .build()
+        }.getOrNull() ?: return false
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return false
+        }
+
+        val framesPerChunk = 1920 // 40ms @ 48kHz
+        val shortBuf = ShortArray(framesPerChunk * 6)
+        val synthState = SynthesisState()
+        if (sessionCounter.get() == sessionId) {
+            _state.value = _state.value.copy(spatialHardwareActive = true)
+        }
+
+        try {
+            track.play()
+            while (isActive && sessionCounter.get() == sessionId) {
+                val curGain = _state.value.gain.coerceIn(0.03f, 0.75f)
+                val samples51 = generate51SpatialSamples(
+                    type = signalType,
+                    sampleRateHz = sr,
+                    frameCount = framesPerChunk,
+                    gain = curGain,
+                    state = synthState
+                )
+                for (i in samples51.indices) {
+                    shortBuf[i] = (samples51[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                val (deg, lbl) = resolveSpatialStatusLabel(signalType, synthState.sweepElapsedSec)
+                if (sessionCounter.get() == sessionId) {
+                    _state.value = _state.value.copy(
+                        spatialHardwareActive = true,
+                        spatialAzimuthDeg = deg,
+                        spatialActiveLabel = "$lbl（5.1 硬件空间链）"
+                    )
+                }
+                val written = track.write(shortBuf, 0, shortBuf.size, AudioTrack.WRITE_BLOCKING)
+                if (written < 0) break
+            }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { track.pause() }
+            runCatching { track.flush() }
+            runCatching { track.release() }
+            if (sessionCounter.get() == sessionId) {
+                _state.value = _state.value.copy(isPlaying = false, spatialHardwareActive = false)
+            }
+        }
+        return true
     }
 
     private fun computeAlignedBufferBytes(sampleRateHz: Int, encoding: Int): Int {
@@ -351,10 +468,164 @@ class TestToneGenerator {
                         left = v
                         right = -v
                     }
+                    TestSignalType.SPATIAL_360_ORBIT -> {
+                        val tSec = state.sweepElapsedSec
+                        val angleRad = (tSec / 5.0) * twoPi // 5 秒顺时针旋转一圈
+                        val pan = sin(angleRad) // -1(左) .. +1(右)
+                        val rearAtten = if (cos(angleRad) < 0.0) 0.72 else 1.0
+                        val pulse = 0.55 + 0.45 * sin(twoPi * 2.5 * tSec)
+                        val tone = (0.65 * sin(state.phaseRad) + 0.35 * sin(state.phaseRad * 1.5)) * gain * pulse * rearAtten
+                        state.phaseRad = (state.phaseRad + twoPi * 523.25 * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        left = tone * kotlin.math.sqrt(((1.0 - pan) * 0.5).coerceIn(0.02, 1.0))
+                        right = tone * kotlin.math.sqrt(((1.0 + pan) * 0.5).coerceIn(0.02, 1.0))
+                    }
+                    TestSignalType.SPATIAL_51_CHANNELS -> {
+                        val slot = ((state.sweepElapsedSec / 1.2).toInt()) % 5 // 0:FL, 1:C, 2:FR, 3:RR, 4:RL
+                        val localT = state.sweepElapsedSec % 1.2
+                        val env = sin((localT / 1.2) * PI).coerceIn(0.0, 1.0)
+                        val freq = when (slot) { 1 -> 659.25; 3, 4 -> 392.0; else -> 523.25 }
+                        val sig = sin(state.phaseRad) * gain * env
+                        state.phaseRad = (state.phaseRad + twoPi * freq * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        when (slot) {
+                            0 -> { left = sig; right = sig * 0.18 }
+                            1 -> { left = sig * 0.707; right = sig * 0.707 }
+                            2 -> { left = sig * 0.18; right = sig }
+                            3 -> { left = sig * 0.12; right = -sig * 0.78 }
+                            else -> { left = -sig * 0.78; right = sig * 0.12 }
+                        }
+                    }
+                    TestSignalType.HEAD_TRACKING_ANCHOR -> {
+                        // 固定正前方中央清晰脉动锚点声（587Hz + 1174Hz 泛音每 0.8s 敲击）
+                        val localT = state.sweepElapsedSec % 0.8
+                        val env = exp(-localT * 6.5)
+                        val sig = (0.70 * sin(state.phaseRad) + 0.30 * sin(state.phaseRad * 2.0)) * gain * env
+                        state.phaseRad = (state.phaseRad + twoPi * 587.33 * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        left = sig * 0.707
+                        right = sig * 0.707
+                    }
                 }
 
                 out[i * 2] = left.toFloat().coerceIn(-1f, 1f)
                 out[i * 2 + 1] = right.toFloat().coerceIn(-1f, 1f)
+            }
+            return out
+        }
+
+        fun resolveSpatialStatusLabel(type: TestSignalType, elapsedSec: Double): Pair<Float, String> = when (type) {
+            TestSignalType.SPATIAL_360_ORBIT -> {
+                val deg = (((elapsedSec / 5.0) * 360.0) % 360.0).toFloat()
+                val dir = when {
+                    deg < 35f || deg >= 325f -> "正前方 0°"
+                    deg < 125f -> "右侧环绕 ${deg.toInt()}°"
+                    deg < 235f -> "后方声场 ${deg.toInt()}°"
+                    else -> "左侧环绕 ${deg.toInt()}°"
+                }
+                deg to dir
+            }
+            TestSignalType.SPATIAL_51_CHANNELS -> {
+                val slot = ((elapsedSec / 1.2).toInt()) % 5
+                when (slot) {
+                    0 -> 330f to "FL 左前 (-30°)"
+                    1 -> 0f to "FC 中置 (0°)"
+                    2 -> 30f to "FR 右前 (+30°)"
+                    3 -> 125f to "RR 右环绕 (+125°)"
+                    else -> 235f to "RL 左环绕 (-125°)"
+                }
+            }
+            TestSignalType.HEAD_TRACKING_ANCHOR -> 0f to "FC 前方中置锚点 (0°)"
+            else -> 0f to ""
+        }
+
+        /**
+         * 生成真实 5.1（FL, FR, FC, LFE, BL, BR）6 声道交织空间音频测试样本，
+         * 用于在 Android 13+ 上直接唤醒系统 Spatializer 与头部追踪链路。
+         */
+        fun generate51SpatialSamples(
+            type: TestSignalType,
+            sampleRateHz: Int,
+            frameCount: Int,
+            gain: Float = 0.3f,
+            state: SynthesisState = SynthesisState()
+        ): FloatArray {
+            val out = FloatArray(frameCount * 6)
+            val dt = 1.0 / sampleRateHz.coerceAtLeast(8000)
+            val twoPi = 2.0 * PI
+
+            for (i in 0 until frameCount) {
+                var fl = 0.0
+                var fr = 0.0
+                var fc = 0.0
+                var lfe = 0.0
+                var bl = 0.0
+                var br = 0.0
+
+                when (type) {
+                    TestSignalType.SPATIAL_360_ORBIT -> {
+                        val tSec = state.sweepElapsedSec
+                        val deg = ((tSec / 5.0) * 360.0) % 360.0
+                        val pulse = 0.55 + 0.45 * sin(twoPi * 2.5 * tSec)
+                        val sig = (0.65 * sin(state.phaseRad) + 0.35 * sin(state.phaseRad * 1.5)) * gain * pulse
+                        state.phaseRad = (state.phaseRad + twoPi * 523.25 * dt) % twoPi
+                        state.sweepElapsedSec += dt
+
+                        // 5 声道 VBAP 环形平滑分配：0°(FC), 45°(FR), 135°(BR), 225°(BL), 315°(FL)
+                        val anchors = doubleArrayOf(0.0, 45.0, 135.0, 225.0, 315.0)
+                        val weights = DoubleArray(5) { idx ->
+                            var diff = kotlin.math.abs(deg - anchors[idx])
+                            if (diff > 180.0) diff = 360.0 - diff
+                            (1.0 - diff / 95.0).coerceAtLeast(0.0)
+                        }
+                        val normSum = weights.sum().coerceAtLeast(1e-4)
+                        fc = sig * (weights[0] / normSum)
+                        fr = sig * (weights[1] / normSum)
+                        br = sig * (weights[2] / normSum)
+                        bl = sig * (weights[3] / normSum)
+                        fl = sig * (weights[4] / normSum)
+                        lfe = sig * 0.08
+                    }
+                    TestSignalType.SPATIAL_51_CHANNELS -> {
+                        val slot = ((state.sweepElapsedSec / 1.2).toInt()) % 5
+                        val localT = state.sweepElapsedSec % 1.2
+                        val env = sin((localT / 1.2) * PI).coerceIn(0.0, 1.0)
+                        val freq = when (slot) { 1 -> 659.25; 3, 4 -> 392.0; else -> 523.25 }
+                        val sig = sin(state.phaseRad) * gain * env
+                        state.phaseRad = (state.phaseRad + twoPi * freq * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        when (slot) {
+                            0 -> fl = sig
+                            1 -> fc = sig
+                            2 -> fr = sig
+                            3 -> br = sig
+                            else -> bl = sig
+                        }
+                    }
+                    TestSignalType.HEAD_TRACKING_ANCHOR -> {
+                        val localT = state.sweepElapsedSec % 0.8
+                        val env = exp(-localT * 6.5)
+                        val sig = (0.70 * sin(state.phaseRad) + 0.30 * sin(state.phaseRad * 2.0)) * gain * env
+                        state.phaseRad = (state.phaseRad + twoPi * 587.33 * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        fc = sig
+                    }
+                    else -> {
+                        val v = sin(state.phaseRad) * gain
+                        state.phaseRad = (state.phaseRad + twoPi * 440.0 * dt) % twoPi
+                        state.sweepElapsedSec += dt
+                        fl = v
+                        fr = v
+                    }
+                }
+
+                val base = i * 6
+                out[base] = fl.toFloat().coerceIn(-1f, 1f)
+                out[base + 1] = fr.toFloat().coerceIn(-1f, 1f)
+                out[base + 2] = fc.toFloat().coerceIn(-1f, 1f)
+                out[base + 3] = lfe.toFloat().coerceIn(-1f, 1f)
+                out[base + 4] = bl.toFloat().coerceIn(-1f, 1f)
+                out[base + 5] = br.toFloat().coerceIn(-1f, 1f)
             }
             return out
         }

@@ -12,7 +12,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 单帧完整音频可视化数据包（同时包含 FFT 频谱、锁相时域波形以及 RMS/Peak 电平）。
+ * 单帧完整音频可视化数据包（同时包含 128/48 段 FFT 频谱、锁相时域波形以及 RMS/Peak 电平）。
  */
 data class AudioVisualFrame(
     val fftBars48: List<Float>,
@@ -20,22 +20,34 @@ data class AudioVisualFrame(
     val rmsLevel: Float,
     val peakLevel: Float,
     val peakDbfs: Float,
-    val isSilent: Boolean
+    val isSilent: Boolean,
+    val fftBars128: List<Float> = fftBars48,
+    val activeSampleRateHz: Int = 48_000,
+    val activeCaptureSize: Int = 1024
+)
+
+data class VisualizerHardwareInfo(
+    val captureSize: Int = 1024,
+    val minCaptureSize: Int = 128,
+    val maxCaptureSize: Int = 1024,
+    val mixerSampleRateHz: Int = 48_000,
+    val maxCaptureRateHz: Int = 20
 )
 
 /**
  * 基于 Android Visualizer (session 0 全局混音) 的双路音频可视化 DSP 引擎。
- * - 使用最高 1024 点采样缓冲提高低频分辨率；
- * - 按实时采样率将有效人耳频段（50 Hz ~ 18 kHz）对数映射，避免高采样率混音下高频空转；
- * - 采用带噪底门限的 dB 映射 + 轻度空间 3 点滤波 + 非对称时间平滑，呈现接近 foobar2000 的顺滑动态。
+ * - 支持自动/自定义最高 4096 点 FFT 采样缓冲提高中低频与瀑布图分辨率；
+ * - 按实时或用户指定的混音采样率将有效人耳频段（50 Hz ~ 18 kHz）对数映射至 128 段高密度频谱；
+ * - 采用带噪底门限的 dB 映射 + 轻度空间 3 点滤波 + 非对称时间平滑，呈现接近 foobar2000 的细腻动态。
  */
 object AudioSpectrumMonitor {
 
+    const val SPECTRUM_BINS = 128
     private const val DEFAULT_MIXER_SAMPLE_RATE_HZ = 48_000
     private const val MIN_DB = -44.0
     private const val MAX_DB = 5.0
-    const val BASE_MIN_FREQ_HZ = 50.0
-    const val BASE_MAX_FREQ_HZ = 18000.0
+    const val BASE_MIN_FREQ_HZ = 20.0
+    const val BASE_MAX_FREQ_HZ = 20000.0
 
     fun computeSpectrumBars(
         fftBytes: ByteArray,
@@ -60,9 +72,9 @@ object AudioSpectrumMonitor {
         val binHz = effectiveSr.toDouble() / fftBytes.size
         val maxUsableBin = (binCount - 1).coerceAtLeast(1)
 
-        // 将人耳可听与音乐主要能量区间（~50Hz 到 18kHz）映射至全部柱状条
-        val minFreqHz = maxOf(50.0, binHz * 0.9)
-        val maxFreqHz = minOf(18_000.0, effectiveSr * 0.44).coerceAtLeast(minFreqHz * 4.0)
+        // 将人耳可听与音乐主要能量区间（20Hz ~ 20kHz）对数映射至全部柱状条
+        val minFreqHz = maxOf(BASE_MIN_FREQ_HZ, binHz * 0.8)
+        val maxFreqHz = minOf(BASE_MAX_FREQ_HZ, effectiveSr * 0.45).coerceAtLeast(minFreqHz * 4.0)
 
         val rawBars = DoubleArray(barCount)
         for (i in 0 until barCount) {
@@ -250,14 +262,17 @@ object AudioSpectrumMonitor {
             }
         }
 
-        // 截取适中窗口长度（最多 256 采样点）展示 2~4 个完整周期，防止长缓冲压缩成锯齿毛刺
+        // 截取适中窗口长度（最多 512 采样点）展示 2~4 个完整周期，兼顾高频细腻度与防锯齿
         val remaining = (signed.size - triggerIdx).coerceAtLeast(1)
-        val windowLen = remaining.coerceAtMost(256)
+        val windowLen = remaining.coerceAtMost(384)
         val out = ArrayList<Float>(sampleCount)
         for (i in 0 until sampleCount) {
-            val srcPos = triggerIdx + ((i.toFloat() / sampleCount) * windowLen).toInt()
-                .coerceIn(0, remaining - 1)
-            out.add(signed[srcPos].coerceIn(-1f, 1f))
+            val pos = triggerIdx + (i.toFloat() / sampleCount) * windowLen
+            val i0 = pos.toInt().coerceIn(0, remaining - 1)
+            val i1 = (i0 + 1).coerceAtMost(remaining - 1)
+            val frac = (pos - i0).coerceIn(0f, 1f)
+            val interp = signed[i0] * (1f - frac) + signed[i1] * frac
+            out.add(interp.coerceIn(-1f, 1f))
         }
         return out
     }
@@ -327,6 +342,58 @@ object AudioSpectrumMonitor {
     }
 
     /**
+     * 计算当前频谱数组中的最强能量频率（Hz）与最接近的十二平均律音名（如 C3 / A4）。
+     */
+    fun detectPeakFrequencyAndNote(
+        bars: FloatArray,
+        minFreqHz: Int = 20,
+        maxFreqHz: Int = 20000
+    ): Pair<Int, String> {
+        if (bars.isEmpty()) return 0 to "--"
+        var maxIdx = 0
+        var maxVal = -1f
+        for (i in bars.indices) {
+            if (bars[i] > maxVal) {
+                maxVal = bars[i]
+                maxIdx = i
+            }
+        }
+        if (maxVal < 0.04f) return 0 to "--"
+        val minF = minFreqHz.toDouble().coerceIn(20.0, 19900.0)
+        val maxF = maxFreqHz.toDouble().coerceIn(minF + 100.0, 20000.0)
+        val frac = maxIdx.toDouble() / (bars.size - 1).coerceAtLeast(1)
+        val peakHz = (minF * (maxF / minF).pow(frac)).toInt().coerceIn(20, 20000)
+        val midi = kotlin.math.round(69.0 + 12.0 * (kotlin.math.ln(peakHz / 440.0) / kotlin.math.ln(2.0))).toInt()
+        val noteNames = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        val noteName = noteNames[((midi % 12) + 12) % 12] + ((midi / 12) - 1)
+        return peakHz to noteName
+    }
+
+    /**
+     * 统计低/中/高三频能量占比（0..1）及动态余量 Crest Factor（dB）。
+     */
+    fun computeBandEnergyAndCrest(
+        bars: FloatArray,
+        rmsLevel: Float,
+        peakLevel: Float
+    ): Triple<Float, Float, Float> {
+        if (bars.isEmpty()) return Triple(0f, 0f, 0f)
+        val n = bars.size
+        val lowEnd = (n * 0.34).toInt().coerceAtLeast(1)
+        val midEnd = (n * 0.72).toInt().coerceAtLeast(lowEnd + 1)
+        var lowSum = 0f
+        var midSum = 0f
+        var highSum = 0f
+        for (i in 0 until lowEnd) lowSum += bars[i]
+        for (i in lowEnd until midEnd) midSum += bars[i]
+        for (i in midEnd until n) highSum += bars[i]
+        val lowAvg = (lowSum / lowEnd).coerceIn(0f, 1f)
+        val midAvg = (midSum / (midEnd - lowEnd).coerceAtLeast(1)).coerceIn(0f, 1f)
+        val highAvg = (highSum / (n - midEnd).coerceAtLeast(1)).coerceIn(0f, 1f)
+        return Triple(lowAvg, midAvg, highAvg)
+    }
+
+    /**
      * 将 48 段细粒度频谱重采样为指定柱数（16/24/32/48），使用均值保持平滑。
      */
     fun resampleBars(bars: List<Float>, targetCount: Int): List<Float> {
@@ -349,16 +416,18 @@ object AudioSpectrumMonitor {
     /**
      * 生成流畅的演示音频帧，便于用户在未放歌或未授权麦克风时预览并自由编排布局。
      */
-    fun generateDemoFrame(timeSec: Float): AudioVisualFrame {
-        val bars = List(48) { idx ->
-            val norm = idx / 47f
-            val bass = (1f - norm) * (0.42f + 0.30f * sin(timeSec * 3.6f + idx * 0.14f))
-            val mid = (0.28f + 0.22f * sin(timeSec * 5.2f - idx * 0.24f)) * (1f - abs(norm - 0.45f))
-            val high = 0.12f + 0.10f * sin(timeSec * 7.4f + idx * 0.38f)
-            (bass * 0.62f + mid * 0.55f + high).coerceIn(0.04f, 0.92f)
+    fun generateDemoFrame(timeSec: Float, waveformCount: Int = 96): AudioVisualFrame {
+        val bars128 = List(SPECTRUM_BINS) { idx ->
+            val norm = idx / (SPECTRUM_BINS - 1).toFloat()
+            val bass = (1f - norm) * (0.42f + 0.30f * sin(timeSec * 3.6f + norm * 6.5f))
+            val mid = (0.28f + 0.22f * sin(timeSec * 5.2f - norm * 11.2f)) * (1f - abs(norm - 0.45f))
+            val harmonic = 0.14f * (0.5f + 0.5f * sin(norm * 28f - timeSec * 4.2f))
+            val high = 0.10f + 0.08f * sin(timeSec * 7.4f + norm * 18f)
+            (bass * 0.62f + mid * 0.52f + harmonic + high).coerceIn(0.03f, 0.94f)
         }
-        val wave = List(96) { idx ->
-            val t = idx / 96f * 6.283f * 2.5f
+        val bars48 = resampleBars(bars128, 48)
+        val wave = List(waveformCount.coerceAtLeast(16)) { idx ->
+            val t = idx / waveformCount.toFloat() * 6.283f * 2.5f
             (0.50f * sin(t + timeSec * 4.5f) + 0.26f * sin(t * 2.0f - timeSec * 6f) +
                 0.14f * sin(t * 3.5f + timeSec * 9f)).coerceIn(-0.92f, 0.92f)
         }
@@ -366,12 +435,15 @@ object AudioSpectrumMonitor {
         val peak = (rms + 0.16f).coerceIn(0.25f, 0.94f)
         val dbfs = (20f * log10(peak)).coerceIn(-60f, 0f)
         return AudioVisualFrame(
-            fftBars48 = bars,
+            fftBars48 = bars48,
             waveform = wave,
             rmsLevel = rms,
             peakLevel = peak,
             peakDbfs = dbfs,
-            isSilent = false
+            isSilent = false,
+            fftBars128 = bars128,
+            activeSampleRateHz = 48_000,
+            activeCaptureSize = 2048
         )
     }
 
@@ -380,17 +452,21 @@ object AudioSpectrumMonitor {
         waveBytes: ByteArray,
         sampleRateHz: Int = DEFAULT_MIXER_SAMPLE_RATE_HZ
     ): AudioVisualFrame {
-        val bars48 = computeSpectrumBars(fftBytes, 48, sampleRateHz)
-        val wave = computeWaveformSamples(waveBytes, 96)
+        val bars128 = computeSpectrumBars(fftBytes, SPECTRUM_BINS, sampleRateHz)
+        val bars48 = resampleBars(bars128, 48)
+        val wave = computeWaveformSamples(waveBytes, 192)
         val (rms, peak, dbfs) = computeAudioLevels(waveBytes)
-        val isSilent = peak < 0.012f && bars48.all { it < 0.02f }
+        val isSilent = peak < 0.012f && bars128.all { it < 0.02f }
         return AudioVisualFrame(
             fftBars48 = bars48,
             waveform = wave,
             rmsLevel = rms,
             peakLevel = peak,
             peakDbfs = dbfs,
-            isSilent = isSilent
+            isSilent = isSilent,
+            fftBars128 = bars128,
+            activeSampleRateHz = sampleRateHz,
+            activeCaptureSize = fftBytes.size.coerceAtLeast(waveBytes.size)
         )
     }
 
@@ -400,7 +476,7 @@ object AudioSpectrumMonitor {
         return try {
             visualizer = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val targetSize = range[1].coerceAtMost(1024).coerceAtLeast(range[0])
+            val targetSize = range[1].coerceAtMost(4096).coerceAtLeast(range[0])
             visualizer.captureSize = targetSize
             visualizer.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
             val srHz = (visualizer.samplingRate / 1000).takeIf { it in 8_000..384_000 }
@@ -440,11 +516,30 @@ object SharedVisualizerHub {
     private var session: LiveVisualizerSession? = null
     private var lastFrame: AudioVisualFrame? = null
     private var lastFrameAtMs: Long = 0L
+    private var requestedCaptureSize: Int = 0
+    private var sampleRateOverrideHz: Int = 0
+
+    fun configure(captureSize: Int, sampleRateOverrideHz: Int) = synchronized(lock) {
+        val changed = this.requestedCaptureSize != captureSize ||
+            this.sampleRateOverrideHz != sampleRateOverrideHz
+        this.requestedCaptureSize = captureSize
+        this.sampleRateOverrideHz = sampleRateOverrideHz
+        if (changed) {
+            session?.configure(captureSize, sampleRateOverrideHz)
+        }
+    }
+
+    fun getHardwareInfo(): VisualizerHardwareInfo = synchronized(lock) {
+        session?.getHardwareInfo() ?: VisualizerHardwareInfo()
+    }
 
     fun acquire(context: Context, owner: String): Boolean = synchronized(lock) {
         activeOwners.add(owner)
         val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
-        val s = session ?: LiveVisualizerSession().also { session = it }
+        val s = session ?: LiveVisualizerSession().also {
+            it.configure(requestedCaptureSize, sampleRateOverrideHz)
+            session = it
+        }
         s.start(hasPerm)
     }
 
@@ -452,7 +547,10 @@ object SharedVisualizerHub {
         synchronized(lock) {
             activeOwners.add(owner)
             val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
-            val s = session ?: LiveVisualizerSession().also { session = it }
+            val s = session ?: LiveVisualizerSession().also {
+                it.configure(requestedCaptureSize, sampleRateOverrideHz)
+                session = it
+            }
             if (!s.start(hasPerm)) return null
             val now = SystemClock.elapsedRealtime()
             val cached = lastFrame
@@ -485,7 +583,21 @@ class LiveVisualizerSession {
     private var fftBuffer = ByteArray(1024)
     private var waveBuffer = ByteArray(1024)
     private var sampleRateHz: Int = 48_000
+    private var sampleRateOverrideHz: Int = 0
+    private var requestedCaptureSize: Int = 0
+    private var hardwareInfo = VisualizerHardwareInfo()
     private var readCounter: Int = 0
+
+    fun configure(captureSize: Int, sampleRateOverrideHz: Int) = synchronized(lock) {
+        val sizeChanged = this.requestedCaptureSize != captureSize
+        this.requestedCaptureSize = captureSize
+        this.sampleRateOverrideHz = sampleRateOverrideHz
+        if (sizeChanged && visualizer != null) {
+            stop()
+        }
+    }
+
+    fun getHardwareInfo(): VisualizerHardwareInfo = synchronized(lock) { hardwareInfo }
 
     fun start(hasRecordAudioPermission: Boolean): Boolean = synchronized(lock) {
         if (!hasRecordAudioPermission) return false
@@ -493,16 +605,32 @@ class LiveVisualizerSession {
         return runCatching {
             val v = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val size = range[1].coerceAtMost(1024).coerceAtLeast(range[0])
-            v.captureSize = size
+            val minSize = range[0].coerceAtLeast(128)
+            val maxSize = range[1].coerceAtLeast(minSize)
+            val desired = if (requestedCaptureSize > 0) {
+                requestedCaptureSize.coerceIn(minSize, maxSize)
+            } else {
+                maxSize.coerceAtMost(4096)
+            }
+            v.captureSize = desired
             v.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
-            sampleRateHz = (v.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
+            val measuredSr = (v.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
+            sampleRateHz = if (sampleRateOverrideHz > 0) sampleRateOverrideHz else measuredSr
+            val maxCapHz = runCatching { (Visualizer.getMaxCaptureRate() / 1000).coerceAtLeast(20) }.getOrDefault(20)
             if (v.setEnabled(true) != Visualizer.SUCCESS) {
                 runCatching { v.release() }
                 return false
             }
-            fftBuffer = ByteArray(size)
-            waveBuffer = ByteArray(size)
+            val actualSize = v.captureSize
+            hardwareInfo = VisualizerHardwareInfo(
+                captureSize = actualSize,
+                minCaptureSize = minSize,
+                maxCaptureSize = maxSize,
+                mixerSampleRateHz = measuredSr,
+                maxCaptureRateHz = maxCapHz
+            )
+            fftBuffer = ByteArray(actualSize)
+            waveBuffer = ByteArray(actualSize)
             readCounter = 0
             visualizer = v
             true
@@ -515,7 +643,9 @@ class LiveVisualizerSession {
     fun readFrame(): AudioVisualFrame? = synchronized(lock) {
         val v = visualizer ?: return null
         return runCatching {
-            if (readCounter % 24 == 0) {
+            if (sampleRateOverrideHz > 0) {
+                sampleRateHz = sampleRateOverrideHz
+            } else if (readCounter % 24 == 0) {
                 val freshSr = v.samplingRate / 1000
                 if (freshSr in 8_000..384_000) {
                     sampleRateHz = freshSr

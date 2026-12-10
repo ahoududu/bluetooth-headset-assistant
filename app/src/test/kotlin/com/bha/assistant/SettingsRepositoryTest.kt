@@ -7,8 +7,10 @@ import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.DynamicContourMode
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
+import com.bha.assistant.data.model.SavedEqProfile
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
@@ -382,13 +384,60 @@ class SettingsRepositoryTest {
         assertEquals(100, updatedWs.desktopWidgetOpacityPercent)
 
         val semiTransparentWs = repo.updateVisualizerConfig {
-            it.copy(desktopWidgetOpacityPercent = 40)
+            it.copy(
+                desktopWidgetOpacityPercent = 40,
+                studioMinimalMode = true,
+                studioCustomFps = 999,
+                widgetCustomRefreshHz = 200,
+                visualizerCaptureSize = 4096,
+                visualizerSampleRateOverrideHz = 192_000,
+                compactMultiColumnEnabled = true
+            )
         }
         assertEquals(40, semiTransparentWs.desktopWidgetOpacityPercent)
-        assertTrue(repo.getVisualizerConfigSnapshot().desktopWidgetMinimalMode)
-        assertEquals(40, repo.getVisualizerConfigSnapshot().desktopWidgetOpacityPercent)
+        assertTrue(semiTransparentWs.studioMinimalMode)
+        assertEquals(240, semiTransparentWs.studioCustomFps)
+        assertEquals(120, semiTransparentWs.widgetCustomRefreshHz)
+        assertEquals(4096, semiTransparentWs.visualizerCaptureSize)
+        assertEquals(192_000, semiTransparentWs.visualizerSampleRateOverrideHz)
+        assertTrue(semiTransparentWs.compactMultiColumnEnabled)
 
-        val updatedFx = repo.updateAudioFxSettings { it.copy(loudnessGainMb = 9999) }
+        val persisted = repo.getVisualizerConfigSnapshot()
+        assertTrue(persisted.desktopWidgetMinimalMode)
+        assertEquals(40, persisted.desktopWidgetOpacityPercent)
+        assertTrue(persisted.studioMinimalMode)
+        assertEquals(240, persisted.studioCustomFps)
+        assertEquals(120, persisted.widgetCustomRefreshHz)
+        assertEquals(4096, persisted.visualizerCaptureSize)
+        assertEquals(192_000, persisted.visualizerSampleRateOverrideHz)
+        assertTrue(persisted.compactMultiColumnEnabled)
+
+        val updatedFx = repo.updateAudioFxSettings {
+            it.copy(
+                loudnessGainMb = 9999,
+                preAmpDb = 20f,
+                channelBalanceDb = -12f,
+                bassBoostEnabled = true,
+                bassBoostStrength = 2500,
+                dynamicMode = DynamicContourMode.NIGHT_LEVELING,
+                savedProfiles = listOf(
+                    SavedEqProfile(
+                        id = "p1",
+                        name = "夜听微调",
+                        bands10Db = EqPreset.LATE_NIGHT.bands10Db,
+                        dynamicMode = DynamicContourMode.NIGHT_LEVELING
+                    )
+                ),
+                activeSavedProfileId = "p1"
+            )
+        }
         assertEquals(1500, updatedFx.loudnessGainMb)
+        assertEquals(6f, updatedFx.preAmpDb, 0.001f)
+        assertEquals(-6f, updatedFx.channelBalanceDb, 0.001f)
+        assertEquals(1000, updatedFx.bassBoostStrength)
+        assertEquals(DynamicContourMode.NIGHT_LEVELING, updatedFx.dynamicMode)
+        assertEquals(1, updatedFx.savedProfiles.size)
+        assertEquals("夜听微调", updatedFx.savedProfiles[0].name)
+        assertEquals("p1", repo.getAudioFxSettingsSnapshot().activeSavedProfileId)
     }
 }

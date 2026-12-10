@@ -5,7 +5,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -77,12 +81,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -92,6 +102,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
 import com.bha.assistant.audio.SharedVisualizerHub
+import com.bha.assistant.audio.VisualizerHardwareInfo
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.FrequencyBandRange
 import com.bha.assistant.data.model.StudioFpsMode
@@ -124,7 +135,11 @@ fun VisualizerStudioScreen(
     onDuplicateModule: (String) -> Unit,
     onRemoveModule: (String) -> Unit,
     onMoveModule: (String, Int) -> Unit,
+    onReorderModule: (String, String) -> Unit = { _, _ -> },
     onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
+    onToggleStudioMinimalMode: () -> Unit = {},
+    onToggleCompactMultiColumn: () -> Unit = {},
+    onUpdateSamplingConfig: (Int?, Int?, Int?, Int?) -> Unit = { _, _, _, _ -> },
     onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode, Boolean, Int) -> Unit,
     onCycleStudioFps: () -> Unit = {}
 ) {
@@ -136,7 +151,9 @@ fun VisualizerStudioScreen(
     var showFullscreenHud by remember { mutableStateOf(true) }
     var showAddModuleSheet by remember { mutableStateOf(false) }
     var showDesktopSyncDialog by remember { mutableStateOf(false) }
+    var showSamplingDialog by remember { mutableStateOf(false) }
     var editingModuleId by remember { mutableStateOf<String?>(null) }
+    var hardwareInfo by remember { mutableStateOf(SharedVisualizerHub.getHardwareInfo()) }
 
     // 真沉浸式全屏控制：进入全屏隐藏系统状态栏与导航栏，退出时恢复
     DisposableEffect(isFullscreen) {
@@ -157,52 +174,76 @@ fun VisualizerStudioScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val runtime = remember { StudioVisualizerRuntime() }
     val latestModules by rememberUpdatedState(workspaceConfig.modules)
-    val silentBars48 = remember { List(48) { 0.02f } }
-    val silentWave96 = remember { List(96) { 0f } }
+    val latestConfig by rememberUpdatedState(workspaceConfig)
+    val silentBars128 = remember { List(AudioSpectrumMonitor.SPECTRUM_BINS) { 0.02f } }
+    val silentWave192 = remember { List(192) { 0f } }
 
     DisposableEffect(context) {
         onDispose { SharedVisualizerHub.release("studio") }
     }
 
-    LaunchedEffect(lifecycleOwner, snapshot.hasRecordAudioPermission, demoPreview, workspaceConfig.studioFpsMode) {
+    LaunchedEffect(
+        lifecycleOwner,
+        snapshot.hasRecordAudioPermission,
+        demoPreview,
+        workspaceConfig.studioCustomFps,
+        workspaceConfig.visualizerCaptureSize,
+        workspaceConfig.visualizerSampleRateOverrideHz
+    ) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var t = 0f
             var frameCounter = 0
+            SharedVisualizerHub.configure(
+                captureSize = workspaceConfig.visualizerCaptureSize,
+                sampleRateOverrideHz = workspaceConfig.visualizerSampleRateOverrideHz
+            )
             var isLiveHardwareActive = if (snapshot.hasRecordAudioPermission && !demoPreview) {
                 SharedVisualizerHub.acquire(context, "studio")
             } else {
                 SharedVisualizerHub.release("studio")
                 false
             }
+            if (isLiveHardwareActive) {
+                hardwareInfo = SharedVisualizerHub.getHardwareInfo()
+            }
             val silentFrame = AudioVisualFrame(
-                fftBars48 = silentBars48,
-                waveform = silentWave96,
+                fftBars48 = List(48) { 0.02f },
+                waveform = silentWave192,
                 rmsLevel = 0f,
                 peakLevel = 0f,
                 peakDbfs = -60f,
-                isSilent = true
+                isSilent = true,
+                fftBars128 = silentBars128
             )
 
             try {
                 while (isActive) {
-                    val frameIntervalMs = workspaceConfig.studioFpsMode.intervalMs
-                    val dtScale = (frameIntervalMs / 16f).coerceIn(0.4f, 2.5f)
+                    val cfg = latestConfig
+                    val frameIntervalMs = cfg.effectiveStudioIntervalMs()
+                    val dtScale = (frameIntervalMs / 16f).coerceIn(0.25f, 2.5f)
                     if (!demoPreview && snapshot.hasRecordAudioPermission && !isLiveHardwareActive && frameCounter % 30 == 0) {
                         isLiveHardwareActive = SharedVisualizerHub.acquire(context, "studio")
+                        if (isLiveHardwareActive) {
+                            hardwareInfo = SharedVisualizerHub.getHardwareInfo()
+                        }
                     }
                     val rawFrame = when {
-                        demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t)
+                        demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t, waveformCount = 192)
                         isLiveHardwareActive -> SharedVisualizerHub.readFrame(
                             context = context,
                             owner = "studio",
-                            maxAgeMs = (frameIntervalMs / 2L).coerceIn(4L, 12L)
+                            maxAgeMs = (frameIntervalMs / 2L).coerceIn(2L, 12L)
                         ) ?: silentFrame
                         else -> silentFrame
                     }
+                    if (isLiveHardwareActive && frameCounter % 60 == 0) {
+                        hardwareInfo = SharedVisualizerHub.getHardwareInfo()
+                    }
 
+                    val targetBins = rawFrame.fftBars128
                     AudioSpectrumMonitor.smoothSpectrumBarsInPlace(
-                        previous = runtime.baseSmoothBars48,
-                        target = rawFrame.fftBars48,
+                        previous = runtime.baseSmoothBars,
+                        target = targetBins,
                         attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
                             if (demoPreview) 0.7f else 0.36f,
                             frameIntervalMs
@@ -228,14 +269,14 @@ fun VisualizerStudioScreen(
 
                         AudioSpectrumMonitor.smoothSpectrumBarsInPlace(
                             previous = arr,
-                            target = rawFrame.fftBars48,
+                            target = targetBins,
                             attackAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseAttack, frameIntervalMs),
                             decayAlpha = AudioSpectrumMonitor.scaleAlphaForFps(baseDecay, frameIntervalMs)
                         )
 
                         val decayAccel = 0.0010f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
                         val maxVel = 0.022f * mod.peakDecaySpeed.coerceIn(0.3f, 2.5f) * dtScale
-                        for (i in 0 until 48) {
+                        for (i in 0 until AudioSpectrumMonitor.SPECTRUM_BINS) {
                             val v = arr[i]
                             if (v >= capArr[i]) {
                                 capArr[i] = v
@@ -263,9 +304,10 @@ fun VisualizerStudioScreen(
                     runtime.peakLevel = rawFrame.peakLevel
                     runtime.peakDbfs = rawFrame.peakDbfs
 
-                    val historyStride = (2.0f / dtScale).roundToInt().coerceAtLeast(1)
+                    // 约 55 列/秒写入 240 帧瀑布历史（高帧率下依然保持顺滑密集且跨度充足）
+                    val historyStride = ((1000f / 55f) / frameIntervalMs).roundToInt().coerceAtLeast(1)
                     if (frameCounter % historyStride == 0) {
-                        runtime.pushHistoryFrame(runtime.baseSmoothBars48, rawFrame.peakLevel)
+                        runtime.pushHistoryFrame(runtime.baseSmoothBars, rawFrame.peakLevel)
                     }
                     val telemetryStride = (150L / frameIntervalMs).toInt().coerceAtLeast(1)
                     if (frameCounter % telemetryStride == 0) {
@@ -289,27 +331,25 @@ fun VisualizerStudioScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isCompactScreen = maxWidth < 720.dp
-        val rows = remember(workspaceConfig.modules, workspaceConfig.gridColumns, isCompactScreen) {
-            VisualizerLayoutOps.packIntoRows12(
-                modules = workspaceConfig.modules,
-                legacyGridColumns = workspaceConfig.gridColumns,
-                isCompact = isCompactScreen
-            )
-        }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. 固定悬浮工具栏：不随页面滚动消失，确保添加/编辑/全屏随时触手可及
+            // 1. 固定悬浮工具栏：不随页面滚动消失，确保添加/编辑/简洁/采样率/全屏随时触手可及
             if (!isFullscreen) {
                 PinnedStudioControlBar(
                     isCompactScreen = isCompactScreen,
                     hasRecordPerm = snapshot.hasRecordAudioPermission,
                     demoPreview = demoPreview,
                     editLayoutMode = editLayoutMode,
+                    studioMinimalMode = workspaceConfig.studioMinimalMode,
+                    compactMultiColumnEnabled = workspaceConfig.compactMultiColumnEnabled,
                     desktopStyle = workspaceConfig.desktopWidgetStyle,
-                    desktopRefreshMode = workspaceConfig.desktopRefreshMode,
-                    studioFpsMode = workspaceConfig.studioFpsMode,
+                    desktopRefreshHz = workspaceConfig.widgetCustomRefreshHz,
+                    studioCustomFps = workspaceConfig.studioCustomFps,
+                    captureSize = hardwareInfo.captureSize,
                     onToggleDemo = { demoPreview = it },
                     onToggleEditMode = { editLayoutMode = !editLayoutMode },
+                    onToggleMinimalMode = onToggleStudioMinimalMode,
+                    onToggleCompactMultiColumn = onToggleCompactMultiColumn,
                     onEnterFullscreen = {
                         showFullscreenHud = true
                         onToggleFullscreen(true)
@@ -318,11 +358,12 @@ fun VisualizerStudioScreen(
                     onApplyPreset = onApplyPreset,
                     onOpenAddModule = { showAddModuleSheet = true },
                     onOpenDesktopSync = { showDesktopSyncDialog = true },
+                    onOpenSamplingSettings = { showSamplingDialog = true },
                     onCycleStudioFps = onCycleStudioFps
                 )
             }
 
-            // 2. 可滚动 12 列自由拼装网格区
+            // 2. 可滚动 12 列 2D Bento (HTML rowspan 风格) 自由拼装网格区
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -336,15 +377,20 @@ fun VisualizerStudioScreen(
                         } else base
                     }
             ) {
+                val minimalPadding = workspaceConfig.studioMinimalMode && !editLayoutMode
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(
-                            horizontal = if (isFullscreen) 12.dp else 16.dp,
-                            vertical = if (isFullscreen) 12.dp else 10.dp
+                            horizontal = when {
+                                minimalPadding -> 8.dp
+                                isFullscreen -> 12.dp
+                                else -> 16.dp
+                            },
+                            vertical = if (minimalPadding) 8.dp else 10.dp
                         ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (minimalPadding) 8.dp else 12.dp)
                 ) {
                     if (isFullscreen) {
                         val hudPadDp = when {
@@ -382,45 +428,23 @@ fun VisualizerStudioScreen(
                             }
                         }
                     } else {
-                        rows.forEach { rowModules ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                rowModules.forEach { mod ->
-                                    val cols12 = if (isCompactScreen) 12 else mod.effectiveCols12(workspaceConfig.gridColumns)
-                                    val modIndex = workspaceConfig.modules.indexOfFirst { it.id == mod.id }
-
-                                    VisualizerModuleCard(
-                                        config = mod,
-                                        effectiveCols12 = cols12,
-                                        isCompactScreen = isCompactScreen,
-                                        runtime = runtime,
-                                        snapshot = snapshot,
-                                        editMode = editLayoutMode && !isFullscreen,
-                                        canMoveUp = modIndex > 0,
-                                        canMoveDown = modIndex in 0 until workspaceConfig.modules.lastIndex,
-                                        onMoveUp = { onMoveModule(mod.id, -1) },
-                                        onMoveDown = { onMoveModule(mod.id, 1) },
-                                        onCycleWidthCols12 = {
-                                            val steps = VisualizerLayoutOps.WIDTH_PRESETS_12.map { it.first }
-                                            val curIdx = steps.indexOfFirst { it >= cols12 }.let { if (it < 0) 0 else it }
-                                            val nextCols = steps[(curIdx + 1) % steps.size]
-                                            onUpdateModule(mod.id) { it.copy(widthCols12 = nextCols) }
-                                        },
-                                        onDragResizeDeltaDp = { deltaDp ->
-                                            onUpdateModule(mod.id) { cur ->
-                                                cur.copy(heightDp = (cur.heightDp + deltaDp).roundToInt())
-                                            }
-                                        },
-                                        onEditConfig = { editingModuleId = mod.id },
-                                        onDuplicate = { onDuplicateModule(mod.id) },
-                                        onDelete = { onRemoveModule(mod.id) },
-                                        modifier = Modifier.weight(cols12.toFloat())
-                                    )
-                                }
-                            }
-                        }
+                        BentoVisualizerGrid(
+                            modules = workspaceConfig.modules,
+                            legacyGridColumns = workspaceConfig.gridColumns,
+                            allowMultiColumn = !isCompactScreen || workspaceConfig.compactMultiColumnEnabled,
+                            isCompactScreen = isCompactScreen,
+                            gapDp = if (minimalPadding) 8 else 12,
+                            runtime = runtime,
+                            snapshot = snapshot,
+                            editMode = editLayoutMode && !isFullscreen,
+                            minimalMode = workspaceConfig.studioMinimalMode && !editLayoutMode,
+                            onMoveModule = onMoveModule,
+                            onReorderModule = onReorderModule,
+                            onUpdateModule = onUpdateModule,
+                            onEditModule = { editingModuleId = it },
+                            onDuplicateModule = onDuplicateModule,
+                            onRemoveModule = onRemoveModule
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -472,6 +496,17 @@ fun VisualizerStudioScreen(
                                         selected = false,
                                         onClick = { onApplyPreset(1) },
                                         label = { Text("母带") }
+                                    )
+                                    FilterChip(
+                                        selected = workspaceConfig.studioMinimalMode,
+                                        onClick = onToggleStudioMinimalMode,
+                                        label = {
+                                            Text(
+                                                if (workspaceConfig.studioMinimalMode) "简洁中" else "简洁",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     )
                                     FilterChip(
                                         selected = demoPreview,
@@ -531,6 +566,21 @@ fun VisualizerStudioScreen(
         )
     }
 
+    if (showSamplingDialog) {
+        SamplingAndFpsSettingsDialog(
+            currentStudioFps = workspaceConfig.studioCustomFps,
+            currentWidgetHz = workspaceConfig.widgetCustomRefreshHz,
+            currentCaptureSize = workspaceConfig.visualizerCaptureSize,
+            currentSampleRateOverrideHz = workspaceConfig.visualizerSampleRateOverrideHz,
+            hardwareInfo = hardwareInfo,
+            onDismiss = { showSamplingDialog = false },
+            onApply = { fps, widgetHz, capSize, srOverride ->
+                onUpdateSamplingConfig(fps, widgetHz, capSize, srOverride)
+                showSamplingDialog = false
+            }
+        )
+    }
+
     editingModule?.let { mod ->
         ModalBottomSheet(
             onDismissRequest = { editingModuleId = null },
@@ -563,16 +613,22 @@ private fun PinnedStudioControlBar(
     hasRecordPerm: Boolean,
     demoPreview: Boolean,
     editLayoutMode: Boolean,
+    studioMinimalMode: Boolean,
+    compactMultiColumnEnabled: Boolean,
     desktopStyle: WidgetVisualizerStyle,
-    desktopRefreshMode: WidgetRefreshMode,
-    studioFpsMode: StudioFpsMode,
+    desktopRefreshHz: Int,
+    studioCustomFps: Int,
+    captureSize: Int,
     onToggleDemo: (Boolean) -> Unit,
     onToggleEditMode: () -> Unit,
+    onToggleMinimalMode: () -> Unit,
+    onToggleCompactMultiColumn: () -> Unit,
     onEnterFullscreen: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onApplyPreset: (Int) -> Unit,
     onOpenAddModule: () -> Unit,
     onOpenDesktopSync: () -> Unit,
+    onOpenSamplingSettings: () -> Unit,
     onCycleStudioFps: () -> Unit
 ) {
     var compactToolsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -597,7 +653,8 @@ private fun PinnedStudioControlBar(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 6.dp),
+                            .padding(end = 6.dp)
+                            .clickable(onClick = onOpenSamplingSettings),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -609,8 +666,8 @@ private fun PinnedStudioControlBar(
                         )
                         Text(
                             text = when {
-                                demoPreview -> "演示·${studioFpsMode.shortLabel.substringBefore(' ')}"
-                                hasRecordPerm -> studioFpsMode.shortLabel
+                                demoPreview -> "演示·$studioCustomFps"
+                                hasRecordPerm -> "$studioCustomFps FPS"
                                 else -> "未授录音"
                             },
                             style = MonoMetricStyle,
@@ -690,6 +747,22 @@ private fun PinnedStudioControlBar(
                                 Text("授予频谱权限", maxLines = 1, softWrap = false)
                             }
                         }
+                        FilterChip(
+                            selected = studioMinimalMode,
+                            onClick = onToggleMinimalMode,
+                            label = { Text(if (studioMinimalMode) "简洁模式: 开" else "简洁模式", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = compactMultiColumnEnabled,
+                            onClick = onToggleCompactMultiColumn,
+                            label = { Text(if (compactMultiColumnEnabled) "多列布局: 开" else "多列布局", softWrap = false) }
+                        )
+                        OutlinedButton(
+                            onClick = onOpenSamplingSettings,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("采样/帧率: ${studioCustomFps}Hz", maxLines = 1, softWrap = false)
+                        }
                         FilledTonalButton(
                             onClick = {
                                 compactToolsExpanded = false
@@ -697,19 +770,14 @@ private fun PinnedStudioControlBar(
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("+ 添加组件(10款)", maxLines = 1, softWrap = false)
+                            Text("+ 添加组件(14款)", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onOpenDesktopSync,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("桌面 (${desktopRefreshMode.shortLabel})", maxLines = 1, softWrap = false)
+                            Text("桌面 (${desktopRefreshHz}Hz)", maxLines = 1, softWrap = false)
                         }
-                        FilterChip(
-                            selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
-                            onClick = onCycleStudioFps,
-                            label = { Text("帧率: ${studioFpsMode.shortLabel}", softWrap = false) }
-                        )
                         FilterChip(
                             selected = demoPreview,
                             onClick = { onToggleDemo(!demoPreview) },
@@ -747,6 +815,22 @@ private fun PinnedStudioControlBar(
                             },
                             label = { Text("极简声波", softWrap = false) }
                         )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(4)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("3D山脊粒子", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(5)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("母带全析台", softWrap = false) }
+                        )
                     }
                 }
             }
@@ -781,8 +865,8 @@ private fun PinnedStudioControlBar(
                             )
                             Text(
                                 text = when {
-                                    demoPreview -> "演示信号预览中 • ${studioFpsMode.shortLabel}"
-                                    hasRecordPerm -> "1024 点 dB 频谱 + 独立阻尼平滑 • ${studioFpsMode.shortLabel}"
+                                    demoPreview -> "演示信号预览中 • 128 段频谱 • $studioCustomFps FPS"
+                                    hasRecordPerm -> "$captureSize 点 FFT / 128 段频谱 • $studioCustomFps FPS（长按卡片或拖动手柄可调序）"
                                     else -> "未授录音权限（点击右侧开启或开演示信号调试）"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -802,6 +886,11 @@ private fun PinnedStudioControlBar(
                                 Text("授权频谱")
                             }
                         }
+                        FilterChip(
+                            selected = studioMinimalMode,
+                            onClick = onToggleMinimalMode,
+                            label = { Text(if (studioMinimalMode) "简洁模式: 开" else "简洁模式") }
+                        )
                         FilterChip(
                             selected = editLayoutMode,
                             onClick = onToggleEditMode,
@@ -825,28 +914,191 @@ private fun PinnedStudioControlBar(
                     FilledTonalButton(onClick = onOpenAddModule) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("添加组件 (10款)")
+                        Text("添加组件 (14款)")
                     }
                     OutlinedButton(onClick = onOpenDesktopSync) {
                         Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("桌面: ${desktopStyle.label} (${desktopRefreshMode.label})")
+                        Text("桌面: ${desktopStyle.label} (${desktopRefreshHz}Hz)")
                     }
                     FilterChip(
-                        selected = studioFpsMode == StudioFpsMode.FPS_120 || studioFpsMode == StudioFpsMode.FPS_90,
+                        selected = studioCustomFps >= 90,
+                        onClick = onOpenSamplingSettings,
+                        label = { Text("采样/帧率: ${studioCustomFps} FPS / ${captureSize}pt") }
+                    )
+                    FilterChip(
+                        selected = false,
                         onClick = onCycleStudioFps,
-                        label = { Text("工作台: ${studioFpsMode.shortLabel}") }
+                        label = { Text("快切帧率") }
                     )
                     FilterChip(selected = false, onClick = { onApplyPreset(0) }, label = { Text("Foobar 经典四联") })
                     FilterChip(selected = false, onClick = { onApplyPreset(1) }, label = { Text("母带全景(5组件)") })
                     FilterChip(selected = false, onClick = { onApplyPreset(2) }, label = { Text("Hi-Res 实验室") })
                     FilterChip(selected = false, onClick = { onApplyPreset(3) }, label = { Text("极简声波") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(4) }, label = { Text("赛博 3D 山脊") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(5) }, label = { Text("母带全析台") })
                     FilterChip(
                         selected = demoPreview,
                         onClick = { onToggleDemo(!demoPreview) },
                         label = { Text(if (demoPreview) "演示信号: 开" else "演示信号") }
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 基于 12 列天际线算法的 2D Bento 网格容器（支持类似 HTML rowspan 的跨多行紧凑排版与长按/手柄拖拽重排）。
+ */
+@Composable
+private fun BentoVisualizerGrid(
+    modules: List<VisualizerModuleConfig>,
+    legacyGridColumns: Int,
+    allowMultiColumn: Boolean,
+    isCompactScreen: Boolean,
+    gapDp: Int,
+    runtime: StudioVisualizerRuntime,
+    snapshot: BluetoothAudioSnapshot,
+    editMode: Boolean,
+    minimalMode: Boolean,
+    onMoveModule: (String, Int) -> Unit,
+    onReorderModule: (String, String) -> Unit,
+    onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
+    onEditModule: (String) -> Unit,
+    onDuplicateModule: (String) -> Unit,
+    onRemoveModule: (String) -> Unit
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { gapDp.dp.roundToPx() }
+    val cardBounds = remember { mutableMapOf<String, Rect>() }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var hoveredTargetId by remember { mutableStateOf<String?>(null) }
+
+    fun updateHoveredTarget(sourceId: String, offset: Offset) {
+        val origin = cardBounds[sourceId] ?: return
+        val center = origin.center + offset
+        val hit = cardBounds.entries.firstOrNull { (id, rect) ->
+            id != sourceId && rect.contains(center)
+        }?.key
+        hoveredTargetId = hit ?: cardBounds.entries
+            .filter { it.key != sourceId }
+            .minByOrNull { (_, rect) ->
+                val dx = rect.center.x - center.x
+                val dy = rect.center.y - center.y
+                dx * dx + dy * dy
+            }?.takeIf { (_, rect) ->
+                val dx = rect.center.x - center.x
+                val dy = rect.center.y - center.y
+                dx * dx + dy * dy < 220f * 220f
+            }?.key
+    }
+
+    val colSpans = remember(modules, legacyGridColumns, allowMultiColumn) {
+        modules.map { mod ->
+            if (!allowMultiColumn) 12 else mod.effectiveCols12(legacyGridColumns)
+        }
+    }
+
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            modules.forEachIndexed { modIndex, mod ->
+                val cols12 = colSpans[modIndex]
+                val isBeingDragged = draggingId == mod.id
+                val isDropTarget = hoveredTargetId == mod.id
+
+                VisualizerModuleCard(
+                    config = mod,
+                    effectiveCols12 = cols12,
+                    isCompactScreen = isCompactScreen && !allowMultiColumn,
+                    runtime = runtime,
+                    snapshot = snapshot,
+                    editMode = editMode,
+                    minimalMode = minimalMode,
+                    allowMultiColumn = allowMultiColumn,
+                    isBeingDragged = isBeingDragged,
+                    isDropTarget = isDropTarget,
+                    canMoveUp = modIndex > 0,
+                    canMoveDown = modIndex in 0 until modules.lastIndex,
+                    onMoveUp = { onMoveModule(mod.id, -1) },
+                    onMoveDown = { onMoveModule(mod.id, 1) },
+                    onCycleWidthCols12 = {
+                        val steps = VisualizerLayoutOps.WIDTH_PRESETS_12.map { it.first }
+                        val curIdx = steps.indexOfFirst { it >= cols12 }.let { if (it < 0) 0 else it }
+                        val nextCols = steps[(curIdx + 1) % steps.size]
+                        onUpdateModule(mod.id) { it.copy(widthCols12 = nextCols) }
+                    },
+                    onDragResizeDeltaDp = { deltaDp ->
+                        onUpdateModule(mod.id) { cur ->
+                            cur.copy(heightDp = (cur.heightDp + deltaDp).roundToInt())
+                        }
+                    },
+                    onDragReorderStart = {
+                        draggingId = mod.id
+                        dragOffset = Offset.Zero
+                        hoveredTargetId = null
+                    },
+                    onDragReorderDelta = { delta ->
+                        dragOffset += delta
+                        updateHoveredTarget(mod.id, dragOffset)
+                    },
+                    onDragReorderEnd = {
+                        val target = hoveredTargetId
+                        if (target != null && target != mod.id) {
+                            onReorderModule(mod.id, target)
+                        }
+                        draggingId = null
+                        dragOffset = Offset.Zero
+                        hoveredTargetId = null
+                    },
+                    onEditConfig = { onEditModule(mod.id) },
+                    onDuplicate = { onDuplicateModule(mod.id) },
+                    onDelete = { onRemoveModule(mod.id) },
+                    modifier = Modifier
+                        .zIndex(if (isBeingDragged) 20f else if (isDropTarget) 5f else 0f)
+                        .graphicsLayer {
+                            if (isBeingDragged) {
+                                translationX = dragOffset.x
+                                translationY = dragOffset.y
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                                alpha = 0.92f
+                            }
+                        }
+                )
+            }
+        }
+    ) { measurables, constraints ->
+        val totalWidth = constraints.maxWidth.coerceAtLeast(1)
+        val effectiveTotal = totalWidth + gapPx
+        val widths = IntArray(measurables.size) { i ->
+            val span = colSpans.getOrElse(i) { 12 }.coerceIn(1, 12)
+            ((effectiveTotal * (span / 12f)) - gapPx).roundToInt().coerceIn(1, totalWidth)
+        }
+        val placeables = measurables.mapIndexed { i, m ->
+            m.measure(Constraints.fixedWidth(widths[i]))
+        }
+        val result = VisualizerLayoutOps.computeBentoPlacements(
+            itemIds = modules.map { it.id },
+            colSpans = colSpans,
+            itemHeightsPx = placeables.map { it.height },
+            totalWidthPx = totalWidth,
+            gapPx = gapPx
+        )
+        cardBounds.clear()
+        result.placements.forEachIndexed { idx, p ->
+            cardBounds[p.moduleId] = Rect(
+                left = p.xPx.toFloat(),
+                top = p.yPx.toFloat(),
+                right = (p.xPx + p.widthPx).toFloat(),
+                bottom = (p.yPx + placeables[idx].height).toFloat()
+            )
+        }
+        layout(totalWidth, result.totalHeightPx) {
+            result.placements.forEachIndexed { i, p ->
+                placeables[i].placeRelative(p.xPx, p.yPx)
             }
         }
     }
@@ -861,12 +1113,19 @@ private fun VisualizerModuleCard(
     runtime: StudioVisualizerRuntime,
     snapshot: BluetoothAudioSnapshot,
     editMode: Boolean,
+    minimalMode: Boolean,
+    allowMultiColumn: Boolean,
+    isBeingDragged: Boolean,
+    isDropTarget: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onCycleWidthCols12: () -> Unit,
     onDragResizeDeltaDp: (Float) -> Unit,
+    onDragReorderStart: () -> Unit,
+    onDragReorderDelta: (Offset) -> Unit,
+    onDragReorderEnd: () -> Unit,
     onEditConfig: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -886,93 +1145,43 @@ private fun VisualizerModuleCard(
         .firstOrNull { it.first == effectiveCols12 }?.second
         ?: "${effectiveCols12}/12"
 
+    val reorderLongPressModifier = Modifier.pointerInput(config.id) {
+        detectDragGesturesAfterLongPress(
+            onDragStart = { onDragReorderStart() },
+            onDrag = { change, dragAmount ->
+                change.consume()
+                onDragReorderDelta(dragAmount)
+            },
+            onDragEnd = { onDragReorderEnd() },
+            onDragCancel = { onDragReorderEnd() }
+        )
+    }
+
     ElevatedCard(
-        modifier = modifier.then(if (isDraggingHeight) Modifier else Modifier.animateContentSize()),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .then(if (isDraggingHeight || isBeingDragged) Modifier else Modifier.animateContentSize())
+            .then(
+                when {
+                    isDropTarget -> Modifier.border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    isBeingDragged -> Modifier.border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    else -> Modifier
+                }
+            )
+            .then(reorderLongPressModifier),
+        shape = RoundedCornerShape(if (minimalMode) 12.dp else 16.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         )
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                    Text(
-                        text = config.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (isCompactScreen) {
-                            "${config.palette.label} • ${liveHeightDp.roundToInt()}dp"
-                        } else {
-                            "${config.palette.label} • $widthRatioLabel • ${liveHeightDp.roundToInt()}dp"
-                        },
-                        style = MonoMetricStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onEditConfig, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Rounded.Tune,
-                            contentDescription = "调整组件参数",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            Icons.Rounded.DeleteOutline,
-                            contentDescription = "删除组件",
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
-
-            if (editMode) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onMoveUp,
-                        enabled = canMoveUp
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("前移")
-                    }
-                    OutlinedButton(
-                        onClick = onMoveDown,
-                        enabled = canMoveDown
-                    ) {
-                        Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("后移")
-                    }
-                    if (!isCompactScreen) {
-                        FilledTonalButton(onClick = onCycleWidthCols12) {
-                            Text("宽:$widthRatioLabel")
-                        }
-                    }
-                    OutlinedButton(onClick = onDuplicate) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("复制")
-                    }
-                }
-            }
-
+        if (minimalMode && !editMode) {
             VisualizerModuleContent(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -981,52 +1190,165 @@ private fun VisualizerModuleCard(
                 runtime = runtime,
                 snapshot = snapshot
             )
-
-            if (editMode) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .pointerInput(config.id) {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    isDraggingHeight = true
-                                },
-                                onDragCancel = {
-                                    isDraggingHeight = false
-                                    liveHeightDp = latestHeightDp.toFloat()
-                                },
-                                onDragEnd = {
-                                    isDraggingHeight = false
-                                    latestOnDragDelta(liveHeightDp - latestHeightDp)
+        } else {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (editMode) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragIndicator,
+                            contentDescription = "按住拖动位置",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .size(22.dp)
+                                .pointerInput(config.id, editMode) {
+                                    detectDragGestures(
+                                        onDragStart = { onDragReorderStart() },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            onDragReorderDelta(dragAmount)
+                                        },
+                                        onDragEnd = { onDragReorderEnd() },
+                                        onDragCancel = { onDragReorderEnd() }
+                                    )
                                 }
-                            ) { _, dragAmount ->
-                                val deltaDp = with(density) { dragAmount.toDp().value }
-                                liveHeightDp = (liveHeightDp + deltaDp).coerceIn(
-                                    VisualizerLayoutOps.MIN_HEIGHT_DP.toFloat(),
-                                    VisualizerLayoutOps.MAX_HEIGHT_DP.toFloat()
-                                )
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                        Text(
+                            text = config.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (isCompactScreen) {
+                                "${config.palette.label} • ${liveHeightDp.roundToInt()}dp"
+                            } else {
+                                "${config.palette.label} • $widthRatioLabel • ${liveHeightDp.roundToInt()}dp"
+                            },
+                            style = MonoMetricStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onEditConfig, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Rounded.Tune,
+                                contentDescription = "调整组件参数",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "删除组件",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+
+                if (editMode) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onMoveUp,
+                            enabled = canMoveUp
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text("前移")
+                        }
+                        OutlinedButton(
+                            onClick = onMoveDown,
+                            enabled = canMoveDown
+                        ) {
+                            Icon(Icons.Rounded.ArrowDownward, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text("后移")
+                        }
+                        if (allowMultiColumn) {
+                            FilledTonalButton(onClick = onCycleWidthCols12) {
+                                Text("宽:$widthRatioLabel")
                             }
                         }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.DragHandle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "上下拖拽调整高度 (${liveHeightDp.roundToInt()}dp)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        OutlinedButton(onClick = onDuplicate) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text("复制")
+                        }
+                    }
+                }
+
+                VisualizerModuleContent(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(liveHeightDp.roundToInt().dp),
+                    config = config,
+                    runtime = runtime,
+                    snapshot = snapshot
+                )
+
+                if (editMode) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .pointerInput(config.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        isDraggingHeight = true
+                                    },
+                                    onDragCancel = {
+                                        isDraggingHeight = false
+                                        liveHeightDp = latestHeightDp.toFloat()
+                                    },
+                                    onDragEnd = {
+                                        isDraggingHeight = false
+                                        latestOnDragDelta(liveHeightDp - latestHeightDp)
+                                    }
+                                ) { _, dragAmount ->
+                                    val deltaDp = with(density) { dragAmount.toDp().value }
+                                    liveHeightDp = (liveHeightDp + deltaDp).coerceIn(
+                                        VisualizerLayoutOps.MIN_HEIGHT_DP.toFloat(),
+                                        VisualizerLayoutOps.MAX_HEIGHT_DP.toFloat()
+                                    )
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DragHandle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "上下拖拽调高度 (${liveHeightDp.roundToInt()}dp) · 长按卡片可拖位",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -1097,6 +1419,9 @@ private fun EditVisualizerModuleSheetContent(
     var minFreq by remember(config.id) { mutableIntStateOf(config.minFreqHz) }
     var maxFreq by remember(config.id) { mutableIntStateOf(config.maxFreqHz) }
     var lineWidth by remember(config.id) { mutableFloatStateOf(config.lineWidthDp) }
+    var cornerRadiusDp by remember(config.id) { mutableFloatStateOf(config.cornerRadiusDp) }
+    var barGapDp by remember(config.id) { mutableFloatStateOf(config.barGapDp) }
+    var glowIntensity by remember(config.id) { mutableFloatStateOf(config.glowIntensity) }
     var verticalWaterfall by remember(config.id) { mutableStateOf(config.verticalWaterfall) }
     var showGrid by remember(config.id) { mutableStateOf(config.showGrid) }
     var showPeakHold by remember(config.id) { mutableStateOf(config.showPeakHold) }
@@ -1118,6 +1443,9 @@ private fun EditVisualizerModuleSheetContent(
                 minFreqHz = minFreq,
                 maxFreqHz = maxFreq,
                 lineWidthDp = lineWidth,
+                cornerRadiusDp = cornerRadiusDp,
+                barGapDp = barGapDp,
+                glowIntensity = glowIntensity,
                 verticalWaterfall = verticalWaterfall,
                 showGrid = showGrid,
                 showPeakHold = showPeakHold,
@@ -1263,11 +1591,16 @@ private fun EditVisualizerModuleSheetContent(
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
             config.type == VisualizerWidgetType.SPECTROGRAM ||
-            config.type == VisualizerWidgetType.RADIAL_SPECTRUM
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
         ) {
-            Text("频段柱数 / 密度", style = MaterialTheme.typography.labelMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(16, 24, 32, 48).forEach { count ->
+            Text("频段柱数 / 密度（最高 128 段）", style = MaterialTheme.typography.labelMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(16, 24, 32, 48, 64, 96, 128).forEach { count ->
                     FilterChip(
                         selected = barCount == count,
                         onClick = {
@@ -1278,6 +1611,16 @@ private fun EditVisualizerModuleSheetContent(
                     )
                 }
             }
+            Text(
+                text = "自定义细调柱数：${barCount} 段",
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = barCount.toFloat(),
+                onValueChange = { barCount = it.roundToInt().coerceIn(16, 128) },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 16f..128f
+            )
 
             Text("专注频段范围", style = MaterialTheme.typography.labelMedium)
             FlowRow(
@@ -1296,9 +1639,31 @@ private fun EditVisualizerModuleSheetContent(
                     )
                 }
             }
+            Text(
+                text = "自定义频段下限：${minFreq} Hz",
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = minFreq.toFloat().coerceIn(20f, 4000f),
+                onValueChange = { minFreq = it.roundToInt().coerceIn(20, (maxFreq - 200).coerceAtLeast(20)) },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 20f..4000f
+            )
+            Text(
+                text = "自定义频段上限：${maxFreq} Hz",
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = maxFreq.toFloat().coerceIn(1000f, 20000f),
+                onValueChange = { maxFreq = it.roundToInt().coerceIn((minFreq + 200).coerceAtMost(20000), 20000) },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 1000f..20000f
+            )
         }
 
-        if (config.type != VisualizerWidgetType.AUDIO_TELEMETRY) {
+        if (config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
+            config.type != VisualizerWidgetType.PEAK_CORRELATION_METER
+        ) {
             Text(
                 text = String.format(Locale.ROOT, "信号增益灵敏度：%.2fx", gain),
                 style = MonoMetricStyle
@@ -1314,7 +1679,9 @@ private fun EditVisualizerModuleSheetContent(
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
-            config.type == VisualizerWidgetType.RADIAL_SPECTRUM
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
         ) {
             Text(
                 text = String.format(Locale.ROOT, "时间阻尼平滑度：%.0f%%（越大越稳）", smoothing * 100f),
@@ -1327,7 +1694,10 @@ private fun EditVisualizerModuleSheetContent(
                 valueRange = 0.1f..0.92f
             )
 
-            if (config.type == VisualizerWidgetType.SPECTRUM_PEAK) {
+            if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+                config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+                config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+            ) {
                 Text(
                     text = String.format(Locale.ROOT, "峰值帽下落速度：%.2fx", peakDecay),
                     style = MonoMetricStyle
@@ -1341,8 +1711,63 @@ private fun EditVisualizerModuleSheetContent(
             }
         }
 
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
+            config.type == VisualizerWidgetType.VU_METER
+        ) {
+            Text(
+                text = String.format(Locale.ROOT, "柱体圆角半径：%.1f dp", cornerRadiusDp),
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = cornerRadiusDp,
+                onValueChange = { cornerRadiusDp = it },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 0f..12f
+            )
+        }
+
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER
+        ) {
+            Text(
+                text = String.format(Locale.ROOT, "频柱间距：%.1f dp", barGapDp),
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = barGapDp,
+                onValueChange = { barGapDp = it },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 0.5f..8.0f
+            )
+        }
+
+        if (config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
+            config.type != VisualizerWidgetType.SPECTROGRAM
+        ) {
+            Text(
+                text = String.format(Locale.ROOT, "光晕 / 辉光强度：%.0f%%", glowIntensity * 100f),
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = glowIntensity,
+                onValueChange = { glowIntensity = it },
+                onValueChangeFinished = { pushUpdate() },
+                valueRange = 0f..1.0f
+            )
+        }
+
         if (config.type == VisualizerWidgetType.OSCILLOSCOPE ||
-            config.type == VisualizerWidgetType.LISSAJOUS_PHASE
+            config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
+            config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT
         ) {
             Text(
                 text = String.format(Locale.ROOT, "波形轨迹线宽：%.1f dp", lineWidth),
@@ -1357,7 +1782,9 @@ private fun EditVisualizerModuleSheetContent(
         }
 
         if (config.type != VisualizerWidgetType.VU_METER &&
-            config.type != VisualizerWidgetType.AUDIO_TELEMETRY
+            config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
+            config.type != VisualizerWidgetType.PEAK_CORRELATION_METER &&
+            config.type != VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1382,7 +1809,9 @@ private fun EditVisualizerModuleSheetContent(
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
             config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
-            config.type == VisualizerWidgetType.WAVE_ENVELOPE
+            config.type == VisualizerWidgetType.WAVE_ENVELOPE ||
+            config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1404,7 +1833,10 @@ private fun EditVisualizerModuleSheetContent(
             }
         }
 
-        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK) {
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1567,6 +1999,131 @@ private fun DesktopWidgetStyleDialog(
         },
         confirmButton = {
             Button(onClick = { onApply(style, palette, refreshMode, minimalMode, opacityPercent) }) { Text("同步到桌面") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SamplingAndFpsSettingsDialog(
+    currentStudioFps: Int,
+    currentWidgetHz: Int,
+    currentCaptureSize: Int,
+    currentSampleRateOverrideHz: Int,
+    hardwareInfo: VisualizerHardwareInfo,
+    onDismiss: () -> Unit,
+    onApply: (Int, Int, Int, Int) -> Unit
+) {
+    var studioFps by remember { mutableIntStateOf(currentStudioFps.coerceIn(20, 240)) }
+    var widgetHz by remember { mutableIntStateOf(currentWidgetHz.coerceIn(2, 120)) }
+    var captureSize by remember { mutableIntStateOf(currentCaptureSize) }
+    var sampleRateOverride by remember { mutableIntStateOf(currentSampleRateOverrideHz) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("自定义频谱采样率与帧率上限") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "当前硬件探测：FFT=${hardwareInfo.captureSize}pt（支持 ${hardwareInfo.minCaptureSize}–${hardwareInfo.maxCaptureSize}pt） • 混音采样 ${hardwareInfo.mixerSampleRateHz} Hz • 硬件回调上限 ${hardwareInfo.maxCaptureRateHz} Hz",
+                        style = MonoMetricStyle,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                Text(
+                    text = "工作台动画/轮询帧率：$studioFps FPS（20–240 FPS）",
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Slider(
+                    value = studioFps.toFloat(),
+                    onValueChange = { studioFps = it.roundToInt().coerceIn(20, 240) },
+                    valueRange = 20f..240f
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(30, 60, 90, 120, 144, 165, 240).forEach { fps ->
+                        FilterChip(
+                            selected = studioFps == fps,
+                            onClick = { studioFps = fps },
+                            label = { Text("${fps} FPS") }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "桌面小组件实时刷新率：$widgetHz Hz（2–120 Hz，>30Hz 自动降分辨减载）",
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Slider(
+                    value = widgetHz.toFloat(),
+                    onValueChange = { widgetHz = it.roundToInt().coerceIn(2, 120) },
+                    valueRange = 2f..120f
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(6, 12, 20, 30, 60, 90, 120).forEach { hz ->
+                        FilterChip(
+                            selected = widgetHz == hz,
+                            onClick = { widgetHz = hz },
+                            label = { Text("${hz}Hz") }
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                Text("FFT 硬件采样点数（点数越大中低频与瀑布图越细腻）", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        0 to "自动最大 (≤4096)",
+                        1024 to "1024 点",
+                        2048 to "2048 点",
+                        4096 to "4096 点"
+                    ).forEach { (sz, label) ->
+                        FilterChip(
+                            selected = captureSize == sz,
+                            onClick = { captureSize = sz },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Text("混音频率轴采样率基准（部分高解析 ROM 若仍报 48k 可手动指定）", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        0 to "自动检测",
+                        44_100 to "44.1 kHz",
+                        48_000 to "48 kHz",
+                        96_000 to "96 kHz",
+                        192_000 to "192 kHz"
+                    ).forEach { (sr, label) ->
+                        FilterChip(
+                            selected = sampleRateOverride == sr,
+                            onClick = { sampleRateOverride = sr },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onApply(studioFps, widgetHz, captureSize, sampleRateOverride) }) {
+                Text("立即应用")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }

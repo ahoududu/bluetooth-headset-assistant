@@ -158,17 +158,23 @@ class CodecAutoSwitchService : LifecycleService() {
                     val isPlaying = audioManager?.isMusicActive == true
 
                     if (isScreenOn && hasVizWidgets && hasRecordPerm && isPlaying) {
-                        val interval = app.settingsRepository.visualizerConfig.value
-                            .desktopRefreshMode.intervalMs.coerceIn(30L, 1000L)
+                        val loopStartMs = android.os.SystemClock.elapsedRealtime()
+                        val wsCfg = app.settingsRepository.visualizerConfig.value
+                        SharedVisualizerHub.configure(
+                            captureSize = wsCfg.visualizerCaptureSize,
+                            sampleRateOverrideHz = wsCfg.visualizerSampleRateOverrideHz
+                        )
+                        val interval = wsCfg.effectiveWidgetIntervalMs()
                         val frame = SharedVisualizerHub.readFrame(
                             context = this@CodecAutoSwitchService,
                             owner = "widget_service",
-                            maxAgeMs = (interval / 3L).coerceIn(6L, 16L)
+                            maxAgeMs = (interval / 2L).coerceIn(2L, 16L)
                         )
                         if (frame != null) {
                             lastLiveFrame = frame
                             wasStreaming = true
-                            val forceFull = (liveTick % 40 == 0)
+                            val fullStride = (2000L / interval).toInt().coerceIn(20, 120)
+                            val forceFull = (liveTick % fullStride == 0)
                             liveTick++
                             AudioVisualizerWidgetProvider.updateAll(
                                 context = this@CodecAutoSwitchService,
@@ -177,7 +183,8 @@ class CodecAutoSwitchService : LifecycleService() {
                                 forceFull = forceFull
                             )
                         }
-                        delay(interval)
+                        val elapsed = android.os.SystemClock.elapsedRealtime() - loopStartMs
+                        delay((interval - elapsed).coerceAtLeast(4L))
                     } else {
                         if (wasStreaming) {
                             wasStreaming = false

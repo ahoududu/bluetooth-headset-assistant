@@ -71,6 +71,42 @@ object WidgetVisualizerRenderer {
             cap = 0xFF38BDF8.toInt(),
             trace = 0xFFE2E8F0.toInt()
         )
+        VisualizerPalette.NEON_VIOLET -> WidgetColors(
+            background = 0xFF100B1C.toInt(),
+            grid = 0xFF2B1D47.toInt(),
+            low = 0xFF7C3AED.toInt(),
+            mid = 0xFFE879F9.toInt(),
+            high = 0xFF38BDF8.toInt(),
+            cap = 0xFFFDE047.toInt(),
+            trace = 0xFFF472B6.toInt()
+        )
+        VisualizerPalette.EMERALD_MATRIX -> WidgetColors(
+            background = 0xFF06130D.toInt(),
+            grid = 0xFF133625.toInt(),
+            low = 0xFF059669.toInt(),
+            mid = 0xFF10B981.toInt(),
+            high = 0xFF6EE7B7.toInt(),
+            cap = 0xFFECFEFF.toInt(),
+            trace = 0xFF34D399.toInt()
+        )
+        VisualizerPalette.SUNSET_GOLD -> WidgetColors(
+            background = 0xFF170E0A.toInt(),
+            grid = 0xFF3A2318.toInt(),
+            low = 0xFFEA580C.toInt(),
+            mid = 0xFFF59E0B.toInt(),
+            high = 0xFFFDE047.toInt(),
+            cap = 0xFFFFFBEB.toInt(),
+            trace = 0xFFFB923C.toInt()
+        )
+        VisualizerPalette.AURORA_ICE -> WidgetColors(
+            background = 0xFF07131B.toInt(),
+            grid = 0xFF163547.toInt(),
+            low = 0xFF0369A1.toInt(),
+            mid = 0xFF38BDF8.toInt(),
+            high = 0xFFA78BFA.toInt(),
+            cap = 0xFFF0FDFA.toInt(),
+            trace = 0xFF67E8F9.toInt()
+        )
     }
 
     fun render(
@@ -118,6 +154,10 @@ object WidgetVisualizerRenderer {
             VisualizerWidgetType.RADIAL_SPECTRUM -> drawRadial(canvas, w, h, bars24, rmsLevel, c, isLive)
             VisualizerWidgetType.WAVE_ENVELOPE -> drawWaveEnvelope(canvas, w, h, envelopeHistory, c, isLive)
             VisualizerWidgetType.AUDIO_TELEMETRY -> drawTelemetry(canvas, w, h, snapshot, rmsLevel, peakDbfs, c, isLive)
+            VisualizerWidgetType.CIRCULAR_WAVE_ORBIT -> drawCircularWaveOrbit(canvas, w, h, waveform, rmsLevel, c, isLive)
+            VisualizerWidgetType.PEAK_CORRELATION_METER -> drawBandCorrelation(canvas, w, h, bars24, rmsLevel, peakDbfs, c, isLive)
+            VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM -> drawFloatingParticles(canvas, w, h, bars24, peakCaps24, c, isLive)
+            VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE -> drawRidgeTerrain(canvas, w, h, spectrogramHistory, c, isLive)
         }
         return bitmap
     }
@@ -131,7 +171,11 @@ object WidgetVisualizerRenderer {
         c: WidgetColors,
         isLive: Boolean
     ) {
-        val targetCount = if (w >= 320) 24 else 16
+        val targetCount = when {
+            w >= 340 -> 32
+            w >= 260 -> 24
+            else -> 16
+        }
         val displayBars = AudioSpectrumMonitor.resampleBars(bars, targetCount)
         val displayCaps = AudioSpectrumMonitor.resampleBars(peakCaps, targetCount)
 
@@ -191,7 +235,11 @@ object WidgetVisualizerRenderer {
         c: WidgetColors,
         isLive: Boolean
     ) {
-        val count = if (w >= 300) 24 else 12
+        val count = when {
+            w >= 340 -> 24
+            w >= 240 -> 18
+            else -> 12
+        }
         val noteBars = AudioSpectrumMonitor.resampleBars(bars, count)
         val noteCaps = AudioSpectrumMonitor.resampleBars(peakCaps, count)
         val padX = 6f
@@ -248,7 +296,11 @@ object WidgetVisualizerRenderer {
         c: WidgetColors,
         isLive: Boolean
     ) {
-        val count = if (w >= 320) 24 else 16
+        val count = when {
+            w >= 340 -> 30
+            w >= 240 -> 22
+            else -> 16
+        }
         val displayBars = AudioSpectrumMonitor.resampleBars(bars, count)
         val midY = h / 2f
         val gridPaint = Paint().apply {
@@ -414,6 +466,23 @@ object WidgetVisualizerRenderer {
         canvas.drawPath(path, tracePaint)
     }
 
+    private fun lerpColorArgb(a: Int, b: Int, t: Float): Int {
+        val f = t.coerceIn(0f, 1f)
+        val aa = (a ushr 24) and 0xFF
+        val ar = (a ushr 16) and 0xFF
+        val ag = (a ushr 8) and 0xFF
+        val ab = a and 0xFF
+        val ba = (b ushr 24) and 0xFF
+        val br = (b ushr 16) and 0xFF
+        val bg = (b ushr 8) and 0xFF
+        val bb = b and 0xFF
+        val ra = (aa + (ba - aa) * f).toInt()
+        val rr = (ar + (br - ar) * f).toInt()
+        val rg = (ag + (bg - ag) * f).toInt()
+        val rb = (ab + (bb - ab) * f).toInt()
+        return (ra shl 24) or (rr shl 16) or (rg shl 8) or rb
+    }
+
     private fun drawSpectrogram(
         canvas: Canvas,
         w: Int,
@@ -422,33 +491,43 @@ object WidgetVisualizerRenderer {
         c: WidgetColors,
         isLive: Boolean
     ) {
+        val texW = 64
+        val texH = 48
         val cols = history.size.coerceAtLeast(1)
-        val maxSlots = 32
-        val colW = w.toFloat() / maxSlots
-        val rows = 16
-        val rowH = h.toFloat() / rows
-        val paint = Paint()
+        val pixels = IntArray(texW * texH)
+        val shadow = lerpColorArgb(0x00000000 or (c.grid and 0x00FFFFFF) or (110 shl 24), c.low, 0.25f)
+        val hotTip = lerpColorArgb(c.high, c.cap, 0.65f)
+        val alphaScale = if (isLive) 1f else 0.62f
 
-        history.forEachIndexed { colIdx, bands ->
-            val x = w - (cols - colIdx) * colW
-            if (x + colW < 0f) return@forEachIndexed
-            for (r in 0 until rows) {
-                val amp = bands.getOrElse(r) { 0f }.coerceIn(0f, 1f)
-                paint.color = when {
-                    amp > 0.72f -> c.high
-                    amp > 0.38f -> c.mid
-                    amp > 0.10f -> c.low
-                    else -> c.grid
+        for (i in 0 until cols) {
+            val x = texW - cols + i
+            if (x !in 0 until texW) continue
+            val bands = history[i]
+            val srcSize = bands.size.coerceAtLeast(1)
+            for (r in 0 until texH) {
+                val pos = (r.toFloat() / (texH - 1).coerceAtLeast(1)) * (srcSize - 1)
+                val i0 = pos.toInt().coerceIn(0, srcSize - 1)
+                val i1 = (i0 + 1).coerceAtMost(srcSize - 1)
+                val frac = pos - i0
+                val amp = (bands[i0] * (1f - frac) + bands[i1] * frac).coerceIn(0f, 1f)
+                val curved = Math.pow(amp.toDouble(), 0.76).toFloat()
+                val color = when {
+                    curved < 0.05f -> 0x00000000
+                    curved < 0.25f -> lerpColorArgb(0x28000000 or (c.grid and 0x00FFFFFF), shadow, (curved - 0.05f) / 0.20f)
+                    curved < 0.55f -> lerpColorArgb(shadow, c.low, (curved - 0.25f) / 0.30f)
+                    curved < 0.80f -> lerpColorArgb(c.low, c.mid, (curved - 0.55f) / 0.25f)
+                    else -> lerpColorArgb(c.mid, hotTip, (curved - 0.80f) / 0.20f)
                 }
-                paint.alpha = when {
-                    amp <= 0.10f -> 45
-                    isLive -> (70 + amp * 185).toInt().coerceIn(50, 255)
-                    else -> 130
-                }
-                val y = h - (r + 1) * rowH
-                canvas.drawRect(x, y, x + colW + 0.8f, y + rowH + 0.8f, paint)
+                val a = (((color ushr 24) and 0xFF) * alphaScale).toInt().coerceIn(0, 255)
+                val y = texH - 1 - r
+                pixels[y * texW + x] = (a shl 24) or (color and 0x00FFFFFF)
             }
         }
+        val bmp = createBitmap(texW, texH, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, texW, 0, 0, texW, texH)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(bmp, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), paint)
+        bmp.recycle()
     }
 
     private fun drawVuMeter(
@@ -733,5 +812,197 @@ object WidgetVisualizerRenderer {
             c = c,
             isLive = isLive
         )
+    }
+
+    private fun drawCircularWaveOrbit(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        waveform: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val cx = w / 2f
+        val cy = h / 2f
+        val maxR = minOf(cx, cy) * 0.88f
+        val baseR = maxR * (0.56f + rms.coerceIn(0f, 1f) * 0.12f)
+        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = c.grid
+            strokeWidth = 1.2f
+            alpha = 130
+        }
+        canvas.drawCircle(cx, cy, baseR, gridPaint)
+        canvas.drawCircle(cx, cy, maxR, gridPaint)
+
+        val n = waveform.size.coerceAtLeast(16)
+        val path = Path()
+        var firstX = 0f
+        var firstY = 0f
+        val ampSpan = maxR * 0.36f
+        for (i in 0 until n) {
+            val angle = -Math.PI / 2.0 + (i.toDouble() / n) * 2.0 * Math.PI
+            val r = (baseR + waveform[i % waveform.size].coerceIn(-1f, 1f) * ampSpan).coerceIn(maxR * 0.2f, maxR)
+            val px = cx + (r * cos(angle)).toFloat()
+            val py = cy + (r * sin(angle)).toFloat()
+            if (i == 0) {
+                firstX = px
+                firstY = py
+                path.moveTo(px, py)
+            } else {
+                path.lineTo(px, py)
+            }
+        }
+        path.lineTo(firstX, firstY)
+        path.close()
+
+        val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            color = c.trace
+            alpha = if (isLive) 90 else 45
+        }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.6f
+            color = c.trace
+            alpha = if (isLive) 255 else 160
+        }
+        canvas.drawPath(path, glowPaint)
+        canvas.drawPath(path, linePaint)
+    }
+
+    private fun drawBandCorrelation(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        peakDbfs: Float,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(bars.toFloatArray(), rms, rms)
+        val (peakHz, peakNote) = AudioSpectrumMonitor.detectPeakFrequencyAndNote(bars.toFloatArray(), 20, 20000)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = c.cap
+            textSize = (h * 0.14f).coerceIn(11f, 17f)
+            isFakeBoldText = true
+        }
+        val padX = 10f
+        val compactSlim = h < 88
+        val title = if (peakHz > 0) "${peakHz}Hz ($peakNote)" else "三频能量"
+        if (!compactSlim) {
+            canvas.drawText(title, padX, (h * 0.20f).coerceAtLeast(14f), textPaint)
+            textPaint.textAlign = Paint.Align.RIGHT
+            textPaint.color = c.trace
+            canvas.drawText(String.format(Locale.ROOT, "%.1f dBFS", peakDbfs), w - padX, (h * 0.20f).coerceAtLeast(14f), textPaint)
+        }
+
+        val rowColors = intArrayOf(c.low, c.mid, c.high)
+        val rowVals = floatArrayOf(lowE, midE, highE)
+        val rowLabels = arrayOf("L", "M", "H")
+        val barLeft = padX + 16f
+        val barTotalW = (w - barLeft - padX).coerceAtLeast(24f)
+        val startY = if (compactSlim) h * 0.14f else h * 0.34f
+        val rowGap = if (compactSlim) 4f else 6f
+        val rowH = (((h - startY - 8f) - rowGap * 2) / 3f).coerceIn(5f, 16f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rect = RectF()
+        for (idx in 0 until 3) {
+            val y = startY + idx * (rowH + rowGap)
+            paint.color = c.grid
+            paint.alpha = 140
+            rect.set(barLeft, y, barLeft + barTotalW, y + rowH)
+            canvas.drawRoundRect(rect, rowH / 2f, rowH / 2f, paint)
+
+            paint.color = rowColors[idx]
+            paint.alpha = if (isLive) 240 else 150
+            rect.set(barLeft, y, barLeft + barTotalW * rowVals[idx].coerceIn(0.04f, 1f), y + rowH)
+            canvas.drawRoundRect(rect, rowH / 2f, rowH / 2f, paint)
+
+            paint.color = 0xFFCBD5E1.toInt()
+            paint.textSize = (rowH * 0.95f).coerceIn(8f, 13f)
+            canvas.drawText(rowLabels[idx], padX, y + rowH * 0.85f, paint)
+        }
+    }
+
+    private fun drawFloatingParticles(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        caps: List<Float>,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        drawSpectrumPeak(canvas, w, h, bars, caps, c, isLive)
+        val count = bars.size.coerceAtLeast(1)
+        val stepX = (w - 12f) / count
+        val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = c.cap
+            alpha = if (isLive) 225 else 110
+        }
+        for (i in 0 until count) {
+            val capV = caps.getOrElse(i) { 0f }
+            if (capV > 0.38f) {
+                val cx = 6f + i * stepX + stepX * 0.4f
+                val cy = (h - 4f - (h - 8f) * (capV + 0.08f)).coerceAtLeast(4f)
+                canvas.drawCircle(cx, cy, 2.8f, sparkPaint)
+            }
+        }
+    }
+
+    private fun drawRidgeTerrain(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        history: List<List<Float>>,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val layers = 6
+        val histSize = history.size.coerceAtLeast(1)
+        val stride = (histSize / layers).coerceAtLeast(1)
+        val topOffset = h * 0.14f
+        val stepY = (h * 0.72f) / layers
+        val ridgeH = h * 0.36f
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = c.background
+            alpha = 215
+        }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        for (layer in 0 until layers) {
+            val ageIdx = (layers - 1 - layer) * stride
+            val frame = history[(histSize - 1 - ageIdx).coerceIn(0, histSize - 1)]
+            val pts = frame.size.coerceAtLeast(2)
+            val baseY = topOffset + (layer + 1) * stepY
+            val depth = layer / (layers - 1).toFloat()
+            val stepX = w.toFloat() / (pts - 1)
+
+            val path = Path()
+            val fill = Path()
+            fill.moveTo(0f, baseY)
+            for (i in 0 until pts) {
+                val x = i * stepX
+                val y = baseY - frame[i].coerceIn(0f, 1f) * ridgeH
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                fill.lineTo(x, y)
+            }
+            fill.lineTo(w.toFloat(), baseY)
+            fill.close()
+            canvas.drawPath(fill, fillPaint)
+
+            linePaint.color = lerpColorArgb(c.grid, if (depth > 0.7f) c.cap else c.trace, 0.25f + depth * 0.75f)
+            linePaint.strokeWidth = 1.3f + depth * 1.4f
+            linePaint.alpha = if (isLive) 245 else 155
+            canvas.drawPath(path, linePaint)
+        }
     }
 }

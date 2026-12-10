@@ -46,6 +46,22 @@ enum class VisualizerWidgetType(val label: String, val subtitle: String) {
     AUDIO_TELEMETRY(
         label = "编码与多音源看板",
         subtitle = "实时联动显示蓝牙编码、SRC 状态、多音源采样率与 dBFS 电平"
+    ),
+    CIRCULAR_WAVE_ORBIT(
+        label = "圆环声波轨道",
+        subtitle = "闭合环形时域声波轨迹 + 低频呼吸光晕，极具电子流体美感"
+    ),
+    PEAK_CORRELATION_METER(
+        label = "三频能量与余量仪",
+        subtitle = "低/中/高频能量占比、瞬态动态余量 (Crest) 与主峰音名分析"
+    ),
+    FLOATING_PARTICLE_SPECTRUM(
+        label = "流光粒子星尘频谱",
+        subtitle = "对数频谱柱叠加物理重力漂浮光粒，峰值冲击自动迸发星尘"
+    ),
+    DUAL_CHANNEL_MIRROR_CURVE(
+        label = "3D 山脊地形频谱",
+        subtitle = "多帧层叠遮挡透视山峰轮廓，随音乐呈现流动的 3D 声学山脉"
     )
 }
 
@@ -67,36 +83,42 @@ enum class VisualizerRenderStyle(val label: String) {
 enum class VisualizerCardTheme(val label: String) {
     OLED_BLACK("纯黑 OLED"),
     DARK_SLATE("暗夜深蓝"),
-    CHARCOAL_MATTE("磨砂炭灰")
+    CHARCOAL_MATTE("磨砂炭灰"),
+    GLASS_NAVY("星夜幽青")
 }
 
 /**
- * 可视化模块配色主题。
+ * 可视化模块配色主题（共 8 套）。
  */
 @Serializable
 enum class VisualizerPalette(val label: String) {
     FOOBAR_CLASSIC("Foobar 经典绿琥珀"),
     CYBER_CYAN("赛博青蓝"),
     THERMAL_FIRE("热力炽焰"),
-    STUDIO_MONO("录音室极简")
+    STUDIO_MONO("录音室极简"),
+    NEON_VIOLET("霓虹紫晶"),
+    EMERALD_MATRIX("翡翠矩阵"),
+    SUNSET_GOLD("落日鎏金"),
+    AURORA_ICE("极光冰蓝")
 }
 
 /**
- * 频率裁剪预设（在 50Hz ~ 18kHz 内聚焦特定频段）。
+ * 频率裁剪预设（在 20Hz ~ 20kHz 内聚焦特定频段）。
  */
 enum class FrequencyBandRange(
     val label: String,
     val minHz: Int,
     val maxHz: Int
 ) {
+    ULTRA_WIDE("超宽全频 (20Hz–20kHz)", 20, 20000),
     FULL("全频 (50Hz–18kHz)", 50, 18000),
-    SUB_BASS("超低频 (50–320Hz)", 50, 320),
+    SUB_BASS("超低频 (20–320Hz)", 20, 320),
     VOCAL_MID("人声中频 (250Hz–4kHz)", 250, 4000),
-    HIGH_AIR("高频泛音 (3k–18kHz)", 3000, 18000)
+    HIGH_AIR("高频泛音 (3k–20kHz)", 3000, 20000)
 }
 
 /**
- * 系统桌面频谱小组件支持的展示样式（全面覆盖工作台全部 10 款组件）。
+ * 系统桌面频谱小组件支持的展示样式（全面覆盖工作台全部 14 款组件）。
  */
 @Serializable
 enum class WidgetVisualizerStyle(val label: String) {
@@ -109,7 +131,11 @@ enum class WidgetVisualizerStyle(val label: String) {
     VU_LEVELS("模拟指针 VU 表"),
     RADIAL_SPECTRUM("环形雷达频谱"),
     WAVE_ENVELOPE("滚动波形包络"),
-    AUDIO_TELEMETRY("编码与多音源看板");
+    AUDIO_TELEMETRY("编码与多音源看板"),
+    CIRCULAR_WAVE_ORBIT("圆环声波轨道"),
+    PEAK_CORRELATION_METER("三频能量与余量仪"),
+    FLOATING_PARTICLE_SPECTRUM("流光粒子频谱"),
+    DUAL_CHANNEL_MIRROR_CURVE("3D 山脊地形频谱");
 
     fun toWidgetType(): VisualizerWidgetType = when (this) {
         SPECTRUM_PEAK -> VisualizerWidgetType.SPECTRUM_PEAK
@@ -122,19 +148,31 @@ enum class WidgetVisualizerStyle(val label: String) {
         RADIAL_SPECTRUM -> VisualizerWidgetType.RADIAL_SPECTRUM
         WAVE_ENVELOPE -> VisualizerWidgetType.WAVE_ENVELOPE
         AUDIO_TELEMETRY -> VisualizerWidgetType.AUDIO_TELEMETRY
+        CIRCULAR_WAVE_ORBIT -> VisualizerWidgetType.CIRCULAR_WAVE_ORBIT
+        PEAK_CORRELATION_METER -> VisualizerWidgetType.PEAK_CORRELATION_METER
+        FLOATING_PARTICLE_SPECTRUM -> VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+        DUAL_CHANNEL_MIRROR_CURVE -> VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
     }
 }
 
 /**
- * 桌面频谱小组件实时刷新率档位（仅亮屏且音乐播放时启用高频渲染）。
+ * 桌面频谱小组件实时刷新率档位（仅亮屏且音乐播放时启用；默认 20Hz 兼顾流畅与省电，最高可选 120Hz）。
  */
 @Serializable
-enum class WidgetRefreshMode(val label: String, val shortLabel: String, val intervalMs: Long) {
-    ULTRA_30HZ("高刷 30Hz", "30Hz", 33L),
-    HIGH_20HZ("流畅 20Hz", "20Hz", 50L),
-    SMOOTH_12HZ("均衡 12Hz", "12Hz", 80L),
-    BALANCED_6HZ("省电 6Hz", "6Hz", 160L),
-    ECO_2HZ("超省电 2Hz", "2Hz", 500L)
+enum class WidgetRefreshMode(
+    val label: String,
+    val shortLabel: String,
+    val intervalMs: Long,
+    val hz: Int
+) {
+    MAX_120HZ("极限 120Hz", "120Hz", 8L, 120),
+    ULTRA_90HZ("高刷 90Hz", "90Hz", 11L, 90),
+    HIGH_60HZ("极速 60Hz", "60Hz", 16L, 60),
+    ULTRA_30HZ("高刷 30Hz", "30Hz", 33L, 30),
+    HIGH_20HZ("流畅 20Hz", "20Hz", 50L, 20),
+    SMOOTH_12HZ("均衡 12Hz", "12Hz", 80L, 12),
+    BALANCED_6HZ("省电 6Hz", "6Hz", 160L, 6),
+    ECO_2HZ("超省电 2Hz", "2Hz", 500L, 2)
 }
 
 /**
@@ -174,7 +212,10 @@ data class VisualizerModuleConfig(
     val verticalWaterfall: Boolean = false,
     val showGrid: Boolean = true,
     val showPeakHold: Boolean = true,
-    val showLabels: Boolean = true
+    val showLabels: Boolean = true,
+    val cornerRadiusDp: Float = 4.0f,
+    val barGapDp: Float = 2.2f,
+    val glowIntensity: Float = 0.35f
 ) {
     fun effectiveCols12(legacyGridColumns: Int): Int {
         if (widthCols12 in 3..12) return widthCols12
@@ -183,19 +224,22 @@ data class VisualizerModuleConfig(
     }
 
     fun sanitized(): VisualizerModuleConfig {
-        val safeMin = minFreqHz.coerceIn(50, 17_900)
-        val safeMax = maxFreqHz.coerceIn(safeMin + 100, 18_000)
+        val safeMin = minFreqHz.coerceIn(20, 19_900)
+        val safeMax = maxFreqHz.coerceIn(safeMin + 100, 20_000)
         return copy(
             widthSpan = widthSpan.coerceIn(1, 3),
             widthCols12 = if (widthCols12 == 0) 0 else widthCols12.coerceIn(3, 12),
             heightDp = heightDp.coerceIn(VisualizerLayoutOps.MIN_HEIGHT_DP, VisualizerLayoutOps.MAX_HEIGHT_DP),
-            barCount = barCount.coerceIn(16, 48),
+            barCount = barCount.coerceIn(16, 128),
             gainMultiplier = gainMultiplier.coerceIn(0.3f, 2.5f),
             smoothingFactor = smoothingFactor.coerceIn(0.1f, 0.92f),
             peakDecaySpeed = peakDecaySpeed.coerceIn(0.3f, 2.5f),
             minFreqHz = safeMin,
             maxFreqHz = safeMax,
-            lineWidthDp = lineWidthDp.coerceIn(1.0f, 5.0f)
+            lineWidthDp = lineWidthDp.coerceIn(1.0f, 5.0f),
+            cornerRadiusDp = cornerRadiusDp.coerceIn(0f, 12f),
+            barGapDp = barGapDp.coerceIn(0.5f, 8f),
+            glowIntensity = glowIntensity.coerceIn(0f, 1f)
         )
     }
 }
@@ -212,13 +256,37 @@ data class VisualizerWorkspaceConfig(
     val desktopRefreshMode: WidgetRefreshMode = WidgetRefreshMode.HIGH_20HZ,
     val studioFpsMode: StudioFpsMode = StudioFpsMode.FPS_90,
     val desktopWidgetMinimalMode: Boolean = false,
-    val desktopWidgetOpacityPercent: Int = 100
+    val desktopWidgetOpacityPercent: Int = 100,
+    val studioMinimalMode: Boolean = false,
+    val studioCustomFps: Int = 120,
+    val widgetCustomRefreshHz: Int = 20,
+    val visualizerCaptureSize: Int = 0,
+    val visualizerSampleRateOverrideHz: Int = 0,
+    val compactMultiColumnEnabled: Boolean = false
 ) {
     fun sanitized(): VisualizerWorkspaceConfig = copy(
         gridColumns = gridColumns.coerceIn(1, 3),
         modules = modules.map { it.sanitized() },
-        desktopWidgetOpacityPercent = desktopWidgetOpacityPercent.coerceIn(0, 100)
+        desktopWidgetOpacityPercent = desktopWidgetOpacityPercent.coerceIn(0, 100),
+        studioCustomFps = studioCustomFps.coerceIn(20, 240),
+        widgetCustomRefreshHz = widgetCustomRefreshHz.coerceIn(2, 120),
+        visualizerCaptureSize = when (visualizerCaptureSize) {
+            1024, 2048, 4096 -> visualizerCaptureSize
+            else -> 0
+        },
+        visualizerSampleRateOverrideHz = when (visualizerSampleRateOverrideHz) {
+            44_100, 48_000, 96_000, 192_000 -> visualizerSampleRateOverrideHz
+            else -> 0
+        }
     )
+
+    fun effectiveStudioIntervalMs(): Long = (1000.0 / studioCustomFps.coerceIn(20, 240))
+        .toLong()
+        .coerceIn(4L, 50L)
+
+    fun effectiveWidgetIntervalMs(): Long = (1000.0 / widgetCustomRefreshHz.coerceIn(2, 120))
+        .toLong()
+        .coerceIn(8L, 500L)
 }
 
 object VisualizerPresets {
@@ -373,15 +441,103 @@ object VisualizerPresets {
             palette = VisualizerPalette.FOOBAR_CLASSIC
         )
     )
+
+    fun cyberRidgeFour(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "cyber_particles",
+            type = VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM,
+            title = "流光粒子星尘频谱",
+            widthCols12 = 12,
+            heightDp = 250,
+            palette = VisualizerPalette.NEON_VIOLET,
+            barCount = 64
+        ),
+        VisualizerModuleConfig(
+            id = "cyber_ridge",
+            type = VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE,
+            title = "3D 山脊地形频谱",
+            widthCols12 = 6,
+            heightDp = 260,
+            palette = VisualizerPalette.AURORA_ICE,
+            barCount = 64
+        ),
+        VisualizerModuleConfig(
+            id = "cyber_orbit",
+            type = VisualizerWidgetType.CIRCULAR_WAVE_ORBIT,
+            title = "圆环声波轨道",
+            widthCols12 = 6,
+            heightDp = 260,
+            palette = VisualizerPalette.CYBER_CYAN
+        )
+    )
+
+    fun masteringProSix(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "pro_spectrum",
+            type = VisualizerWidgetType.SPECTRUM_PEAK,
+            title = "96段母带频谱分析仪",
+            widthCols12 = 8,
+            heightDp = 280,
+            palette = VisualizerPalette.EMERALD_MATRIX,
+            renderStyle = VisualizerRenderStyle.BARS_SOLID,
+            barCount = 96,
+            minFreqHz = 20,
+            maxFreqHz = 20000
+        ),
+        VisualizerModuleConfig(
+            id = "pro_corr",
+            type = VisualizerWidgetType.PEAK_CORRELATION_METER,
+            title = "三频能量与动态余量仪",
+            widthCols12 = 4,
+            heightDp = 280,
+            palette = VisualizerPalette.SUNSET_GOLD
+        ),
+        VisualizerModuleConfig(
+            id = "pro_waterfall",
+            type = VisualizerWidgetType.SPECTROGRAM,
+            title = "128段精细瀑布热力图",
+            widthCols12 = 8,
+            heightDp = 240,
+            palette = VisualizerPalette.THERMAL_FIRE,
+            barCount = 128,
+            minFreqHz = 20,
+            maxFreqHz = 20000
+        ),
+        VisualizerModuleConfig(
+            id = "pro_telemetry",
+            type = VisualizerWidgetType.AUDIO_TELEMETRY,
+            title = "编码与多音源看板",
+            widthCols12 = 4,
+            heightDp = 240,
+            palette = VisualizerPalette.CYBER_CYAN
+        )
+    )
 }
 
 /**
- * 12 列弹性网格编排工具：支持自由宽度（3/4/6/8/9/12 列）、任意重排、复制、删改。
+ * 12 列 2D Bento / 类 HTML rowspan 网格编排工具：
+ * - 高模块会自动跨越对应纵向空间（占两行甚至三行），相邻窄列可连续向上紧凑堆叠，不会把整行强行顶高；
+ * - 支持自由宽度（3/4/6/8/9/12 列）、拖拽重排、复制与删改。
  */
+data class BentoPlacement(
+    val moduleId: String,
+    val colStart: Int,
+    val colSpan: Int,
+    val xPx: Int,
+    val yPx: Int,
+    val widthPx: Int,
+    val heightPx: Int
+)
+
+data class BentoGridResult(
+    val placements: List<BentoPlacement>,
+    val totalHeightPx: Int
+)
+
 object VisualizerLayoutOps {
 
-    const val MIN_HEIGHT_DP = 120
-    const val MAX_HEIGHT_DP = 520
+    const val MIN_HEIGHT_DP = 100
+    const val MAX_HEIGHT_DP = 760
 
     val WIDTH_PRESETS_12 = listOf(
         3 to "1/4",
@@ -405,6 +561,88 @@ object VisualizerLayoutOps {
         val item = mutable.removeAt(idx)
         mutable.add(targetIdx, item)
         return mutable
+    }
+
+    /**
+     * 将模块 sourceId 拖动移动到 targetId 所在位置。
+     */
+    fun moveModuleTo(
+        modules: List<VisualizerModuleConfig>,
+        sourceId: String,
+        targetId: String
+    ): List<VisualizerModuleConfig> {
+        if (sourceId == targetId) return modules
+        val fromIdx = modules.indexOfFirst { it.id == sourceId }
+        val toIdx = modules.indexOfFirst { it.id == targetId }
+        if (fromIdx == -1 || toIdx == -1) return modules
+        val mutable = modules.toMutableList()
+        val item = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, item)
+        return mutable
+    }
+
+    /**
+     * 基于 12 列天际线（Skyline）算法计算每个模块的 (x, y, width, height)：
+     * 当某个模块较矮而邻列较高时，后续模块会自动填充矮列下方的剩余空间，形成 HTML rowspan 多行跨度效果。
+     */
+    fun computeBentoPlacements(
+        itemIds: List<String>,
+        colSpans: List<Int>,
+        itemHeightsPx: List<Int>,
+        totalWidthPx: Int,
+        gapPx: Int
+    ): BentoGridResult {
+        val n = minOf(itemIds.size, colSpans.size, itemHeightsPx.size)
+        if (n == 0 || totalWidthPx <= 0) {
+            return BentoGridResult(emptyList(), 0)
+        }
+        val colBottomPx = IntArray(12)
+        val placements = ArrayList<BentoPlacement>(n)
+        val strideDenom = 12f
+        val effectiveTotal = totalWidthPx + gapPx
+
+        for (i in 0 until n) {
+            val span = colSpans[i].coerceIn(1, 12)
+            val hPx = itemHeightsPx[i].coerceAtLeast(1)
+
+            var bestCol = 0
+            var bestY = Int.MAX_VALUE
+            val maxStart = 12 - span
+            for (c in 0..maxStart) {
+                var maxColBottom = 0
+                for (k in c until (c + span)) {
+                    if (colBottomPx[k] > maxColBottom) maxColBottom = colBottomPx[k]
+                }
+                if (maxColBottom < bestY) {
+                    bestY = maxColBottom
+                    bestCol = c
+                }
+            }
+
+            val xPx = ((effectiveTotal * (bestCol / strideDenom))).toInt().coerceIn(0, totalWidthPx)
+            val rightPx = ((effectiveTotal * ((bestCol + span) / strideDenom)) - gapPx).toInt()
+                .coerceIn(xPx + 1, totalWidthPx)
+            val wPx = (rightPx - xPx).coerceAtLeast(1)
+
+            placements.add(
+                BentoPlacement(
+                    moduleId = itemIds[i],
+                    colStart = bestCol,
+                    colSpan = span,
+                    xPx = xPx,
+                    yPx = bestY,
+                    widthPx = wPx,
+                    heightPx = hPx
+                )
+            )
+            val nextBottom = bestY + hPx + gapPx
+            for (k in bestCol until (bestCol + span)) {
+                colBottomPx[k] = nextBottom
+            }
+        }
+        val maxBottom = colBottomPx.maxOrNull() ?: 0
+        val totalHeight = (maxBottom - gapPx).coerceAtLeast(0)
+        return BentoGridResult(placements, totalHeight)
     }
 
     fun resizeModule(

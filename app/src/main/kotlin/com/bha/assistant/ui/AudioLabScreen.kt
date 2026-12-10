@@ -19,12 +19,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -32,12 +37,15 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -54,21 +62,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bha.assistant.audio.AudioFxManager
+import com.bha.assistant.audio.SpatializerDiagnosticReport
 import com.bha.assistant.audio.TestSignalType
 import com.bha.assistant.audio.TestToneState
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
+import com.bha.assistant.data.model.DynamicContourMode
 import com.bha.assistant.data.model.EqPreset
+import com.bha.assistant.data.model.SavedEqProfile
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.isActive
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun AudioLabScreen(
@@ -76,13 +95,16 @@ fun AudioLabScreen(
     audioFxSettings: AudioFxSettings,
     audioFxError: String?,
     testToneState: TestToneState,
+    spatializerDiagnostics: SpatializerDiagnosticReport = SpatializerDiagnosticReport(),
     onPreviewAudioFx: (AudioFxSettings) -> Unit = {},
     onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit,
     onStartTestTone: (TestSignalType, Int, Int, Float) -> Unit,
     onUpdateTestToneGain: (Float) -> Unit,
     onStopTestTone: () -> Unit,
     onPlayCalibrationBeep: () -> Unit,
-    onRefreshProbe: () -> Unit
+    onRefreshProbe: () -> Unit,
+    onRefreshSpatializer: () -> Unit = {},
+    onOpenBluetoothSettings: () -> Unit = {}
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 840.dp
@@ -118,6 +140,14 @@ fun AudioLabScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    SpatialAudioAndHeadTrackingCard(
+                        diagnostics = spatializerDiagnostics,
+                        toneState = testToneState,
+                        onStartTestTone = onStartTestTone,
+                        onStopTestTone = onStopTestTone,
+                        onRefreshSpatializer = onRefreshSpatializer,
+                        onOpenBluetoothSettings = onOpenBluetoothSettings
+                    )
                     TestToneGeneratorCard(
                         snapshot = snapshot,
                         toneState = testToneState,
@@ -145,6 +175,14 @@ fun AudioLabScreen(
                     onPreviewAudioFx = onPreviewAudioFx,
                     onUpdateAudioFx = onUpdateAudioFx
                 )
+                SpatialAudioAndHeadTrackingCard(
+                    diagnostics = spatializerDiagnostics,
+                    toneState = testToneState,
+                    onStartTestTone = onStartTestTone,
+                    onStopTestTone = onStopTestTone,
+                    onRefreshSpatializer = onRefreshSpatializer,
+                    onOpenBluetoothSettings = onOpenBluetoothSettings
+                )
                 TestToneGeneratorCard(
                     snapshot = snapshot,
                     toneState = testToneState,
@@ -169,24 +207,54 @@ private fun AudioFxAndSpatializerCard(
     onPreviewAudioFx: (AudioFxSettings) -> Unit,
     onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit
 ) {
-    val activeBands = AudioFxManager.resolveBandsForPreset(settings.eqPreset, settings.customBandsDb)
-    val freqLabels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+    val activeBands10 = AudioFxManager.resolveBands10ForSettings(settings)
+    val freqLabels10 = listOf(
+        "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz",
+        "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"
+    )
     var draggingBandIdx by remember { mutableIntStateOf(-1) }
-    val draftBands = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f) }
-    LaunchedEffect(activeBands, draggingBandIdx) {
+    val draftBands10 = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
+    LaunchedEffect(activeBands10, draggingBandIdx) {
         if (draggingBandIdx == -1) {
-            for (i in 0 until 5) {
-                draftBands[i] = activeBands.getOrElse(i) { 0f }
+            for (i in 0 until 10) {
+                draftBands10[i] = activeBands10.getOrElse(i) { 0f }
             }
         }
     }
+
+    var isDraggingPreAmp by remember { mutableStateOf(false) }
+    var draftPreAmpDb by remember { mutableFloatStateOf(settings.preAmpDb) }
+    LaunchedEffect(settings.preAmpDb, isDraggingPreAmp) {
+        if (!isDraggingPreAmp) draftPreAmpDb = settings.preAmpDb
+    }
+
+    var isDraggingBalance by remember { mutableStateOf(false) }
+    var draftBalanceDb by remember { mutableFloatStateOf(settings.channelBalanceDb) }
+    LaunchedEffect(settings.channelBalanceDb, isDraggingBalance) {
+        if (!isDraggingBalance) draftBalanceDb = settings.channelBalanceDb
+    }
+
+    var isDraggingBassBoost by remember { mutableStateOf(false) }
+    var draftBassStrength by remember { mutableFloatStateOf(settings.bassBoostStrength.toFloat()) }
+    LaunchedEffect(settings.bassBoostStrength, isDraggingBassBoost) {
+        if (!isDraggingBassBoost) draftBassStrength = settings.bassBoostStrength.toFloat()
+    }
+
     var isDraggingLoudness by remember { mutableStateOf(false) }
     var draftLoudnessMb by remember { mutableFloatStateOf(settings.loudnessGainMb.toFloat()) }
     LaunchedEffect(settings.loudnessGainMb, isDraggingLoudness) {
-        if (!isDraggingLoudness) {
-            draftLoudnessMb = settings.loudnessGainMb.toFloat()
-        }
+        if (!isDraggingLoudness) draftLoudnessMb = settings.loudnessGainMb.toFloat()
     }
+
+    var showSaveProfileDialog by remember { mutableStateOf(false) }
+
+    fun toFiveBandFallback(bands10: List<Float>): List<Float> = listOf(
+        (bands10[0] + bands10[1]) * 0.5f,
+        (bands10[2] + bands10[3]) * 0.5f,
+        (bands10[4] + bands10[5]) * 0.5f,
+        (bands10[6] + bands10[7]) * 0.5f,
+        (bands10[8] + bands10[9]) * 0.5f
+    )
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -211,7 +279,7 @@ private fun AudioFxAndSpatializerCard(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "AudioFX 多段均衡与音效",
+                        text = "AudioFX 专业调音台 (10段)",
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f, fill = false),
                         maxLines = 1,
@@ -221,8 +289,57 @@ private fun AudioFxAndSpatializerCard(
                 }
                 Switch(
                     checked = settings.eqEnabled,
-                    onCheckedChange = { enabled -> onUpdateAudioFx { it.copy(eqEnabled = enabled) } }
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(eqEnabled = enabled, abBypassPreview = false) }
+                    }
                 )
+            }
+
+            // A/B 盲听对比 + 归零 + 保存自定义方案
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = settings.abBypassPreview,
+                    onClick = {
+                        onUpdateAudioFx { it.copy(abBypassPreview = !it.abBypassPreview) }
+                    },
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(
+                            if (settings.abBypassPreview) "A/B 原声对比中 (点此恢复)" else "A/B 原声对比",
+                            softWrap = false
+                        )
+                    }
+                )
+                OutlinedButton(
+                    onClick = {
+                        onUpdateAudioFx { cur ->
+                            cur.copy(
+                                eqEnabled = true,
+                                eqPreset = EqPreset.FLAT,
+                                customBandsDb = EqPreset.FLAT.bandsDb,
+                                customBands10Db = EqPreset.FLAT.bands10Db,
+                                preAmpDb = 0f,
+                                channelBalanceDb = 0f,
+                                abBypassPreview = false,
+                                activeSavedProfileId = null
+                            )
+                        }
+                    }
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("归零平直", softWrap = false)
+                }
+                FilledTonalButton(onClick = { showSaveProfileDialog = true }) {
+                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("存为我的方案", softWrap = false)
+                }
             }
 
             Surface(
@@ -244,7 +361,11 @@ private fun AudioFxAndSpatializerCard(
                     Text(
                         text = snapshot.audioFxEngineName,
                         style = MonoMetricStyle,
-                        color = MaterialTheme.colorScheme.primary
+                        color = if (settings.abBypassPreview) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                     )
                 }
             }
@@ -257,20 +378,35 @@ private fun AudioFxAndSpatializerCard(
                 )
             }
 
-            Text("EQ 风格预设", style = MaterialTheme.typography.labelMedium)
+            // 实时频响曲线画布
+            EqResponseCurveCanvas(
+                bands10Db = draftBands10,
+                preAmpDb = draftPreAmpDb,
+                activeBandIdx = draggingBandIdx,
+                isActive = settings.eqEnabled && !settings.abBypassPreview
+            )
+
+            Text("内置调音风格预设 (12套)", style = MaterialTheme.typography.labelMedium)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 EqPreset.entries.forEach { preset ->
                     FilterChip(
-                        selected = settings.eqPreset == preset,
+                        selected = settings.eqPreset == preset && settings.activeSavedProfileId == null,
                         onClick = {
                             onUpdateAudioFx { cur ->
                                 cur.copy(
                                     eqEnabled = true,
                                     eqPreset = preset,
-                                    customBandsDb = if (preset == EqPreset.CUSTOM) cur.customBandsDb else preset.bandsDb
+                                    customBandsDb = if (preset == EqPreset.CUSTOM) cur.customBandsDb else preset.bandsDb,
+                                    customBands10Db = if (preset == EqPreset.CUSTOM) {
+                                        AudioFxManager.resolveBands10ForSettings(cur)
+                                    } else {
+                                        preset.bands10Db
+                                    },
+                                    abBypassPreview = false,
+                                    activeSavedProfileId = null
                                 )
                             }
                         },
@@ -279,59 +415,300 @@ private fun AudioFxAndSpatializerCard(
                 }
             }
 
-            freqLabels.forEachIndexed { idx, label ->
-                val db = draftBands[idx]
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium)
-                        Text(
-                            text = String.format(Locale.ROOT, "%+.1f dB", db),
-                            style = MonoMetricStyle,
-                            color = MaterialTheme.colorScheme.primary
+            if (settings.savedProfiles.isNotEmpty()) {
+                Text("我的专属调音方案", style = MaterialTheme.typography.labelMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    settings.savedProfiles.forEach { profile ->
+                        FilterChip(
+                            selected = settings.activeSavedProfileId == profile.id,
+                            onClick = {
+                                onUpdateAudioFx { cur ->
+                                    cur.copy(
+                                        eqEnabled = true,
+                                        eqPreset = EqPreset.CUSTOM,
+                                        customBands10Db = profile.bands10Db,
+                                        customBandsDb = toFiveBandFallback(profile.bands10Db),
+                                        preAmpDb = profile.preAmpDb,
+                                        channelBalanceDb = profile.channelBalanceDb,
+                                        bassBoostEnabled = profile.bassBoostEnabled,
+                                        bassBoostStrength = profile.bassBoostStrength,
+                                        loudnessEnabled = profile.loudnessEnabled,
+                                        loudnessGainMb = profile.loudnessGainMb,
+                                        dynamicMode = profile.dynamicMode,
+                                        limiterEnabled = profile.limiterEnabled,
+                                        abBypassPreview = false,
+                                        activeSavedProfileId = profile.id
+                                    )
+                                }
+                            },
+                            label = { Text(profile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        onUpdateAudioFx { cur ->
+                                            cur.copy(
+                                                savedProfiles = cur.savedProfiles.filterNot { it.id == profile.id },
+                                                activeSavedProfileId = if (cur.activeSavedProfileId == profile.id) null else cur.activeSavedProfileId
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "删除方案",
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         )
                     }
-                    Slider(
-                        value = db,
-                        onValueChange = { newVal ->
-                            draggingBandIdx = idx
-                            val snapped = (newVal * 2f).roundToInt() / 2f
-                            draftBands[idx] = snapped.coerceIn(-12f, 12f)
-                            onPreviewAudioFx(
-                                settings.copy(
-                                    eqEnabled = true,
-                                    eqPreset = EqPreset.CUSTOM,
-                                    customBandsDb = draftBands.toList()
-                                )
-                            )
-                        },
-                        onValueChangeFinished = {
-                            draggingBandIdx = -1
-                            val committed = draftBands.toList()
-                            onUpdateAudioFx { cur ->
-                                cur.copy(
-                                    eqEnabled = true,
-                                    eqPreset = EqPreset.CUSTOM,
-                                    customBandsDb = committed
-                                )
-                            }
-                        },
-                        valueRange = -12f..12f
-                    )
                 }
             }
 
             HorizontalDivider()
+
+            Text("10 段图形均衡器 (31 Hz – 16 kHz)", style = MaterialTheme.typography.labelMedium)
+            // 2列×5行紧凑均衡器滑块矩阵：兼顾手机窄屏手指操控精度与总高度控制
+            for (rowIdx in 0 until 5) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    for (colIdx in 0 until 2) {
+                        val bandIdx = rowIdx * 2 + colIdx
+                        val db = draftBands10[bandIdx]
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(freqLabels10[bandIdx], style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = String.format(Locale.ROOT, "%+.1f dB", db),
+                                    style = MonoMetricStyle,
+                                    color = if (draggingBandIdx == bandIdx) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
+                            Slider(
+                                value = db,
+                                onValueChange = { newVal ->
+                                    draggingBandIdx = bandIdx
+                                    val snapped = (newVal * 2f).roundToInt() / 2f
+                                    draftBands10[bandIdx] = snapped.coerceIn(-12f, 12f)
+                                    val preview10 = draftBands10.toList()
+                                    onPreviewAudioFx(
+                                        settings.copy(
+                                            eqEnabled = true,
+                                            eqPreset = EqPreset.CUSTOM,
+                                            customBands10Db = preview10,
+                                            customBandsDb = toFiveBandFallback(preview10),
+                                            abBypassPreview = false,
+                                            activeSavedProfileId = null
+                                        )
+                                    )
+                                },
+                                onValueChangeFinished = {
+                                    draggingBandIdx = -1
+                                    val committed10 = draftBands10.toList()
+                                    val committed5 = toFiveBandFallback(committed10)
+                                    onUpdateAudioFx { cur ->
+                                        cur.copy(
+                                            eqEnabled = true,
+                                            eqPreset = EqPreset.CUSTOM,
+                                            customBands10Db = committed10,
+                                            customBandsDb = committed5,
+                                            abBypassPreview = false,
+                                            activeSavedProfileId = null
+                                        )
+                                    }
+                                },
+                                valueRange = -12f..12f
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Text("声场平衡、前级动态与硬件增强", style = MaterialTheme.typography.titleSmall)
+
+            // 前级增益 Pre-Amp + 防削波限幅器
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("前级增益 (Pre-Amp)", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = String.format(Locale.ROOT, "%+.1f dB", draftPreAmpDb),
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = draftPreAmpDb,
+                onValueChange = { v ->
+                    isDraggingPreAmp = true
+                    draftPreAmpDb = (v * 2f).roundToInt() / 2f
+                    onPreviewAudioFx(settings.copy(preAmpDb = draftPreAmpDb, abBypassPreview = false))
+                },
+                onValueChangeFinished = {
+                    isDraggingPreAmp = false
+                    val committed = draftPreAmpDb
+                    onUpdateAudioFx { it.copy(preAmpDb = committed, abBypassPreview = false, activeSavedProfileId = null) }
+                },
+                valueRange = -12f..6f
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("防削波硬件限幅器 (Limiter)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "在低频大幅增益时压制 -0.8 dBFS 以上峰值，消除数字削波破音",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.limiterEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(limiterEnabled = enabled, abBypassPreview = false) }
+                    }
+                )
+            }
+
+            // 左右声道平衡
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("左右声道平衡 (L/R Balance)", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = when {
+                            abs(draftBalanceDb) < 0.1f -> "居中平衡"
+                            draftBalanceDb < 0f -> String.format(Locale.ROOT, "偏左 %.1f dB", -draftBalanceDb)
+                            else -> String.format(Locale.ROOT, "偏右 %.1f dB", draftBalanceDb)
+                        },
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (abs(draftBalanceDb) >= 0.1f) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                draftBalanceDb = 0f
+                                onUpdateAudioFx { it.copy(channelBalanceDb = 0f, abBypassPreview = false) }
+                            },
+                            label = { Text("居中") }
+                        )
+                    }
+                }
+            }
+            Slider(
+                value = draftBalanceDb,
+                onValueChange = { v ->
+                    isDraggingBalance = true
+                    draftBalanceDb = (v * 2f).roundToInt() / 2f
+                    onPreviewAudioFx(settings.copy(channelBalanceDb = draftBalanceDb, abBypassPreview = false))
+                },
+                onValueChangeFinished = {
+                    isDraggingBalance = false
+                    val committed = draftBalanceDb
+                    onUpdateAudioFx { it.copy(channelBalanceDb = committed, abBypassPreview = false, activeSavedProfileId = null) }
+                },
+                valueRange = -6f..6f
+            )
+
+            // 3段多段动态压缩 MBC
+            Text("多段动态压缩增强 (3-Band MBC)", style = MaterialTheme.typography.bodyMedium)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DynamicContourMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.dynamicMode == mode,
+                        onClick = {
+                            onUpdateAudioFx { it.copy(dynamicMode = mode, abBypassPreview = false, activeSavedProfileId = null) }
+                        },
+                        label = { Text(mode.label) }
+                    )
+                }
+            }
+            Text(
+                text = settings.dynamicMode.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // 硬件重低音增强 BassBoost
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("响度增强 (LoudnessEnhancer)", style = MaterialTheme.typography.bodyLarge)
+                    Text("重低音增强 (BassBoost)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "低音强化：${draftBassStrength.roundToInt()} / 1000‰",
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.bassBoostEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(bassBoostEnabled = enabled, abBypassPreview = false) }
+                    }
+                )
+            }
+            if (settings.bassBoostEnabled) {
+                Slider(
+                    value = draftBassStrength,
+                    onValueChange = { v ->
+                        isDraggingBassBoost = true
+                        draftBassStrength = v
+                        onPreviewAudioFx(settings.copy(bassBoostStrength = v.roundToInt(), abBypassPreview = false))
+                    },
+                    onValueChangeFinished = {
+                        isDraggingBassBoost = false
+                        val committed = draftBassStrength.roundToInt()
+                        onUpdateAudioFx { it.copy(bassBoostStrength = committed, abBypassPreview = false) }
+                    },
+                    valueRange = 0f..1000f
+                )
+            }
+
+            // 响度增强 LoudnessEnhancer
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("响度增强 (LoudnessEnhancer)", style = MaterialTheme.typography.bodyMedium)
                     Text(
                         text = String.format(Locale.ROOT, "增益补偿：+%.1f dB", draftLoudnessMb / 100f),
                         style = MonoMetricStyle,
@@ -340,7 +717,9 @@ private fun AudioFxAndSpatializerCard(
                 }
                 Switch(
                     checked = settings.loudnessEnabled,
-                    onCheckedChange = { enabled -> onUpdateAudioFx { it.copy(loudnessEnabled = enabled) } }
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(loudnessEnabled = enabled, abBypassPreview = false) }
+                    }
                 )
             }
             if (settings.loudnessEnabled) {
@@ -349,40 +728,469 @@ private fun AudioFxAndSpatializerCard(
                     onValueChange = { v ->
                         isDraggingLoudness = true
                         draftLoudnessMb = v
-                        onPreviewAudioFx(settings.copy(loudnessGainMb = v.roundToInt()))
+                        onPreviewAudioFx(settings.copy(loudnessGainMb = v.roundToInt(), abBypassPreview = false))
                     },
                     onValueChangeFinished = {
                         isDraggingLoudness = false
                         val finalMb = draftLoudnessMb.roundToInt()
-                        onUpdateAudioFx { it.copy(loudnessGainMb = finalMb) }
+                        onUpdateAudioFx { it.copy(loudnessGainMb = finalMb, abBypassPreview = false) }
                     },
                     valueRange = 0f..1500f
                 )
             }
-
-            HorizontalDivider()
-
-            val sp = snapshot.spatializerStatus
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SpatialAudio,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary
-                )
-                Text("系统空间音频状态 (Spatializer)", style = MaterialTheme.typography.titleSmall)
-            }
-            Text(
-                text = "支持等级：${sp.immersiveLevelLabel}\n" +
-                    "当前可用：${if (sp.isAvailable) "是" else "否"}  •  已启用：${if (sp.isEnabled) "是" else "否"}\n" +
-                    "头部追踪可用：${if (sp.isHeadTrackerAvailable) "支持" else "不支持/未连接"}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
+
+    if (showSaveProfileDialog) {
+        SaveEqProfileDialog(
+            defaultName = if (settings.eqPreset != EqPreset.CUSTOM) {
+                "${settings.eqPreset.label} 微调"
+            } else {
+                "我的调音 ${settings.savedProfiles.size + 1}"
+            },
+            onDismiss = { showSaveProfileDialog = false },
+            onConfirm = { name ->
+                val profileId = "eq_${System.currentTimeMillis()}"
+                val snapshot10 = draftBands10.toList()
+                val newProfile = SavedEqProfile(
+                    id = profileId,
+                    name = name,
+                    bands10Db = snapshot10,
+                    preAmpDb = draftPreAmpDb,
+                    channelBalanceDb = draftBalanceDb,
+                    bassBoostEnabled = settings.bassBoostEnabled,
+                    bassBoostStrength = draftBassStrength.roundToInt(),
+                    loudnessEnabled = settings.loudnessEnabled,
+                    loudnessGainMb = draftLoudnessMb.roundToInt(),
+                    dynamicMode = settings.dynamicMode,
+                    limiterEnabled = settings.limiterEnabled
+                )
+                onUpdateAudioFx { cur ->
+                    cur.copy(
+                        savedProfiles = cur.savedProfiles + newProfile,
+                        activeSavedProfileId = profileId
+                    )
+                }
+                showSaveProfileDialog = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpatialAudioAndHeadTrackingCard(
+    diagnostics: SpatializerDiagnosticReport,
+    toneState: TestToneState,
+    onStartTestTone: (TestSignalType, Int, Int, Float) -> Unit,
+    onStopTestTone: () -> Unit,
+    onRefreshSpatializer: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit
+) {
+    val isSpatialPlaying = toneState.isPlaying && toneState.signalType.isSpatialTest
+    val spatialTests = remember { TestSignalType.entries.filter { it.isSpatialTest } }
+    var selectedSpatial by remember {
+        mutableStateOf(
+            if (toneState.signalType.isSpatialTest) toneState.signalType
+            else TestSignalType.SPATIAL_360_ORBIT
+        )
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SpatialAudio,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    Text("空间音频与头部追踪测试", style = MaterialTheme.typography.titleMedium)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onRefreshSpatializer) {
+                        Text("重检链路", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = onOpenBluetoothSettings) {
+                        Text("蓝牙设置", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            // 空间音频与头部追踪硬件能力矩阵
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SpatialDiagChip("等级: ${diagnostics.immersiveLevelLabel}", active = diagnostics.isSupported)
+                SpatialDiagChip(
+                    if (diagnostics.isEnabled) "空间音频: 已启用" else if (diagnostics.isAvailable) "空间音频: 可用但未开" else "空间音频: 不可用",
+                    active = diagnostics.isEnabled
+                )
+                SpatialDiagChip(
+                    if (diagnostics.isHeadTrackerAvailable) "头部追踪: 已就绪" else "头部追踪: 不支持/未连接",
+                    active = diagnostics.isHeadTrackerAvailable
+                )
+                SpatialDiagChip("5.1 电影流", active = diagnostics.canSpatializeMovie51)
+                SpatialDiagChip("5.1 音乐流", active = diagnostics.canSpatializeMusic51)
+                SpatialDiagChip("7.1 环绕", active = diagnostics.canSpatializeMovie71)
+            }
+            if (diagnostics.supportedChannelMasks.isNotEmpty()) {
+                Text(
+                    text = "支持声道掩码：${diagnostics.supportedChannelMasks.joinToString(" · ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // 360° 空间声场方位雷达图
+            Surface(
+                color = Color(0xFF0B1622),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(168.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isSpatialPlaying) toneState.spatialActiveLabel else "360° 空间声场定位雷达",
+                            style = MonoMetricStyle,
+                            color = if (isSpatialPlaying) Color(0xFF2DD4BF) else Color(0xFF7DD3FC),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                !isSpatialPlaying -> "待机"
+                                toneState.spatialHardwareActive -> "5.1 硬件激活"
+                                else -> "双耳模拟"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (toneState.spatialHardwareActive) Color(0xFF4ADE80) else Color(0xFFF59E0B)
+                        )
+                    }
+
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            val maxR = (minOf(size.width, size.height) * 0.44f).coerceAtLeast(16f)
+                            val gridColor = Color(0xFF1E3A52)
+                            drawCircle(gridColor, radius = maxR, center = Offset(cx, cy), style = Stroke(1.2.dp.toPx()))
+                            drawCircle(gridColor.copy(alpha = 0.6f), radius = maxR * 0.55f, center = Offset(cx, cy), style = Stroke(1.dp.toPx()))
+                            drawLine(gridColor, Offset(cx - maxR, cy), Offset(cx + maxR, cy), strokeWidth = 1.dp.toPx())
+                            drawLine(gridColor, Offset(cx, cy - maxR), Offset(cx, cy + maxR), strokeWidth = 1.dp.toPx())
+
+                            // 5.1 虚拟扬声器方位点（FC 0°, FR +30°, RR +125°, RL -125°, FL -30°）
+                            val speakers = listOf(0f, 30f, 125f, 235f, 330f)
+                            speakers.forEach { spDeg ->
+                                val rad = (spDeg - 90f) * (PI / 180.0)
+                                val sx = cx + (maxR * 0.92f * cos(rad)).toFloat()
+                                val sy = cy + (maxR * 0.92f * sin(rad)).toFloat()
+                                drawCircle(
+                                    color = Color(0xFF38BDF8).copy(alpha = 0.45f),
+                                    radius = 3.5.dp.toPx(),
+                                    center = Offset(sx, sy)
+                                )
+                            }
+
+                            // 听音者头部中心标识
+                            drawCircle(Color(0xFF94A3B8), radius = 5.dp.toPx(), center = Offset(cx, cy))
+
+                            if (isSpatialPlaying) {
+                                val targetRad = (toneState.spatialAzimuthDeg - 90f) * (PI / 180.0)
+                                val tx = cx + (maxR * 0.84f * cos(targetRad)).toFloat()
+                                val ty = cy + (maxR * 0.84f * sin(targetRad)).toFloat()
+                                drawLine(
+                                    color = Color(0xFF22D3EE).copy(alpha = 0.55f),
+                                    start = Offset(cx, cy),
+                                    end = Offset(tx, ty),
+                                    strokeWidth = 2.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(
+                                    color = Color(0xFF22D3EE).copy(alpha = 0.30f),
+                                    radius = 12.dp.toPx(),
+                                    center = Offset(tx, ty)
+                                )
+                                drawCircle(
+                                    color = Color(0xFF2DD4BF),
+                                    radius = 6.dp.toPx(),
+                                    center = Offset(tx, ty)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                spatialTests.forEach { sig ->
+                    FilterChip(
+                        selected = selectedSpatial == sig,
+                        onClick = {
+                            selectedSpatial = sig
+                            if (toneState.isPlaying) {
+                                onStartTestTone(sig, 48_000, 16, toneState.gain)
+                            }
+                        },
+                        label = { Text(sig.label) }
+                    )
+                }
+            }
+            Text(
+                text = selectedSpatial.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isSpatialPlaying) {
+                    Button(
+                        onClick = { onStartTestTone(selectedSpatial, 48_000, 16, toneState.gain) }
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("开始空间音频/头部追踪测试", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Button(
+                        onClick = onStopTestTone,
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("停止空间测试", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "头部追踪实测步骤：\n" +
+                        "1. 在系统「蓝牙详情」确认已打开耳机的「空间音频」和「头部追踪」开关；\n" +
+                        "2. 点击「头部追踪固定锚点」并开始测试，观察上方芯片显示「5.1 硬件激活」与「头部追踪: 已就绪」；\n" +
+                        "3. 保持手机正面朝向静止，缓慢向左/右转头 45°：若声音始终锁定在手机屏幕正前方不随头转动，说明头部追踪完全正常。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpatialDiagChip(text: String, active: Boolean) {
+    Surface(
+        color = if (active) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        shape = RoundedCornerShape(999.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) {
+                MaterialTheme.colorScheme.onTertiaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun EqResponseCurveCanvas(
+    bands10Db: List<Float>,
+    preAmpDb: Float,
+    activeBandIdx: Int,
+    isActive: Boolean
+) {
+    val lineColor = if (isActive) Color(0xFF22D3EE) else Color(0xFF64748B)
+    val fillBrush = remember(isActive) {
+        Brush.verticalGradient(
+            0f to lineColor.copy(alpha = if (isActive) 0.36f else 0.14f),
+            0.5f to lineColor.copy(alpha = if (isActive) 0.12f else 0.04f),
+            1f to lineColor.copy(alpha = if (isActive) 0.32f else 0.12f)
+        )
+    }
+
+    Surface(
+        color = Color(0xFF0B1622),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(142.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isActive) "频响曲线 (EQ + PreAmp)" else "BYPASS 原声直通中",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isActive) Color(0xFF7DD3FC) else Color(0xFFF59E0B)
+                )
+                Text(
+                    text = String.format(Locale.ROOT, "Pre %+.1f dB | ±12 dB", preAmpDb),
+                    style = MonoMetricStyle,
+                    color = Color(0xFF94A3B8)
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                val midY = size.height / 2f
+                val gridStroke = 1.dp.toPx()
+                val gridColor = Color(0xFF1E3A52)
+                drawLine(gridColor, Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), strokeWidth = gridStroke)
+                drawLine(Color(0xFF335B7D), Offset(0f, midY), Offset(size.width, midY), strokeWidth = gridStroke * 1.4f)
+                drawLine(gridColor, Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), strokeWidth = gridStroke)
+
+                val count = 10
+                val stepX = size.width / (count - 1)
+                for (i in 0 until count) {
+                    val gx = i * stepX
+                    drawLine(gridColor.copy(alpha = 0.5f), Offset(gx, 0f), Offset(gx, size.height), strokeWidth = gridStroke)
+                }
+
+                fun dbToY(db: Float): Float {
+                    val effective = (db + preAmpDb * 0.5f).coerceIn(-12f, 12f)
+                    return midY - (effective / 12f) * (size.height * 0.44f)
+                }
+
+                val curvePath = Path()
+                val areaPath = Path()
+                val pts = List(count) { i ->
+                    Offset(i * stepX, dbToY(bands10Db.getOrElse(i) { 0f }))
+                }
+
+                curvePath.moveTo(pts.first().x, pts.first().y)
+                areaPath.moveTo(pts.first().x, midY)
+                areaPath.lineTo(pts.first().x, pts.first().y)
+                for (i in 1 until pts.size) {
+                    val p0 = pts[i - 1]
+                    val p1 = pts[i]
+                    val cx = (p0.x + p1.x) * 0.5f
+                    curvePath.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                    areaPath.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                }
+                areaPath.lineTo(pts.last().x, midY)
+                areaPath.close()
+
+                drawPath(areaPath, brush = fillBrush)
+                drawPath(
+                    curvePath,
+                    color = lineColor,
+                    style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                val nodeR = 3.5.dp.toPx()
+                val activeR = 5.5.dp.toPx()
+                pts.forEachIndexed { idx, pt ->
+                    val isDragging = idx == activeBandIdx
+                    drawCircle(
+                        color = if (isDragging) Color(0xFFFDE68A) else lineColor,
+                        radius = if (isDragging) activeR else nodeR,
+                        center = pt
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                listOf("31Hz", "125", "500", "2k", "8k", "16k").forEach { lbl ->
+                    Text(lbl, style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveEqProfileDialog(
+    defaultName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var profileName by remember { mutableStateOf(defaultName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("保存为我的调音方案") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("将保存当前 10 段 EQ、前级增益、左右声道平衡、动态压缩与低音/响度配置：", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = profileName,
+                    onValueChange = { profileName = it },
+                    label = { Text("方案名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(profileName.trim().ifBlank { defaultName }) }
+            ) {
+                Text("保存方案")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -449,12 +1257,12 @@ private fun TestToneGeneratorCard(
                 }
             }
 
-            Text("测试信号与声道", style = MaterialTheme.typography.labelMedium)
+            Text("测试信号与声道（立体声与基础测试）", style = MaterialTheme.typography.labelMedium)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                TestSignalType.entries.forEach { sig ->
+                TestSignalType.entries.filterNot { it.isSpatialTest }.forEach { sig ->
                     FilterChip(
                         selected = selectedType == sig,
                         onClick = {

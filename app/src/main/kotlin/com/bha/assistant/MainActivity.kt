@@ -276,6 +276,7 @@ private fun BluetoothHeadsetAssistantRoot(
     val audioFxSettings by viewModel.audioFxSettings.collectAsStateWithLifecycle()
     val audioFxError by viewModel.audioFxError.collectAsStateWithLifecycle()
     val testToneState by viewModel.testToneState.collectAsStateWithLifecycle()
+    val spatializerDiagnostics by viewModel.spatializerDiagnostics.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
@@ -469,14 +470,26 @@ private fun BluetoothHeadsetAssistantRoot(
                     onDuplicateModule = { viewModel.duplicateVisualizerModule(it) },
                     onRemoveModule = { viewModel.removeVisualizerModule(it) },
                     onMoveModule = { id, delta -> viewModel.moveVisualizerModule(id, delta) },
+                    onReorderModule = { fromId, toId -> viewModel.reorderVisualizerModule(fromId, toId) },
                     onUpdateModule = { id, transform -> viewModel.updateVisualizerModule(id, transform) },
+                    onToggleStudioMinimalMode = { viewModel.toggleStudioMinimalMode() },
+                    onToggleCompactMultiColumn = { viewModel.toggleCompactMultiColumn() },
+                    onUpdateSamplingConfig = { fps, widgetHz, capSize, srOverride ->
+                        viewModel.updateSamplingAndFpsSettings(fps, widgetHz, capSize, srOverride)
+                    },
                     onUpdateDesktopWidgetStyle = { style, palette, refreshMode, minimalMode, opacityPercent ->
                         viewModel.updateDesktopWidgetStyle(style, palette, refreshMode, minimalMode, opacityPercent)
                     },
                     onCycleStudioFps = {
-                        val modes = StudioFpsMode.entries
-                        val nextIdx = (modes.indexOf(visualizerConfig.studioFpsMode) + 1) % modes.size
-                        viewModel.updateVisualizerRefreshSettings(studioFpsMode = modes[nextIdx])
+                        val nextFps = when {
+                            visualizerConfig.studioCustomFps < 60 -> 60
+                            visualizerConfig.studioCustomFps < 90 -> 90
+                            visualizerConfig.studioCustomFps < 120 -> 120
+                            visualizerConfig.studioCustomFps < 144 -> 144
+                            visualizerConfig.studioCustomFps < 240 -> 240
+                            else -> 30
+                        }
+                        viewModel.updateSamplingAndFpsSettings(studioCustomFps = nextFps)
                     }
                 )
                 MainTab.AUDIO_LAB -> AudioLabScreen(
@@ -484,6 +497,7 @@ private fun BluetoothHeadsetAssistantRoot(
                     audioFxSettings = audioFxSettings,
                     audioFxError = audioFxError,
                     testToneState = testToneState,
+                    spatializerDiagnostics = spatializerDiagnostics,
                     onPreviewAudioFx = { viewModel.previewAudioFxSettings(it) },
                     onUpdateAudioFx = { viewModel.updateAudioFxSettings(it) },
                     onStartTestTone = { type, sr, bits, gain ->
@@ -492,7 +506,9 @@ private fun BluetoothHeadsetAssistantRoot(
                     onUpdateTestToneGain = { viewModel.updateTestToneGain(it) },
                     onStopTestTone = { viewModel.stopTestTone() },
                     onPlayCalibrationBeep = { viewModel.playCalibrationBeep() },
-                    onRefreshProbe = { viewModel.refreshNow() }
+                    onRefreshProbe = { viewModel.refreshNow() },
+                    onRefreshSpatializer = { viewModel.refreshSpatializerDiagnostics() },
+                    onOpenBluetoothSettings = onOpenBluetoothSettings
                 )
                 MainTab.RULES -> RulesScreen(
                     snapshot = snapshot,

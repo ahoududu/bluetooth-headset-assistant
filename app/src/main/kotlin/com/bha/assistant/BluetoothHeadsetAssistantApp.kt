@@ -34,7 +34,7 @@ class BluetoothHeadsetAssistantApp : Application() {
         super.onCreate()
         settingsRepository = SettingsRepository(this)
         audioFxManager = AudioFxManager(this)
-        testToneGenerator = TestToneGenerator()
+        testToneGenerator = TestToneGenerator(this)
         bluetoothRepository = BluetoothCodecRepository(this, settingsRepository, audioFxManager)
 
         appScope.launch {

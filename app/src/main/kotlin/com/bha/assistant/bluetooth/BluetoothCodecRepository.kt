@@ -1121,7 +1121,9 @@ class BluetoothCodecRepository(
                     cur.copy(
                         eqEnabled = rule.eqPreset != null || cur.eqEnabled,
                         eqPreset = nextEq,
-                        loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled
+                        loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
+                        abBypassPreview = false,
+                        activeSavedProfileId = null
                     )
                 }
                 audioFxManager?.applySettings(updatedFx)
