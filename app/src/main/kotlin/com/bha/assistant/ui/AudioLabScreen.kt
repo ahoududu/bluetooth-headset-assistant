@@ -1,7 +1,10 @@
 package com.bha.assistant.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -55,6 +58,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -67,9 +71,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bha.assistant.audio.AudioFxManager
 import com.bha.assistant.audio.SpatializerDiagnosticReport
 import com.bha.assistant.audio.TestSignalType
@@ -212,6 +219,8 @@ private fun AudioFxAndSpatializerCard(
         "31 Hz", "62 Hz", "125 Hz", "250 Hz", "500 Hz",
         "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"
     )
+    val shortFreqLabels10 = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
+    val latestSettings by rememberUpdatedState(settings)
     var draggingBandIdx by remember { mutableIntStateOf(-1) }
     val draftBands10 = remember { mutableStateListOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f) }
     LaunchedEffect(activeBands10, draggingBandIdx) {
@@ -471,44 +480,83 @@ private fun AudioFxAndSpatializerCard(
 
             HorizontalDivider()
 
-            Text("10 段图形均衡器 (31 Hz – 16 kHz)", style = MaterialTheme.typography.labelMedium)
-            // 2列×5行紧凑均衡器滑块矩阵：兼顾手机窄屏手指操控精度与总高度控制
-            for (rowIdx in 0 until 5) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("10 段图形均衡器 (31 Hz – 16 kHz)", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = if (draggingBandIdx in 0 until 10) {
+                        String.format(
+                            Locale.ROOT,
+                            "%s · %+.1f dB",
+                            freqLabels10[draggingBandIdx],
+                            draftBands10[draggingBandIdx]
+                        )
+                    } else {
+                        "上下拖动 / 双击归零"
+                    },
+                    style = MonoMetricStyle.copy(fontSize = 11.sp),
+                    color = if (draggingBandIdx in 0 until 10) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
+            // 单行横排十段垂直推子控制台：对齐硬件 / Foobar 均衡器手感，兼顾窄屏全览与空间紧凑度
+            Surface(
+                color = Color(0xFF0D151B),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    for (colIdx in 0 until 2) {
-                        val bandIdx = rowIdx * 2 + colIdx
+                    for (bandIdx in 0 until 10) {
                         val db = draftBands10[bandIdx]
+                        val isActiveBand = draggingBandIdx == bandIdx
+                        val dbLabel = when {
+                            abs(db) < 0.05f -> "0"
+                            abs(db - db.roundToInt()) < 0.05f -> String.format(Locale.ROOT, "%+d", db.roundToInt())
+                            else -> String.format(Locale.ROOT, "%+.1f", db)
+                        }
+                        val labelColor = when {
+                            isActiveBand -> Color(0xFF38BDF8)
+                            db > 0.05f -> Color(0xFF5EEAD4)
+                            db < -0.05f -> Color(0xFFFBBF24)
+                            else -> Color(0xFF7D93A3)
+                        }
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(freqLabels10[bandIdx], style = MaterialTheme.typography.labelSmall)
-                                Text(
-                                    text = String.format(Locale.ROOT, "%+.1f dB", db),
-                                    style = MonoMetricStyle,
-                                    color = if (draggingBandIdx == bandIdx) {
-                                        MaterialTheme.colorScheme.tertiary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    }
-                                )
-                            }
-                            Slider(
-                                value = db,
-                                onValueChange = { newVal ->
+                            Text(
+                                text = dbLabel,
+                                color = labelColor,
+                                fontSize = 9.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = if (isActiveBand || abs(db) >= 0.1f) FontWeight.Bold else FontWeight.Medium,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            VerticalEqFader(
+                                dbValue = db,
+                                isDragging = isActiveBand,
+                                onLiveChange = { snappedDb ->
                                     draggingBandIdx = bandIdx
-                                    val snapped = (newVal * 2f).roundToInt() / 2f
-                                    draftBands10[bandIdx] = snapped.coerceIn(-12f, 12f)
+                                    draftBands10[bandIdx] = snappedDb
                                     val preview10 = draftBands10.toList()
                                     onPreviewAudioFx(
-                                        settings.copy(
+                                        latestSettings.copy(
                                             eqEnabled = true,
                                             eqPreset = EqPreset.CUSTOM,
                                             customBands10Db = preview10,
@@ -518,7 +566,10 @@ private fun AudioFxAndSpatializerCard(
                                         )
                                     )
                                 },
-                                onValueChangeFinished = {
+                                onCommit = { finalDbOrNull ->
+                                    if (finalDbOrNull != null) {
+                                        draftBands10[bandIdx] = finalDbOrNull
+                                    }
                                     draggingBandIdx = -1
                                     val committed10 = draftBands10.toList()
                                     val committed5 = toFiveBandFallback(committed10)
@@ -533,7 +584,19 @@ private fun AudioFxAndSpatializerCard(
                                         )
                                     }
                                 },
-                                valueRange = -12f..12f
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(166.dp)
+                            )
+                            Text(
+                                text = shortFreqLabels10[bandIdx],
+                                color = if (isActiveBand) Color(0xFFE0F2FE) else Color(0xFF94A3B8),
+                                fontSize = 9.5.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = if (isActiveBand) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -1502,6 +1565,133 @@ private fun AvSyncCalibrationCard(
                 value = audioLatencyOffsetMs,
                 onValueChange = { audioLatencyOffsetMs = (it / 5f).roundToInt() * 5f },
                 valueRange = 0f..400f
+            )
+        }
+    }
+}
+
+@Composable
+private fun VerticalEqFader(
+    dbValue: Float,
+    isDragging: Boolean,
+    onLiveChange: (Float) -> Unit,
+    onCommit: (Float?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnLiveChange by rememberUpdatedState(onLiveChange)
+    val latestOnCommit by rememberUpdatedState(onCommit)
+
+    fun mapYToSnappedDb(yPx: Float, heightPx: Int, padPx: Float): Float {
+        val usable = (heightPx - 2f * padPx).coerceAtLeast(1f)
+        val norm = ((yPx - padPx) / usable).coerceIn(0f, 1f)
+        val raw = 12f - norm * 24f
+        val snapped = (raw * 2f).roundToInt() / 2f
+        return snapped.coerceIn(-12f, 12f)
+    }
+
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                val padPx = 10.dp.toPx()
+                detectTapGestures(
+                    onTap = { offset ->
+                        latestOnCommit(mapYToSnappedDb(offset.y, size.height, padPx))
+                    },
+                    onDoubleTap = {
+                        latestOnCommit(0f)
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                val padPx = 10.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        latestOnLiveChange(mapYToSnappedDb(offset.y, size.height, padPx))
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        latestOnLiveChange(mapYToSnappedDb(change.position.y, size.height, padPx))
+                    },
+                    onDragEnd = { latestOnCommit(null) },
+                    onDragCancel = { latestOnCommit(null) }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val padPx = 10.dp.toPx()
+            val usableH = (size.height - 2f * padPx).coerceAtLeast(1f)
+            val centerX = size.width / 2f
+            val centerY = padPx + usableH * 0.5f
+
+            // +12 / +6 / 0 / -6 / -12 dB 横向刻度参考线
+            val tickFractions = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+            for (frac in tickFractions) {
+                val y = padPx + usableH * frac
+                val isZero = frac == 0.5f
+                drawLine(
+                    color = if (isZero) Color(0xFF475569) else Color(0xFF1E293B),
+                    start = Offset(2.dp.toPx(), y),
+                    end = Offset(size.width - 2.dp.toPx(), y),
+                    strokeWidth = if (isZero) 1.4.dp.toPx() else 0.8.dp.toPx()
+                )
+            }
+
+            // 推子轨道底槽
+            val railW = 4.dp.toPx()
+            drawRoundRect(
+                color = Color(0xFF1E2C38),
+                topLeft = Offset(centerX - railW / 2f, padPx),
+                size = Size(railW, usableH),
+                cornerRadius = CornerRadius(railW / 2f, railW / 2f)
+            )
+
+            val clampedDb = dbValue.coerceIn(-12f, 12f)
+            val thumbFrac = (12f - clampedDb) / 24f
+            val thumbY = padPx + thumbFrac * usableH
+
+            // 从 0 dB 中线向当前推子位置填充高亮能量柱
+            if (abs(clampedDb) >= 0.1f) {
+                val topY = minOf(centerY, thumbY)
+                val barH = abs(thumbY - centerY).coerceAtLeast(2.dp.toPx())
+                val fillW = 5.dp.toPx()
+                val fillColor = if (clampedDb > 0f) Color(0xFF38BDF8) else Color(0xFFF59E0B)
+                drawRoundRect(
+                    color = fillColor.copy(alpha = if (isDragging) 0.95f else 0.82f),
+                    topLeft = Offset(centerX - fillW / 2f, topY),
+                    size = Size(fillW, barH),
+                    cornerRadius = CornerRadius(fillW / 2f, fillW / 2f)
+                )
+            }
+
+            // 硬件风推子帽
+            val capW = (size.width * 0.70f).coerceIn(14.dp.toPx(), 24.dp.toPx())
+            val capH = 10.dp.toPx()
+            if (isDragging) {
+                drawRoundRect(
+                    color = Color(0xFF38BDF8).copy(alpha = 0.28f),
+                    topLeft = Offset(centerX - capW / 2f - 2.dp.toPx(), thumbY - capH / 2f - 2.dp.toPx()),
+                    size = Size(capW + 4.dp.toPx(), capH + 4.dp.toPx()),
+                    cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                )
+            }
+            val capColor = when {
+                isDragging -> Color(0xFFE0F2FE)
+                clampedDb > 0.05f -> Color(0xFFBAE6FD)
+                clampedDb < -0.05f -> Color(0xFFFDE68A)
+                else -> Color(0xFFCBD5E1)
+            }
+            drawRoundRect(
+                color = capColor,
+                topLeft = Offset(centerX - capW / 2f, thumbY - capH / 2f),
+                size = Size(capW, capH),
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawLine(
+                color = Color(0xFF0F172A),
+                start = Offset(centerX - capW * 0.30f, thumbY),
+                end = Offset(centerX + capW * 0.30f, thumbY),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round
             )
         }
     }
