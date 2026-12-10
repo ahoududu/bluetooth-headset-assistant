@@ -21,6 +21,10 @@
 | :---: | :---: | :---: |
 | <img src="./docs/screenshots/phone/03-audio-lab.png" width="240" alt="手机端调音与自测" /> | <img src="./docs/screenshots/phone/04-rules.png" width="240" alt="手机端自动规则" /> | <img src="./docs/screenshots/phone/05-settings.png" width="240" alt="手机端设置与诊断" /> |
 
+| 桌面多实例透明小组件与组合控制台（遥测 + 信息/快切组合台 + 流光粒子频谱 + 瀑布热力图） |
+| :---: |
+| <img src="./docs/screenshots/phone/06-desktop-widgets.png" width="280" alt="小米 15 桌面多实例透明小组件实况" /> |
+
 ### 平板端（Xiaomi Pad 大屏双栏）
 
 | 状态与切换（双栏控制台 / SRC 源码匹配） | Foobar 可视化工作台（14 款模块 / 20–240 FPS） |
