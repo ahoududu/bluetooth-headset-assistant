@@ -1,5 +1,6 @@
 package com.bha.assistant.ui
 
+import android.os.Build
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -247,7 +248,7 @@ fun DashboardScreen(
                         StatusActionCard(
                             icon = Icons.Rounded.WarningAmber,
                             title = "当前系统限制了编码接口",
-                            description = "该设备 ROM 屏蔽了 BluetoothA2dp.getCodecStatus 反射入口，无法读写蓝牙编码器参数。",
+                            description = "该设备系统限制或不支持 BluetoothA2dp 编解码器反射接口，无法读写蓝牙编码器参数。",
                             actionLabel = "重试检测",
                             isWarning = true,
                             onAction = onRefresh
@@ -339,9 +340,12 @@ private fun ConnectedLeftStatusColumn(
             onSelect = onSelectActiveDevice
         )
     }
-    if (device != null && (!device.isCdmAssociated ||
-            snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
-            snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED)
+    val cdmRequired = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    if (device != null && (
+            (cdmRequired && !device.isCdmAssociated) ||
+                snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED ||
+                snapshot.lastError == CodecError.DEVICE_NOT_ASSOCIATED
+            )
     ) {
         CdmAuthCard(onRequestCdmAssociation)
     }
@@ -604,24 +608,30 @@ private fun DeviceAndCodecTelemetryCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = false
                     )
+                    val cdmNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    val cdmBadgeText = when {
+                        device.isCdmAssociated -> "已伴侣授权"
+                        cdmNeeded -> "未伴侣授权"
+                        else -> "免伴侣授权"
+                    }
                     Surface(
-                        color = if (device.isCdmAssociated) {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.errorContainer
+                        color = when {
+                            device.isCdmAssociated -> MaterialTheme.colorScheme.tertiaryContainer
+                            cdmNeeded -> MaterialTheme.colorScheme.errorContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
                         },
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
-                            text = if (device.isCdmAssociated) "已伴侣授权" else "未伴侣授权",
+                            text = cdmBadgeText,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.labelMedium,
                             softWrap = false,
                             maxLines = 1,
-                            color = if (device.isCdmAssociated) {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onErrorContainer
+                            color = when {
+                                device.isCdmAssociated -> MaterialTheme.colorScheme.onTertiaryContainer
+                                cdmNeeded -> MaterialTheme.colorScheme.onErrorContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                     }

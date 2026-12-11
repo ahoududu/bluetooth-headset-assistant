@@ -780,16 +780,18 @@ class BluetoothCodecRepository(
                     lastUpdatedAtMs = System.currentTimeMillis()
                 )
             }
-        } catch (_: NoSuchMethodError) {
+        } catch (err: NoSuchMethodError) {
             _snapshot.value = _snapshot.value.copy(
                 connectionState = ConnectionState.UNSUPPORTED,
                 lastError = CodecError.UNSUPPORTED
             )
-        } catch (_: NoSuchMethodException) {
+            _statusMessages.tryEmit("编码接口不兼容: ${err.localizedMessage ?: "NoSuchMethodError"}")
+        } catch (err: NoSuchMethodException) {
             _snapshot.value = _snapshot.value.copy(
                 connectionState = ConnectionState.UNSUPPORTED,
                 lastError = CodecError.UNSUPPORTED
             )
+            _statusMessages.tryEmit("未找到编码反射方法: ${err.localizedMessage ?: "NoSuchMethodException"}")
         } catch (t: Throwable) {
             _snapshot.value = _snapshot.value.copy(
                 lastError = CodecError.INVOCATION_FAILED,
@@ -939,17 +941,19 @@ class BluetoothCodecRepository(
                 _statusMessages.tryEmit("切换编码失败: ${ite.cause?.localizedMessage ?: "系统拒绝"}")
             }
             return false
-        } catch (_: NoSuchMethodError) {
+        } catch (err: NoSuchMethodError) {
             _snapshot.value = _snapshot.value.copy(
                 connectionState = ConnectionState.UNSUPPORTED,
                 lastError = CodecError.UNSUPPORTED
             )
+            _statusMessages.tryEmit("下发编码接口不兼容: ${err.localizedMessage ?: "NoSuchMethodError"}")
             return false
-        } catch (_: NoSuchMethodException) {
+        } catch (err: NoSuchMethodException) {
             _snapshot.value = _snapshot.value.copy(
                 connectionState = ConnectionState.UNSUPPORTED,
                 lastError = CodecError.UNSUPPORTED
             )
+            _statusMessages.tryEmit("未找到下发编码反射方法: ${err.localizedMessage ?: "NoSuchMethodException"}")
             return false
         } catch (t: Throwable) {
             _statusMessages.tryEmit("切换编码异常: ${t.localizedMessage ?: "未知异常"}")
@@ -1381,8 +1385,8 @@ class BluetoothCodecRepository(
 
     @SuppressLint("MissingPermission", "NewApi")
     private fun updateSnapshotFromStatus(device: BluetoothDevice, status: BluetoothCodecStatus) {
-        val selectableList = status.codecsSelectableCapabilities
-        val localList = status.codecsLocalCapabilities
+        val selectableList = BluetoothReflection.getCodecsSelectableCapabilities(status)
+        val localList = BluetoothReflection.getCodecsLocalCapabilities(status)
         val activeRaw = status.codecConfig
 
         selectableConfigsRaw = selectableList

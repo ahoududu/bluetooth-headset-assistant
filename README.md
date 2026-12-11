@@ -100,7 +100,8 @@
 
 ## 版本记录
 
-- **`v1.3.1`（当前）**：全项目代码逻辑深度审查与 17 项缺陷修复——系统性梳理并修复蓝牙全链路感知、AudioFX、音频捕获与测试音源、桌面小组件、Compose 状态对账及持久化容错问题：
+- **`v1.3.2`（当前）**：修复 Android 10–12（实测三星 `SM-T510` / Android 11）蓝牙编解码器读写误报受限的问题——因 `compileSdk = 36` 在 Android 13+ 将 `BluetoothCodecStatus.getCodecsSelectableCapabilities()` / `getCodecsLocalCapabilities()` 返回值由数组 `BluetoothCodecConfig[]` 升级为 `List`，直接属性访问在 Android 10–12 会触发 `NoSuchMethodError` 并被误判为「ROM 屏蔽了 `getCodecStatus` 反射入口」。本次通过 `BluetoothReflection` 反射兼容层按系统版本统一转换数组与列表，实测三星 Android 11 已正常识别并支持切换 `LDAC 96kHz / 32-bit / 990 kbps`；同时补充 `NoSuchMethodError/Exception` 具体提示，并在 Android 13 以下系统隐藏冗余的红色伴侣授权警示卡与角标（显示「免伴侣授权」）。
+- **`v1.3.1`**：全项目代码逻辑深度审查与 17 项缺陷修复——系统性梳理并修复蓝牙全链路感知、AudioFX、音频捕获与测试音源、桌面小组件、Compose 状态对账及持久化容错问题：
   - **蓝牙、后台服务与广播联动**：为 `BluetoothCodecRepository` 增补协程异常兜底与断开/关闭清理、`getProfileProxy` 失败状态重置、HFP 无关设备与重复断连过滤、`scheduleAutoSwitchForDevice` 延迟后重读最新规则（并与设备音量规则协同跳过防炸耳覆盖）、`AudioFlingerProbe` 主线程即时校验与读写退避；修复 `CodecAutoSwitchService` 空帧高占用自旋及刷新率配置字段同步、`ExternalCommandReceiver` 未匹配指定设备时中止规则与 EQ 预设联动。
   - **音频采集、音效与自测音源**：修复 `AudioSpectrumMonitor.computeWaveformSamples` 触发偏移导致波形截断、`AudioFxManager` 在关闭 EQ 状态下漏记受限状态、`TestToneGenerator` 回退释放与阻塞解除。
   - **桌面小组件与频谱渲染**：修复 `AudioVisualizerWidgetProvider` / `CompositeHubWidgetProvider` 多实例 `PendingIntent` 冲突与刷新并发锁（UI 刷新不重跑 IIR 平滑）、高刷粒子与 3D 山脊地形透明模式对齐、`SpectrogramCanvas` 位图生命周期释放、`WidgetConfigureActivity` 冷启动异步配置竞态与 `maxFreq` 下限一致性。

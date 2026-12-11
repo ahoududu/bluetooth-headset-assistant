@@ -42,6 +42,42 @@ object BluetoothReflection {
         return method.invoke(a2dp, device) as? BluetoothCodecStatus
     }
 
+    /**
+     * 兼容提取可选编解码器列表：
+     * Android 13 (API 33)+ 直接调用返回 List<BluetoothCodecConfig> 的公开 API；
+     * Android 10–12 (API 29–32) 返回的是 BluetoothCodecConfig[] 数组，直接调用会触发 NoSuchMethodError，须经反射兼容转换为 List。
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
+    fun getCodecsSelectableCapabilities(status: BluetoothCodecStatus): List<BluetoothCodecConfig> =
+        extractCodecConfigList(status, "getCodecsSelectableCapabilities") {
+            status.codecsSelectableCapabilities
+        }
+
+    /**
+     * 兼容提取本机支持编解码器列表（Android 10–12 返回数组，Android 13+ 返回 List）。
+     */
+    @SuppressLint("PrivateApi", "DiscouragedPrivateApi", "NewApi")
+    fun getCodecsLocalCapabilities(status: BluetoothCodecStatus): List<BluetoothCodecConfig> =
+        extractCodecConfigList(status, "getCodecsLocalCapabilities") {
+            status.codecsLocalCapabilities
+        }
+
+    private inline fun extractCodecConfigList(
+        status: BluetoothCodecStatus,
+        methodName: String,
+        modernCall: () -> List<BluetoothCodecConfig>
+    ): List<BluetoothCodecConfig> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return modernCall()
+        }
+        val raw = resolveMethod(status.javaClass, methodName).invoke(status) ?: return emptyList()
+        return when (raw) {
+            is List<*> -> raw.filterIsInstance<BluetoothCodecConfig>()
+            is Array<*> -> raw.filterIsInstance<BluetoothCodecConfig>()
+            else -> emptyList()
+        }
+    }
+
     @SuppressLint("DiscouragedPrivateApi", "NewApi")
     fun setCodecConfigPreference(
         a2dp: BluetoothA2dp?,
