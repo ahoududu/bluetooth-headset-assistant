@@ -25,7 +25,7 @@
 | :---: |
 | <img src="./docs/screenshots/phone/06-desktop-widgets.png" width="280" alt="小米 15 桌面多实例透明小组件实况" /> |
 
-### 平板端（Xiaomi Pad 大屏双栏）
+### 平板端（Xiaomi Pad / Samsung SM-T510 大屏横屏）
 
 | 状态与切换（双栏控制台 / SRC 源码匹配） | Foobar 可视化工作台（14 款模块 / 20–240 FPS） |
 | :---: | :---: |
@@ -35,9 +35,9 @@
 | :---: | :---: |
 | ![平板端调音与自测](./docs/screenshots/03-audio-lab.png) | ![平板端自动规则](./docs/screenshots/04-rules.png) |
 
-| 设置、刷新率调节与全链路诊断 |
-| :---: |
-| ![平板端设置与诊断](./docs/screenshots/05-settings.png) |
+| 设置、刷新率调节与全链路诊断 | 全屏简洁多模块频谱拼装（Samsung SM-T510 实况） |
+| :---: | :---: |
+| ![平板端设置与诊断](./docs/screenshots/05-settings.png) | ![平板端全屏简洁多模块频谱拼装](./docs/screenshots/06-tablet-visualizer-pure.png) |
 
 ---
 
