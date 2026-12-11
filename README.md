@@ -35,9 +35,13 @@
 | :---: | :---: |
 | ![平板端调音与自测](./docs/screenshots/03-audio-lab.png) | ![平板端自动规则](./docs/screenshots/04-rules.png) |
 
-| 设置、刷新率调节与全链路诊断 | 全屏简洁多模块频谱拼装（Samsung SM-T510 实况） |
-| :---: | :---: |
-| ![平板端设置与诊断](./docs/screenshots/05-settings.png) | ![平板端全屏简洁多模块频谱拼装](./docs/screenshots/06-tablet-visualizer-pure.png) |
+| 设置、刷新率调节与全链路诊断 |
+| :---: |
+| ![平板端设置与诊断](./docs/screenshots/05-settings.png) |
+
+| 全屏简洁多模块频谱拼装（Samsung SM-T510 实况） |
+| :---: |
+| <img src="./docs/screenshots/06-tablet-visualizer-pure.png" width="760" alt="平板端全屏简洁多模块频谱拼装" /> |
 
 ---
 
