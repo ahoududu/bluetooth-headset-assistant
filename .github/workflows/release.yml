@@ -1,0 +1,189 @@
+name: Release Android APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.3.2)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+            PRE="${{ inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            PRE="false"
+            if [[ "$TAG" == *-* ]]; then
+              PRE="true"
+            fi
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRE}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: resolve-meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 19
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '19'
+
+      - name: Setup Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle/wrapper/gradle-wrapper.properties', '**/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Decode optional release keystore
+        id: ks
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+            echo "path=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_OUTPUT"
+          else
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests, Lint, Debug & Release R8 builds
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.ks.outputs.path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Stage signed Release & Debug APKs
+        env:
+          TAG: ${{ needs.resolve-meta.outputs.tag }}
+        run: |
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_IN="app/build/outputs/apk/release/app-release.apk"
+          STAGE_DIR="${RUNNER_TEMP}/release-android"
+          mkdir -p "$STAGE_DIR"
+
+          REL_OUT="${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-release-signed.apk"
+          if [ -f "$SIGNED_IN" ]; then
+            cp "$SIGNED_IN" "$REL_OUT"
+          elif [ -f "$UNSIGNED" ]; then
+            KS_FILE="${RUNNER_TEMP}/ci-release.keystore"
+            keytool -genkeypair -v -keystore "$KS_FILE" -alias bha -keyalg RSA -keysize 2048 -validity 10000 -storepass bha-ci-pass -keypass bha-ci-pass -dname "CN=BluetoothHeadsetAssistant,OU=CI,O=BHA,C=CN"
+            "${BUILD_TOOLS}/zipalign" -P 16 -f 4 "$UNSIGNED" "${RUNNER_TEMP}/aligned.apk"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks "$KS_FILE" \
+              --ks-key-alias bha \
+              --ks-pass pass:bha-ci-pass \
+              --key-pass pass:bha-ci-pass \
+              --min-sdk-version 29 \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$REL_OUT" \
+              "${RUNNER_TEMP}/aligned.apk"
+          fi
+          "${BUILD_TOOLS}/apksigner" verify --verbose "$REL_OUT"
+          cp "app/build/outputs/apk/debug/app-debug.apk" "${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-debug.apk"
+
+      - name: Upload Android release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: ${{ runner.temp }}/release-android/*.apk
+
+  publish-release:
+    needs: [resolve-meta, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download staged Android assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: ${{ runner.temp }}/assets
+
+      - name: Generate SHA256SUMS and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve-meta.outputs.tag }}
+          PRE: ${{ needs.resolve-meta.outputs.prerelease }}
+        run: |
+          cd "${RUNNER_TEMP}/assets"
+          sha256sum * > "BluetoothHeadsetAssistant-${TAG}-SHA256SUMS.txt"
+          ls -lh
+
+          python3 -c '
+          import os, textwrap
+          tag = os.environ["TAG"]
+          notes = textwrap.dedent(rf"""\
+          ## 蓝牙耳机助手 {tag}
+
+          ### 附件说明
+          - **`BluetoothHeadsetAssistant-{tag}-release-signed.apk`（推荐）**：开启 R8 混淆与资源压缩、16KB 对齐并完成 APK v1/v2/v3 签名的 Release 安装包，下载后可直接安装。
+          - **`BluetoothHeadsetAssistant-{tag}-debug.apk`**：调试构建 APK（体积较大，含调试信息）。
+          - **`BluetoothHeadsetAssistant-{tag}-SHA256SUMS.txt`**：所有发布包 SHA-256 校验和。
+          """)
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md"), "w", encoding="utf-8") as f:
+              f.write(notes)
+          '
+
+          EXTRA_ARGS=()
+          if [ "$PRE" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * \
+              --title "${TAG} - 蓝牙耳机助手" \
+              --notes-file "${RUNNER_TEMP}/release_notes.md" \
+              --target "${GITHUB_SHA}" \
+              "${EXTRA_ARGS[@]}"
+          fi

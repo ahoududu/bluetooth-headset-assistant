@@ -49,6 +49,32 @@ jobs:
       - name: Run unit tests, Lint, Debug & Release R8 builds
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
 
+      - name: Zipalign and sign Release APK
+        run: |
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_IN="app/build/outputs/apk/release/app-release.apk"
+          TARGET_OUT="app/build/outputs/apk/release/app-release-signed.apk"
+          if [ -f "$SIGNED_IN" ]; then
+            cp "$SIGNED_IN" "$TARGET_OUT"
+          elif [ -f "$UNSIGNED" ]; then
+            KS_FILE="${RUNNER_TEMP}/ci-release.keystore"
+            keytool -genkeypair -v -keystore "$KS_FILE" -alias bha -keyalg RSA -keysize 2048 -validity 10000 -storepass bha-ci-pass -keypass bha-ci-pass -dname "CN=BluetoothHeadsetAssistant,OU=CI,O=BHA,C=CN"
+            "${BUILD_TOOLS}/zipalign" -P 16 -f 4 "$UNSIGNED" "${RUNNER_TEMP}/aligned.apk"
+            "${BUILD_TOOLS}/apksigner" sign \
+              --ks "$KS_FILE" \
+              --ks-key-alias bha \
+              --ks-pass pass:bha-ci-pass \
+              --key-pass pass:bha-ci-pass \
+              --min-sdk-version 29 \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$TARGET_OUT" \
+              "${RUNNER_TEMP}/aligned.apk"
+          fi
+          "${BUILD_TOOLS}/apksigner" verify --verbose "$TARGET_OUT"
+
       - name: Upload test, lint, and R8 mapping artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -60,4 +86,4 @@ jobs:
             app/build/reports/lint-results-debug.xml
             app/build/outputs/mapping/release/
             app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/app-release-unsigned.apk
+            app/build/outputs/apk/release/app-release-signed.apk
