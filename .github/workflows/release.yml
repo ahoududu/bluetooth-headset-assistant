@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.3.2)'
+        description: 'Release tag (e.g. v1.3.4)'
         required: true
         type: string
       prerelease:
@@ -17,7 +17,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   resolve-meta:
@@ -28,10 +28,14 @@ jobs:
     steps:
       - name: Determine release tag
         id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRE: ${{ inputs.prerelease }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ inputs.tag }}"
-            PRE="${{ inputs.prerelease }}"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            PRE="$INPUT_PRE"
           else
             TAG="${GITHUB_REF_NAME}"
             PRE="false"
@@ -55,18 +59,14 @@ jobs:
           distribution: temurin
           java-version: '19'
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK 36
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
-          if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager not found under $SDK_ROOT"
-            exit 1
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(ls "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           fi
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-36" "build-tools;36.0.0"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -78,15 +78,23 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Decode optional release keystore
+      - name: Decode release keystore
         id: ks
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ -n "$KS_B64" ]; then
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KS_B64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
             echo "path=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_* GitHub Secrets! Refusing to sign official tag release without persistent keystore (which breaks in-app OTA upgrades)." >&2
+            exit 1
           else
+            echo "::warning::ANDROID_KEYSTORE_* secrets not set; workflow_dispatch will use a temporary CI keystore (OTA certificate mismatch expected)." >&2
             echo "path=" >> "$GITHUB_OUTPUT"
           fi
 
@@ -100,7 +108,7 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: Stage signed Release & Debug APKs
+      - name: Stage verified Release & Debug APKs
         env:
           TAG: ${{ needs.resolve-meta.outputs.tag }}
         run: |
@@ -110,7 +118,7 @@ jobs:
           STAGE_DIR="${RUNNER_TEMP}/release-android"
           mkdir -p "$STAGE_DIR"
 
-          REL_OUT="${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-release-signed.apk"
+          REL_OUT="${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-release.apk"
           if [ -f "$SIGNED_IN" ]; then
             cp "$SIGNED_IN" "$REL_OUT"
           elif [ -f "$UNSIGNED" ]; then
@@ -128,11 +136,14 @@ jobs:
               --v3-signing-enabled true \
               --out "$REL_OUT" \
               "${RUNNER_TEMP}/aligned.apk"
+          else
+            echo "No release APK produced ($SIGNED_IN / $UNSIGNED)" >&2
+            exit 1
           fi
           "${BUILD_TOOLS}/apksigner" verify --verbose "$REL_OUT"
           cp "app/build/outputs/apk/debug/app-debug.apk" "${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-debug.apk"
 
-      - name: Upload Android release assets
+      - name: Upload staged release APKs
         uses: actions/upload-artifact@v4
         with:
           name: release-android
@@ -141,12 +152,15 @@ jobs:
   publish-release:
     needs: [resolve-meta, build-android]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Download staged Android assets
+      - name: Download staged release assets
         uses: actions/download-artifact@v4
         with:
           name: release-android
           path: ${{ runner.temp }}/assets
+          merge-multiple: true
 
       - name: Generate SHA256SUMS and publish GitHub Release
         env:
@@ -165,9 +179,9 @@ jobs:
           ## 蓝牙耳机助手 {tag}
 
           ### 附件说明
-          - **`BluetoothHeadsetAssistant-{tag}-release-signed.apk`（推荐）**：开启 R8 混淆与资源压缩、16KB 对齐并完成 APK v1/v2/v3 签名的 Release 安装包，下载后可直接安装。
-          - **`BluetoothHeadsetAssistant-{tag}-debug.apk`**：调试构建 APK（体积较大，含调试信息）。
-          - **`BluetoothHeadsetAssistant-{tag}-SHA256SUMS.txt`**：所有发布包 SHA-256 校验和。
+          - **`BluetoothHeadsetAssistant-{tag}-release.apk`（推荐下载 / 应用内自动更新使用）**：已使用统一正式签名证书签名 + 开启 R8 混淆与资源压缩。
+          - **`BluetoothHeadsetAssistant-{tag}-debug.apk`**：调试签名版本安装包。
+          - **`BluetoothHeadsetAssistant-{tag}-SHA256SUMS.txt`**：发布包 SHA-256 校验和。
           """)
           with open(os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md"), "w", encoding="utf-8") as f:
               f.write(notes)
@@ -178,10 +192,12 @@ jobs:
             EXTRA_ARGS+=(--prerelease)
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" * --clobber
+          if gh release view "$TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit "$TAG" --notes-file "${RUNNER_TEMP}/release_notes.md" --repo "${GITHUB_REPOSITORY}" "${EXTRA_ARGS[@]}"
           else
             gh release create "$TAG" * \
+              --repo "${GITHUB_REPOSITORY}" \
               --title "${TAG} - 蓝牙耳机助手" \
               --notes-file "${RUNNER_TEMP}/release_notes.md" \
               --target "${GITHUB_SHA}" \
