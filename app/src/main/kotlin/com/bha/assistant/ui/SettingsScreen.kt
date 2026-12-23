@@ -2,6 +2,8 @@ package com.bha.assistant.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,10 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
@@ -30,6 +34,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -44,12 +49,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bha.assistant.BuildConfig
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.StudioFpsMode
@@ -58,7 +65,12 @@ import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import com.bha.assistant.ui.theme.StatusConnectedAccent
 import com.bha.assistant.ui.theme.StatusWarningAccent
+import com.bha.assistant.util.ApkDownloadOutcome
+import com.bha.assistant.util.AppReleaseInfo
+import com.bha.assistant.util.AppUpdateHelper
 import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -139,6 +151,15 @@ fun SettingsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        AppAutoUpdateCard(
+            autoCheckUpdates = settings.autoCheckUpdates,
+            resumeTick = resumeTick,
+            onToggleAutoCheck = { enabled ->
+                onUpdateSettings { it.copy(autoCheckUpdates = enabled) }
+            },
+            onShowMessage = onShowMessage
+        )
+
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -638,6 +659,341 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppAutoUpdateCard(
+    autoCheckUpdates: Boolean,
+    resumeTick: Int,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var latestRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
+    var needInstallPermission by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+    var isErrorMsg by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resumeTick, downloadedApk) {
+        val pendingFile = downloadedApk
+        if (needInstallPermission && pendingFile != null && pendingFile.exists() && AppUpdateHelper.canInstallPackages(context)) {
+            needInstallPermission = false
+            val launched = AppUpdateHelper.launchApkInstaller(context, pendingFile)
+            statusMsg = if (launched) "已拉起系统安装器" else "无法打开安装器，请稍后重试"
+            isErrorMsg = !launched
+        }
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("应用版本与自动更新", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "当前版本 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • ${if (BuildConfig.DEBUG) "Debug 签名通道" else "Release 通道"}",
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            SettingSwitchRow(
+                title = "启动时自动检查 GitHub 新版本",
+                subtitle = "开启后进入应用会静默对比 GitHub Releases，发现新版时弹窗提醒下载",
+                checked = autoCheckUpdates,
+                onCheckedChange = onToggleAutoCheck
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !checking && !downloading,
+                    onClick = {
+                        checking = true
+                        isErrorMsg = false
+                        statusMsg = "正在查询 GitHub Releases..."
+                        scope.launch {
+                            AppUpdateHelper.checkLatestRelease()
+                                .onSuccess { rel ->
+                                    latestRelease = rel
+                                    isErrorMsg = false
+                                    statusMsg = if (rel.hasNewerVersion) {
+                                        val mb = String.format(Locale.ROOT, "%.1f", rel.apkSizeBytes / (1024f * 1024f))
+                                        "发现新版本 ${rel.tagName}（${rel.apkName} · $mb MB）"
+                                    } else {
+                                        "当前已是最新版本 (${rel.tagName})"
+                                    }
+                                }
+                                .onFailure { err ->
+                                    isErrorMsg = true
+                                    statusMsg = "检查更新失败：${err.localizedMessage ?: "网络或 GitHub API 不可达"}"
+                                }
+                            checking = false
+                        }
+                    }
+                ) {
+                    Text(if (checking) "检查中..." else "检查 GitHub 新版本", maxLines = 1, softWrap = false)
+                }
+
+                val rel = latestRelease
+                if (rel != null && rel.hasNewerVersion && !downloading) {
+                    if (needInstallPermission && downloadedApk?.exists() == true) {
+                        Button(
+                            onClick = { AppUpdateHelper.openInstallPermissionSettings(context) }
+                        ) {
+                            Text("授予安装权限并继续", maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                downloading = true
+                                progress = 0f
+                                isErrorMsg = false
+                                needInstallPermission = false
+                                statusMsg = "正在下载 ${rel.apkName}..."
+                                scope.launch {
+                                    AppUpdateHelper.downloadAndInstallApk(context, rel.apkDownloadUrl) { p ->
+                                        progress = p
+                                    }.onSuccess { outcome ->
+                                        when (outcome) {
+                                            is ApkDownloadOutcome.ReadyToInstall -> {
+                                                downloadedApk = outcome.file
+                                                isErrorMsg = !outcome.launchedInstaller
+                                                statusMsg = if (outcome.launchedInstaller) {
+                                                    "下载完成，已拉起系统安装器（如签名渠道不同需先卸载旧版）"
+                                                } else {
+                                                    "下载完成，但未能拉起系统安装器"
+                                                }
+                                            }
+                                            is ApkDownloadOutcome.PermissionRequired -> {
+                                                downloadedApk = outcome.file
+                                                needInstallPermission = true
+                                                isErrorMsg = false
+                                                statusMsg = "安装包已下载完成，请允许「安装未知应用」权限后自动继续安装"
+                                                onShowMessage("请先允许本应用安装未知应用权限")
+                                                AppUpdateHelper.openInstallPermissionSettings(context)
+                                            }
+                                            is ApkDownloadOutcome.SignatureMismatch -> {
+                                                downloadedApk = outcome.file
+                                                needInstallPermission = false
+                                                isErrorMsg = true
+                                                statusMsg = "签名证书不匹配（已装 ${outcome.installedDigestShort} / 新版 ${outcome.downloadedDigestShort}），无法直接覆盖安装，请先卸载旧版或使用同证书发布包"
+                                                onShowMessage("签名证书不匹配，请先卸载旧版后再安装")
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        isErrorMsg = true
+                                        statusMsg = "下载/安装失败：${err.localizedMessage ?: "未知错误"}"
+                                    }
+                                    downloading = false
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("下载并安装 ${rel.tagName}", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    if (rel.htmlUrl.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(rel.htmlUrl)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                    )
+                                }
+                            }
+                        ) {
+                            Text("在浏览器查看", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+
+            if (downloading) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            statusMsg?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isErrorMsg) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            val notes = latestRelease?.takeIf { it.hasNewerVersion }?.releaseNotes?.trim().orEmpty()
+            if (notes.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = notes.lineSequence().take(8).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp),
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StartupUpdateDialog(
+    release: AppReleaseInfo,
+    resumeTick: Int,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var needPerm by remember { mutableStateOf(false) }
+    var downloadedFile by remember { mutableStateOf<File?>(null) }
+
+    LaunchedEffect(resumeTick, downloadedFile) {
+        val f = downloadedFile
+        if (needPerm && f != null && f.exists() && AppUpdateHelper.canInstallPackages(context)) {
+            needPerm = false
+            if (AppUpdateHelper.launchApkInstaller(context, f)) {
+                onDismiss()
+            } else {
+                statusText = "未能拉起系统安装器"
+            }
+        }
+    }
+
+    val sizeMb = String.format(Locale.ROOT, "%.1f", release.apkSizeBytes / (1024f * 1024f))
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        icon = { Icon(Icons.Rounded.SystemUpdate, contentDescription = null) },
+        title = { Text("发现新版本 ${release.tagName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "当前版本 v${BuildConfig.VERSION_NAME}，GitHub 最新版本 ${release.tagName}（${release.apkName} · $sizeMb MB）。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (release.releaseNotes.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = release.releaseNotes.trim().lineSequence().take(8).joinToString("\n"),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (downloading) {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
+                statusText?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            if (needPerm && downloadedFile?.exists() == true) {
+                Button(onClick = { AppUpdateHelper.openInstallPermissionSettings(context) }) {
+                    Text("去授权安装")
+                }
+            } else {
+                Button(
+                    enabled = !downloading,
+                    onClick = {
+                        downloading = true
+                        progress = 0f
+                        statusText = "正在下载安装包..."
+                        scope.launch {
+                            AppUpdateHelper.downloadAndInstallApk(context, release.apkDownloadUrl) { p ->
+                                progress = p
+                            }.onSuccess { outcome ->
+                                when (outcome) {
+                                    is ApkDownloadOutcome.ReadyToInstall -> {
+                                        downloadedFile = outcome.file
+                                        if (outcome.launchedInstaller) {
+                                            onDismiss()
+                                        } else {
+                                            statusText = "下载完成，但未能拉起安装器"
+                                        }
+                                    }
+                                    is ApkDownloadOutcome.PermissionRequired -> {
+                                        downloadedFile = outcome.file
+                                        needPerm = true
+                                        statusText = "已下载完成，请允许安装未知应用权限后继续"
+                                        AppUpdateHelper.openInstallPermissionSettings(context)
+                                    }
+                                    is ApkDownloadOutcome.SignatureMismatch -> {
+                                        downloadedFile = outcome.file
+                                        needPerm = false
+                                        statusText = "签名证书不匹配（已装 ${outcome.installedDigestShort} / 新版 ${outcome.downloadedDigestShort}），无法覆盖安装，请先卸载当前版本后重新安装"
+                                    }
+                                }
+                            }.onFailure { err ->
+                                statusText = "下载失败：${err.localizedMessage ?: "网络异常"}"
+                            }
+                            downloading = false
+                        }
+                    }
+                ) {
+                    Text(if (downloading) "下载中..." else "立即下载安装")
+                }
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(
+                    enabled = !downloading,
+                    onClick = {
+                        onDismiss()
+                        onOpenSettings()
+                    }
+                ) {
+                    Text("前往设置")
+                }
+                TextButton(enabled = !downloading, onClick = onDismiss) {
+                    Text("稍后再说")
+                }
+            }
+        }
+    )
 }
 
 @Composable

@@ -27,7 +27,7 @@
 
 ### 平板端（Xiaomi Pad / Samsung SM-T510 大屏横屏）
 
-| 状态与切换（双栏控制台 / SRC 源码匹配） | Foobar 可视化工作台（14 款模块 / 20–240 FPS） |
+| 状态与切换（双栏控制台 / SRC 源码匹配） | Foobar 可视化工作台（28 款模块 / 20–240 FPS） |
 | :---: | :---: |
 | ![平板端状态与切换](./docs/screenshots/01-dashboard.png) | ![平板端 Foobar 可视化工作台](./docs/screenshots/02-visualizer-studio.png) |
 
@@ -67,13 +67,13 @@
   - 开启**自适应音源采样率**后，后台每 1.5 秒自动以有声活跃音轨中的最高采样率为准对齐蓝牙输出采样率（会优先覆盖手动或连接自动规则设置的 192 kHz；若需固定 192 kHz 输出请在设置中关闭此开关）。
 
 ### 4. Foobar 风格音频可视化工作台与全套桌面小组件
-- **多端自适应工作台（20–240 FPS 可调 + 2D Bento 多行拼装）**：
-  - 大屏（`>= 720dp`）平铺完整工具栏与 12 列天际线 Bento 网格（高组件自然纵向跨行，支持长按拖拽重排）；手机竖屏（`< 720dp`）默认将控制栏折叠为单行（`FPS + 加号 + 预设▾ + 布局 + 全屏`），点击「预设」平滑展开工具抽屉，支持「简洁模式」与「全屏」悬浮 HUD 欣赏模式。
-  - 内置 **14 款** 可自由拼装与精细调校的可视化模块：
-    - 经典对数频谱仪、音阶和声频谱、镜像律动声波柱、迟滞锁相示波器、李萨如相位声场仪、像素级精细频谱瀑布热力图（横/纵双模式）、模拟指针 / LED VU 表、环形雷达频谱、滚动时间波形包络、编码与多音源看板、以及新增的 **圆环声波轨道（Orbit Wave）**、**三频能量与动态余量仪（Low/Mid/High + Crest）**、**流光粒子星尘频谱** 与 **3D 山脊地形频谱**。
-  - 支持 **8 套配色主题**（含霓虹紫晶、翡翠矩阵、落日鎏金、极光冰蓝）、**4 种画布底色**（含星夜幽青玻璃底）、**6 套工作台组合预设**、**16–128 连续可调柱数**、**20–20000 Hz 自定义频段上下限滑块**、**实时主峰频率 + 十二平均律音名识别（如 `A#5` / `E5`）**、**柱体圆角 / 柱距 / 辉光强度调节**、最高 `4096pt` 硬件采样点数与时间步长自适应平滑。
+- **多端自适应工作台（20–240 FPS 可调 + 2D Bento 多行拼装 + 单效全屏独奏）**：
+  - 大屏（`>= 720dp`）平铺完整工具栏与 12 列天际线 Bento 网格（高组件自然纵向跨行，支持长按拖拽重排）；手机竖屏（`< 720dp`）默认将控制栏折叠为单行（`FPS + 加号 + 预设▾ + 布局 + 全屏`），点击「预设」平滑展开工具抽屉，支持「简洁模式」、**单个特效直接全屏独奏**（HUD 内直接切上下特效/配色/实时调参）与「全屏」沉浸欣赏模式（屏幕常亮）。
+  - 内置 **28 款** 可自由拼装与精细调校的可视化模块：
+    - 经典对数频谱仪、音阶和声频谱、镜像律动声波柱、迟滞锁相示波器、李萨如相位声场仪、像素级精细频谱瀑布热力图（横/纵双模式）、模拟指针 / LED VU 表、环形雷达频谱、滚动时间波形包络、编码与多音源看板、圆环声波轨道（Orbit Wave）、三频能量与动态余量仪（Low/Mid/High + Crest）、流光粒子星尘频谱、3D 山脊地形频谱，以及最新集成的 **彩虹桥频谱穹顶**、**流光抛洒彩虹桥**、**霓虹极光流彩丝带**、**赛博矩阵瀑布雨**、**星环万花筒脉冲**、**双螺旋光子脉冲**、**星云旋涡吸积盘**、**极光垂幕波动流**、**星海极光倒影**、**赛博霓虹穿梭隧道**、**霓虹音乐喷泉（物理抛物线流体+涟漪）**、**声浪花火礼花**、**声波共振水漪** 与 **等离子音频电弧**。
+  - 支持 **9 套配色主题**（含最新「幻彩极光彩虹」、霓虹紫晶、翡翠矩阵、落日鎏金、极光冰蓝）、**4 种画布底色**（含纯黑 OLED 与星夜幽青玻璃底）、**9 套工作台组合预设**（含「彩虹幻彩特效」「梦幻星空剧场」「喷泉花火水景」）、**16–128 连续可调柱数**、**20–20000 Hz 自定义频段上下限滑块**、**实时主峰频率 + 十二平均律音名识别（如 `A#5` / `E5`）**、**柱体圆角 / 柱距 / 辉光强度调节**、最高 `4096pt` 硬件采样点数与时间步长自适应平滑。
 - **5 个全尺寸自适应桌面小组件入口（按实例独立配置 + 可自由组合）**：
-  - **1. 全能频谱（单入口自适应 + 多实例独立参数）**：保留唯一频谱入口并通过 `WidgetSizeResolver` 自动适配 `2×1` / `4×1` / `4×2` / `4×3+`；支持向桌面添加多个全能频谱，每个 `appWidgetId` 可通过专属配置页（`WidgetConfigureActivity`）或桌面 `⚙` 分别设置不同的 **14 款样式**、**8 套配色**、**自定义频段**、**增益**、**柱数**、**圆角/柱距/辉光**、**2–120 Hz 刷新率**、**简洁全画布模式** 与 **0%–100% 背景不透明度**。
+  - **1. 全能频谱（单入口自适应 + 多实例独立参数）**：保留唯一频谱入口并通过 `WidgetSizeResolver` 自动适配 `2×1` / `4×1` / `4×2` / `4×3+`；支持向桌面添加多个全能频谱，每个 `appWidgetId` 可通过专属配置页（`WidgetConfigureActivity`）或桌面 `⚙` 分别设置不同的 **28 款样式**、**9 套配色**、**自定义频段**、**增益**、**柱数**、**圆角/柱距/辉光**、**2–120 Hz 刷新率**、**简洁全画布模式** 与 **0%–100% 背景不透明度**。
   - **2. 耳机状态（单入口全尺寸自适应）**：自动在迷你（`2×1`）、横条（`4×1`）、标准（`4×2`）与控制台（`4×3+` 6 格详参 + 双排快切）之间切换布局。
   - **3. 音频链路与音源看板** / **4. 快捷开关控制台** / **5. 信息与快切组合台**：由 `CompositeHubWidgetProvider` 统一驱动并配备专属高清预览图，支持针对每个实例自由勾选组合 **4 类信息展示块**（编码码率、多音源 & SRC、AudioFX & 空间音频、链路与电量）与 **14 项快捷设置切换**（Hi-Res、低延迟、安全 48k、应用规则、EQ 开关/预设轮换、A/B 盲听、重低音、自适应采样、防炸耳保护、音量 `+/-`、声路重置、刷新），支持浅/深色卡片主题与透明度调节。
 
@@ -104,7 +104,11 @@
 
 ## 版本记录
 
-- **`v1.3.2`（当前）**：修复 Android 10–12（实测三星 `SM-T510` / Android 11）蓝牙编解码器读写误报受限的问题——因 `compileSdk = 36` 在 Android 13+ 将 `BluetoothCodecStatus.getCodecsSelectableCapabilities()` / `getCodecsLocalCapabilities()` 返回值由数组 `BluetoothCodecConfig[]` 升级为 `List`，直接属性访问在 Android 10–12 会触发 `NoSuchMethodError` 并被误判为「ROM 屏蔽了 `getCodecStatus` 反射入口」。本次通过 `BluetoothReflection` 反射兼容层按系统版本统一转换数组与列表，实测三星 Android 11 已正常识别并支持切换 `LDAC 96kHz / 32-bit / 990 kbps`；同时补充 `NoSuchMethodError/Exception` 具体提示，并在 Android 13 以下系统隐藏冗余的红色伴侣授权警示卡与角标（显示「免伴侣授权」）。
+- **`v1.3.3`（当前）**：特效宇宙大扩展（14 → **28 款**）、单独特效直接全屏展示与 GitHub 应用内自动更新统一正式签名升级——
+  - **新增 14 款细腻物理/几何音频特效与「幻彩极光彩虹」配色（全工作台 + 桌面小组件全同步）**：新增**彩虹桥频谱穹顶**、**流光抛洒彩虹桥**（从左下角斜抛至右上角的连续贝塞尔霓虹丝带 + 高密度微米级星尘）、**霓虹极光流彩丝带**、**赛博矩阵瀑布雨**、**星环万花筒脉冲**、**双螺旋光子脉冲**、**星云旋涡吸积盘**、**极光垂幕波动流**（无缝渐变幕布）、**星海极光倒影**、**赛博霓虹穿梭隧道**、**霓虹音乐喷泉**（真实重力抛物线上升拉丝水柱、顶点白沫水花、落水涟漪与水下射灯锥形光束）、**声浪花火礼花**、**声波共振水漪** 与 **等离子音频电弧**，配合顶栏 3 套新一键预设（**彩虹幻彩特效 / 梦幻星空剧场 / 喷泉花火水景**）。
+  - **单独特效直接全屏展示（Solo 全屏模式）**：每张卡片右上角、简洁模式单击、参数调校弹层及网格全屏悬浮栏均支持一键让单个特效 100% 铺满屏幕并保持常亮，支持悬浮 HUD 上一键切换上下特效、换配色、直接调参及切回多模块网格。
+  - **应用内 GitHub 自动更新与专用正式签名体系**：接入 `AppUpdateHelper`、`FileProvider` 与设置页/启动自动更新检测卡片（支持「安装未知应用」权限闭环与安装前 12 位 SHA-256 证书指纹比对防误装）；统一对标 FramePad 签名规范（`ANDROID_KEYSTORE_*` 环境变量 / 本地 `.gitignore` 隔离 `signing.properties` 签名专用正式 `.jks` 证书库，产约 `3.9 MB` 已签名 R8 `app-release.apk`），已在三星 `SM-T510`、小米平板与小米盒子实机验收通过。
+- **`v1.3.2`**：修复 Android 10–12（实测三星 `SM-T510` / Android 11）蓝牙编解码器读写误报受限的问题——因 `compileSdk = 36` 在 Android 13+ 将 `BluetoothCodecStatus.getCodecsSelectableCapabilities()` / `getCodecsLocalCapabilities()` 返回值由数组 `BluetoothCodecConfig[]` 升级为 `List`，直接属性访问在 Android 10–12 会触发 `NoSuchMethodError` 并被误判为「ROM 屏蔽了 `getCodecStatus` 反射入口」。本次通过 `BluetoothReflection` 反射兼容层按系统版本统一转换数组与列表，实测三星 Android 11 已正常识别并支持切换 `LDAC 96kHz / 32-bit / 990 kbps`；同时补充 `NoSuchMethodError/Exception` 具体提示，并在 Android 13 以下系统隐藏冗余的红色伴侣授权警示卡与角标（显示「免伴侣授权」）。
 - **`v1.3.1`**：全项目代码逻辑深度审查与 17 项缺陷修复——系统性梳理并修复蓝牙全链路感知、AudioFX、音频捕获与测试音源、桌面小组件、Compose 状态对账及持久化容错问题：
   - **蓝牙、后台服务与广播联动**：为 `BluetoothCodecRepository` 增补协程异常兜底与断开/关闭清理、`getProfileProxy` 失败状态重置、HFP 无关设备与重复断连过滤、`scheduleAutoSwitchForDevice` 延迟后重读最新规则（并与设备音量规则协同跳过防炸耳覆盖）、`AudioFlingerProbe` 主线程即时校验与读写退避；修复 `CodecAutoSwitchService` 空帧高占用自旋及刷新率配置字段同步、`ExternalCommandReceiver` 未匹配指定设备时中止规则与 EQ 预设联动。
   - **音频采集、音效与自测音源**：修复 `AudioSpectrumMonitor.computeWaveformSamples` 触发偏移导致波形截断、`AudioFxManager` 在关闭 EQ 状态下漏记受限状态、`TestToneGenerator` 回退释放与阻塞解除。
@@ -137,7 +141,7 @@ app/src/main/kotlin/com/bha/assistant/
 ├── receiver/                           # BootCompletedReceiver、ExternalCommandReceiver
 ├── service/                            # CodecAutoSwitchService 前台守护 & CodecQuickTileService 快捷磁贴
 ├── ui/                                 # CodecViewModel、DashboardScreen、VisualizerStudioScreen、VisualizerRenderers、AudioLabScreen、RulesScreen、SettingsScreen、HelpInfoComponents & theme/
-├── util/                               # PermissionHelper、AppUsageMonitor
+├── util/                               # PermissionHelper、AppUsageMonitor、AppUpdateHelper
 └── widget/                             # HeadsetStatusWidgetProvider、AudioVisualizerWidgetProvider、VisualizerWidgetProviders、WidgetVisualizerRenderer、WidgetActionReceiver、WidgetSizeResolver
 ```
 
@@ -159,7 +163,7 @@ $env:ANDROID_HOME = "D:\soft\AndroidSdk"
 
 构建产物位置：
 - Debug APK（已使用调试密钥签名，可直接安装）：`app/build/outputs/apk/debug/app-debug.apk`
-- Release R8 APK（已开启 `isMinifyEnabled` 与 `isShrinkResources`，未内置签名证书）：`app/build/outputs/apk/release/app-release-unsigned.apk`
+- Release R8 APK（已开启 `isMinifyEnabled` 与 `isShrinkResources`；配置 `ANDROID_KEYSTORE_*` 或本地 `signing.properties` 后产出已签名安装包）：`app/build/outputs/apk/release/app-release.apk`（未配置签名时输出 `app-release-unsigned.apk`）
 
 ---
 

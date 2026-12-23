@@ -224,7 +224,8 @@ data class GlobalSettings(
     val appAutoSwitchEnabled: Boolean = false,
     val earProtectionEnabled: Boolean = false,
     val earProtectionMaxVolumePercent: Int = 55,
-    val externalControlEnabled: Boolean = false
+    val externalControlEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true
 ) {
     fun sanitized(): GlobalSettings = copy(
         earProtectionMaxVolumePercent = earProtectionMaxVolumePercent.coerceIn(15, 95)

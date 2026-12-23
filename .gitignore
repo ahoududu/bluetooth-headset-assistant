@@ -11,3 +11,9 @@ local.properties
 .kotlin
 *.jks
 *.keystore
+*.b64
+*.b64.txt
+signing.properties
+**/signing.properties
+*.jks
+*.keystore

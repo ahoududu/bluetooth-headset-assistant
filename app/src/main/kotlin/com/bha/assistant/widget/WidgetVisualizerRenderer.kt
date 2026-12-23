@@ -108,6 +108,15 @@ object WidgetVisualizerRenderer {
             cap = 0xFFF0FDFA.toInt(),
             trace = 0xFF67E8F9.toInt()
         )
+        VisualizerPalette.RAINBOW_PRISM -> WidgetColors(
+            background = 0xFF090B14.toInt(),
+            grid = 0xFF252842.toInt(),
+            low = 0xFFFB7185.toInt(),
+            mid = 0xFF34D399.toInt(),
+            high = 0xFF60A5FA.toInt(),
+            cap = 0xFFFEF08A.toInt(),
+            trace = 0xFFF472B6.toInt()
+        )
     }
 
     fun render(
@@ -188,6 +197,20 @@ object WidgetVisualizerRenderer {
             )
             VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM -> drawFloatingParticles(canvas, w, h, effectiveBars, effectiveCaps, c, isLive, cleanCfg)
             VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE -> drawRidgeTerrain(canvas, w, h, spectrogramHistory, c, isLive, useAlpha, cleanCfg)
+            VisualizerWidgetType.RAINBOW_BRIDGE -> drawRainbowBridge(canvas, w, h, effectiveBars, effectiveCaps, rmsLevel, c, isLive, cleanCfg)
+            VisualizerWidgetType.NEON_GALAXY_RIBBON -> drawNeonRibbon(canvas, w, h, effectiveBars, rmsLevel, palette, c, isLive, cleanCfg)
+            VisualizerWidgetType.MATRIX_DIGITAL_RAIN -> drawMatrixRain(canvas, w, h, effectiveBars, spectrogramHistory, palette, c, isLive, cleanCfg)
+            VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE -> drawKaleidoscope(canvas, w, h, effectiveBars, rmsLevel, palette, c, isLive, cleanCfg)
+            VisualizerWidgetType.RAINBOW_FOUNTAIN -> drawRainbowFountain(canvas, w, h, effectiveBars, spectrogramHistory, c, isLive, cleanCfg)
+            VisualizerWidgetType.DNA_HELIX_WAVE -> drawDnaHelix(canvas, w, h, effectiveBars, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.GALAXY_VORTEX -> drawGalaxyVortex(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.AURORA_CURTAIN -> drawAuroraCurtain(canvas, w, h, effectiveBars, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.HORIZON_REFLECTION -> drawHorizonReflection(canvas, w, h, effectiveBars, c, isLive, cleanCfg)
+            VisualizerWidgetType.CYBER_LASER_TUNNEL -> drawCyberTunnel(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.MUSIC_FOUNTAIN -> drawMusicFountain(canvas, w, h, effectiveBars, spectrogramHistory, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.BEAT_FIREWORKS -> drawBeatFireworks(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.WATER_RIPPLE_POOL -> drawWaterRipplePool(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.PLASMA_ARC_FIELD -> drawPlasmaArcField(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
         }
         return bitmap
     }
@@ -1191,6 +1214,884 @@ object WidgetVisualizerRenderer {
             linePaint.color = lerpColorArgb(c.grid, if (depth > 0.7f) c.cap else c.trace, 0.25f + depth * 0.75f)
             linePaint.strokeWidth = 1.1f + depth * 1.3f
             linePaint.alpha = if (isLive) 245 else 155
+            canvas.drawPath(path, linePaint)
+        }
+    }
+
+    private val widgetRainbowStops = intArrayOf(
+        0xFFFF3B6B.toInt(),
+        0xFFFF8A2B.toInt(),
+        0xFFFFDF38.toInt(),
+        0xFF3CE87A.toInt(),
+        0xFF28E5F5.toInt(),
+        0xFF4C88FF.toInt(),
+        0xFFB85CFF.toInt()
+    )
+
+    private fun sampleWidgetRainbowArgb(t: Float): Int {
+        val clamped = t.coerceIn(0f, 1f)
+        val scaled = clamped * (widgetRainbowStops.size - 1)
+        val idx = scaled.toInt().coerceIn(0, widgetRainbowStops.lastIndex - 1)
+        val frac = (scaled - idx).coerceIn(0f, 1f)
+        return lerpColorArgb(widgetRainbowStops[idx], widgetRainbowStops[idx + 1], frac)
+    }
+
+    private fun drawRainbowBridge(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        caps: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val cx = w * 0.5f
+        val horizonY = h * 0.74f
+        val maxArchR = minOf(w * 0.45f, horizonY * 0.90f).coerceAtLeast(18f)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val count = cfg.barCount.coerceIn(20, 56)
+        val resampled = AudioSpectrumMonitor.resampleBars(bars, count)
+        val resampledCaps = AudioSpectrumMonitor.resampleBars(caps, count)
+
+        val archSamples = 32
+        val ribbonStroke = (maxArchR * 0.055f).coerceIn(1.5f, 4.5f)
+        val archPath = Path()
+        val reflPath = Path()
+        for (b in widgetRainbowStops.indices) {
+            val bandFrac = b / (widgetRainbowStops.size - 1f)
+            val baseR = maxArchR * (0.42f + (1f - bandFrac) * 0.40f)
+            val col = widgetRainbowStops[b]
+            archPath.reset()
+            reflPath.reset()
+            for (s in 0..archSamples) {
+                val u = s / archSamples.toFloat()
+                val bin = (u * (count - 1)).toInt().coerceIn(0, count - 1)
+                val amp = resampled[bin].coerceIn(0.02f, 1f)
+                val r = baseR + amp * maxArchR * (0.14f + 0.08f * (1f - bandFrac))
+                val a = Math.PI * (1.0 - u.toDouble())
+                val px = cx + (r * cos(a)).toFloat()
+                val py = horizonY - (r * sin(a)).toFloat()
+                val ry = horizonY + (r * sin(a)).toFloat() * 0.26f
+                if (s == 0) {
+                    archPath.moveTo(px, py)
+                    reflPath.moveTo(px, ry)
+                } else {
+                    archPath.lineTo(px, py)
+                    reflPath.lineTo(px, ry)
+                }
+            }
+            linePaint.color = col
+            linePaint.strokeWidth = ribbonStroke
+            linePaint.alpha = if (isLive) 210 else 130
+            canvas.drawPath(archPath, linePaint)
+            linePaint.strokeWidth = ribbonStroke * 0.8f
+            linePaint.alpha = if (isLive) 65 else 35
+            canvas.drawPath(reflPath, linePaint)
+        }
+
+        val innerR = maxArchR * 0.34f
+        val maxBeam = maxArchR * 0.62f
+        val beamW = ((Math.PI.toFloat() * innerR) / count * 0.6f).coerceIn(1.2f, 3.8f)
+        linePaint.strokeWidth = beamW
+        for (i in 0 until count) {
+            val u = (i + 0.5f) / count.toFloat()
+            val a = Math.PI * (1.0 - u.toDouble())
+            val cosA = cos(a).toFloat()
+            val sinA = sin(a).toFloat()
+            val amp = resampled[i].coerceIn(0.03f, 1f)
+            val endR = innerR + amp * maxBeam
+            linePaint.color = sampleWidgetRainbowArgb(u)
+            linePaint.alpha = if (isLive) 240 else 150
+            canvas.drawLine(
+                cx + innerR * cosA,
+                horizonY - innerR * sinA,
+                cx + endR * cosA,
+                horizonY - endR * sinA,
+                linePaint
+            )
+            if (cfg.showPeakHold && i < resampledCaps.size) {
+                val capR = (innerR + resampledCaps[i].coerceIn(0.05f, 1f) * maxBeam + 2f).coerceAtMost(maxArchR * 1.04f)
+                dotPaint.color = 0xFFFFFFFF.toInt()
+                dotPaint.alpha = if (isLive) 235 else 130
+                canvas.drawCircle(cx + capR * cosA, horizonY - capR * sinA, (beamW * 0.52f).coerceIn(1.2f, 2.4f), dotPaint)
+            }
+        }
+
+        val pulseW = w * (0.28f + rms.coerceIn(0f, 1f) * 0.55f)
+        linePaint.color = c.cap
+        linePaint.strokeWidth = 2.0f
+        linePaint.alpha = if (isLive) 190 else 100
+        canvas.drawLine(cx - pulseW * 0.5f, horizonY, cx + pulseW * 0.5f, horizonY, linePaint)
+    }
+
+    private fun drawNeonRibbon(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        palette: VisualizerPalette,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(8)
+        val centerY = h * 0.5f
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val layers = 4
+        val samples = 36
+        val phaseShift = (System.currentTimeMillis() / 22L % 10_000L) * 0.04f
+        val linePath = Path()
+        val fillPath = Path()
+
+        for (layer in 0 until layers) {
+            val frac = layer / (layers - 1f)
+            val col = if (palette == VisualizerPalette.RAINBOW_PRISM) {
+                sampleWidgetRainbowArgb(frac)
+            } else {
+                when (layer) {
+                    0 -> c.low
+                    1 -> lerpColorArgb(c.low, c.mid, 0.5f)
+                    2 -> c.mid
+                    else -> c.high
+                }
+            }
+            val yOff = (frac - 0.5f) * h * 0.22f
+            val ampMax = h * (0.18f + rms.coerceIn(0f, 1f) * 0.26f)
+            linePath.reset()
+            fillPath.reset()
+            fillPath.moveTo(0f, centerY + yOff)
+            var px = 0f
+            var py = centerY + yOff
+            for (s in 0..samples) {
+                val u = s / samples.toFloat()
+                val x = u * w
+                val bin = (u * (count - 1)).toInt().coerceIn(0, count - 1)
+                val env = sin(Math.PI * u.toDouble()).toFloat()
+                val wave = sin((u * 6.28318f * (2f + layer * 0.8f) + phaseShift + layer * 1.1f).toDouble()).toFloat()
+                val y = centerY + yOff + wave * ampMax * (0.35f + bars[bin] * 0.95f) * env
+                if (s == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.lineTo(x, y)
+                } else {
+                    linePath.quadTo(px, py, (px + x) * 0.5f, (py + y) * 0.5f)
+                    fillPath.quadTo(px, py, (px + x) * 0.5f, (py + y) * 0.5f)
+                }
+                px = x
+                py = y
+            }
+            linePath.lineTo(w.toFloat(), centerY + yOff)
+            fillPath.lineTo(w.toFloat(), centerY + yOff)
+            fillPath.close()
+
+            fillPaint.color = col
+            fillPaint.alpha = if (isLive) 48 else 26
+            canvas.drawPath(fillPath, fillPaint)
+
+            linePaint.color = col
+            linePaint.strokeWidth = 2.0f + cfg.glowIntensity * 1.5f
+            linePaint.alpha = if (isLive) 235 else 145
+            canvas.drawPath(linePath, linePaint)
+        }
+    }
+
+    private fun drawMatrixRain(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        history: List<List<Float>>,
+        palette: VisualizerPalette,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val cols = cfg.barCount.coerceIn(16, 48)
+        val resampled = AudioSpectrumMonitor.resampleBars(bars, cols)
+        val gap = cfg.barGapDp.coerceIn(0.8f, 4f)
+        val colW = ((w - gap * (cols - 1)) / cols).coerceAtLeast(2f)
+        val cellH = (colW * 0.85f).coerceIn(2.5f, 7f)
+        val cellStep = cellH + 2f
+        val rows = (h / cellStep).toInt().coerceAtLeast(5)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rect = RectF()
+        val timeStep = (System.currentTimeMillis() / 42L % 10_000L).toInt()
+        val histSize = history.size.coerceAtLeast(1)
+
+        for (i in 0 until cols) {
+            val amp = resampled[i].coerceIn(0.02f, 1f)
+            val histBoost = history[(histSize - 1 - (i % histSize)).coerceIn(0, histSize - 1)].getOrElse(i % 24) { 0f }
+            val speedFactor = 1 + ((amp + histBoost) * 1.6f).toInt()
+            val headRow = ((timeStep * speedFactor + i * 7) % (rows + 8))
+            val trailLen = (4 + (amp * 10f).toInt()).coerceIn(3, rows)
+            val x = i * (colW + gap)
+            val baseCol = if (palette == VisualizerPalette.RAINBOW_PRISM) {
+                sampleWidgetRainbowArgb(i / (cols - 1f).coerceAtLeast(1f))
+            } else {
+                when {
+                    amp > 0.7f -> c.high
+                    amp > 0.4f -> c.mid
+                    else -> c.trace
+                }
+            }
+
+            paint.color = baseCol
+            paint.alpha = if (isLive) (55 + (amp * 90f).toInt()).coerceIn(40, 145) else 40
+            val baseH = h * amp * 0.25f
+            rect.set(x, h - baseH, x + colW, h.toFloat())
+            canvas.drawRoundRect(rect, 1.5f, 1.5f, paint)
+
+            for (t in 0 until trailLen) {
+                val rIdx = headRow - t
+                if (rIdx !in 0 until rows) continue
+                val y = rIdx * cellStep
+                paint.color = if (t == 0) c.cap else baseCol
+                val alphaRatio = (1f - t / trailLen.toFloat())
+                paint.alpha = if (t == 0) {
+                    if (isLive) 240 else 140
+                } else {
+                    ((alphaRatio * (110 + amp * 130f)).toInt()).coerceIn(18, 235)
+                }
+                rect.set(x, y, x + colW, y + cellH)
+                canvas.drawRoundRect(rect, 1.5f, 1.5f, paint)
+            }
+        }
+    }
+
+    private fun drawKaleidoscope(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        palette: VisualizerPalette,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(8)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = minOf(cx, cy) * 0.88f
+        val symmetry = 8
+        val sectorSteps = 8
+        val totalPts = symmetry * sectorSteps
+        val rot = (System.currentTimeMillis() / 30L % 10_000L) * 0.015f
+        val outerPath = Path()
+        val innerPath = Path()
+
+        for (idx in 0 until totalPts) {
+            val sStep = idx % sectorSteps
+            val half = sectorSteps / 2
+            val mIdx = if (sStep <= half) sStep else sectorSteps - sStep
+            val bin = ((mIdx / half.toFloat()) * (count - 1)).toInt().coerceIn(0, count - 1)
+            val amp = bars[bin].coerceIn(0.04f, 1f)
+            val angle = rot + idx * ((2.0 * Math.PI) / totalPts)
+            val rOut = maxR * (0.34f + rms.coerceIn(0f, 1f) * 0.14f + amp * 0.50f)
+            val px = cx + rOut * cos(angle).toFloat()
+            val py = cy + rOut * sin(angle).toFloat()
+            if (idx == 0) outerPath.moveTo(px, py) else outerPath.lineTo(px, py)
+
+            val inA = -rot * 1.4f + idx * ((2.0 * Math.PI) / totalPts)
+            val rIn = maxR * (0.16f + amp * 0.30f)
+            val ix = cx + rIn * cos(inA).toFloat()
+            val iy = cy + rIn * sin(inA).toFloat()
+            if (idx == 0) innerPath.moveTo(ix, iy) else innerPath.lineTo(ix, iy)
+        }
+        outerPath.close()
+        innerPath.close()
+
+        val huePhase = ((System.currentTimeMillis() / 24L % 360L) / 360f)
+        val mainColor = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(huePhase) else c.trace
+        val innerColor = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb((huePhase + 0.45f) % 1f) else c.high
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        fillPaint.color = mainColor
+        fillPaint.alpha = if (isLive) 55 else 30
+        canvas.drawPath(outerPath, fillPaint)
+        strokePaint.color = mainColor
+        strokePaint.strokeWidth = 2.0f + cfg.glowIntensity
+        strokePaint.alpha = if (isLive) 235 else 145
+        canvas.drawPath(outerPath, strokePaint)
+
+        fillPaint.color = innerColor
+        fillPaint.alpha = if (isLive) 70 else 35
+        canvas.drawPath(innerPath, fillPaint)
+        strokePaint.color = c.cap
+        strokePaint.strokeWidth = 1.4f
+        strokePaint.alpha = if (isLive) 220 else 125
+        canvas.drawPath(innerPath, strokePaint)
+    }
+
+    private val fountainLedColors = intArrayOf(
+        0xFFFF3366.toInt(),
+        0xFFFF8C24.toInt(),
+        0xFFFFE135.toInt(),
+        0xFF2AE876.toInt(),
+        0xFF1FE6F2.toInt(),
+        0xFF4285FF.toInt(),
+        0xFFB45CFF.toInt()
+    )
+
+    private fun drawRainbowFountain(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        history: List<List<Float>>,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val streams = fountainLedColors.size
+        val samples = cfg.barCount.coerceIn(32, 64)
+        val histTotal = history.size
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val sparkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+        val gain = cfg.gainMultiplier.coerceIn(0.4f, 2.2f)
+        val gravity = 0.94f
+        val baseStroke = (minOf(w, h) * 0.011f + cfg.cornerRadiusDp.coerceIn(0f, 6f) * 0.14f).coerceIn(1.2f, 2.8f)
+        val bandPath = Path()
+
+        for (b in 0 until streams) {
+            val bandFrac = b / (streams - 1f)
+            val col = fountainLedColors[b]
+            bandPath.reset()
+            var hasPrev = false
+            var prevX = 0f
+            var prevY = 0f
+
+            for (step in 0 until samples) {
+                val ageFrac = step / (samples - 1f).coerceAtLeast(1f)
+                val tSec = ageFrac * 1.65f
+                val histIdx = if (histTotal > 0) {
+                    (histTotal - 1 - (ageFrac * (histTotal - 1)).toInt()).coerceIn(0, histTotal - 1)
+                } else -1
+                val frame = if (histIdx >= 0) history[histIdx] else bars
+                val fSize = frame.size.coerceAtLeast(1)
+                val bStart = (b * fSize) / streams
+                val bEnd = (((b + 1) * fSize) / streams).coerceAtLeast(bStart + 1).coerceAtMost(fSize)
+                var eSum = 0f
+                for (k in bStart until bEnd) eSum += frame[k]
+                val e = ((eSum / (bEnd - bStart)) * gain).coerceIn(0f, 1.3f)
+
+                val x0 = 0.022f + b * 0.006f
+                val y0 = 0.965f - (1f - bandFrac) * 0.010f
+                val vx = 0.49f + bandFrac * 0.17f + e * 0.08f
+                val vy = -((1.00f - bandFrac * 0.30f) + e * (0.48f - bandFrac * 0.15f))
+
+                val xNorm = x0 + vx * tSec
+                var yNorm = y0 + vy * tSec + 0.5f * gravity * tSec * tSec
+                if (yNorm < 0.045f) {
+                    yNorm = 0.045f + (0.045f - yNorm) * 0.28f
+                }
+                if (xNorm !in -0.02f..1.03f || yNorm !in 0.0f..1.05f) continue
+
+                val px = xNorm * w
+                val py = yNorm * h
+                if (!hasPrev) {
+                    bandPath.moveTo(px, py)
+                    hasPrev = true
+                } else {
+                    bandPath.quadTo(prevX, prevY, (prevX + px) * 0.5f, (prevY + py) * 0.5f)
+                }
+                prevX = px
+                prevY = py
+
+                if (e > 0.20f && step % 3 == 0) {
+                    val dAlpha = ((1f - ageFrac * 0.65f) * if (isLive) 215f else 120f).toInt().coerceIn(25, 220)
+                    dotPaint.color = col
+                    dotPaint.alpha = dAlpha
+                    canvas.drawCircle(px, py, baseStroke * 0.68f, dotPaint)
+                }
+                if (cfg.showPeakHold && e > 0.44f && step % 6 == 0) {
+                    sparkPaint.alpha = ((1f - ageFrac * 0.7f) * if (isLive) 195f else 95f).toInt().coerceIn(20, 205)
+                    canvas.drawCircle(px + baseStroke * 1.1f, py - baseStroke * 0.9f, baseStroke * 0.58f, sparkPaint)
+                }
+            }
+
+            if (cfg.glowIntensity > 0.06f) {
+                linePaint.color = col
+                linePaint.strokeWidth = baseStroke * 2.8f
+                linePaint.alpha = if (isLive) (cfg.glowIntensity * 90f).toInt().coerceIn(18, 95) else 25
+                canvas.drawPath(bandPath, linePaint)
+            }
+            linePaint.color = col
+            linePaint.strokeWidth = baseStroke
+            linePaint.alpha = if (isLive) 228 else 135
+            canvas.drawPath(bandPath, linePaint)
+
+            linePaint.color = c.cap
+            linePaint.strokeWidth = (baseStroke * 0.40f).coerceAtLeast(0.7f)
+            linePaint.alpha = if (isLive) 75 else 38
+            canvas.drawPath(bandPath, linePaint)
+        }
+    }
+
+    private fun drawDnaHelix(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(8)
+        val cy = h * 0.5f
+        val samples = 44
+        val phase = (System.currentTimeMillis() / 24L % 10_000L) * 0.06f
+        val pathA = Path()
+        val pathB = Path()
+        val rungPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        var px = 0f
+        var pya = cy
+        var pyb = cy
+        for (i in 0..samples) {
+            val u = i / samples.toFloat()
+            val x = u * w
+            val bin = (u * (count - 1)).toInt().coerceIn(0, count - 1)
+            val amp = bars[bin].coerceIn(0.03f, 1f)
+            val angle = u * 6.28318f * 2.5f - phase
+            val off = sin(angle.toDouble()).toFloat() * (0.28f + amp * 0.72f) * h * 0.38f
+            val ya = cy + off
+            val yb = cy - off
+            if (i == 0) {
+                pathA.moveTo(x, ya)
+                pathB.moveTo(x, yb)
+            } else {
+                val mx = (px + x) * 0.5f
+                pathA.quadTo(px, pya, mx, (pya + ya) * 0.5f)
+                pathB.quadTo(px, pyb, mx, (pyb + yb) * 0.5f)
+            }
+            px = x
+            pya = ya
+            pyb = yb
+            if (i % 3 == 0 && i in 1 until samples) {
+                rungPaint.color = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(u) else lerpColorArgb(c.low, c.high, u)
+                rungPaint.strokeWidth = 1.1f + amp
+                rungPaint.alpha = if (isLive) 135 else 80
+                canvas.drawLine(x, ya, x, yb, rungPaint)
+            }
+        }
+        linePaint.strokeWidth = 2.1f + cfg.glowIntensity
+        linePaint.color = c.high
+        linePaint.alpha = if (isLive) 230 else 140
+        canvas.drawPath(pathA, linePaint)
+        linePaint.color = c.low
+        canvas.drawPath(pathB, linePaint)
+    }
+
+    private fun drawGalaxyVortex(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(8)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = minOf(cx, cy) * 0.90f
+        val coreR = maxR * (0.14f + rms.coerceIn(0f, 1f) * 0.12f)
+        val rot = (System.currentTimeMillis() / 32L % 10_000L) * 0.03f
+        val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f + cfg.glowIntensity
+            strokeCap = Paint.Cap.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val armPath = Path()
+        for (arm in 0 until 4) {
+            val baseA = rot + arm * (6.28318f / 4f)
+            val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(arm / 4f) else lerpColorArgb(c.low, c.high, arm / 3f)
+            armPath.reset()
+            for (s in 0 until 24) {
+                val u = s / 23f
+                val bin = (u * (count - 1)).toInt().coerceIn(0, count - 1)
+                val amp = bars[bin].coerceIn(0.02f, 1f)
+                val r = coreR + u * (maxR - coreR) * (0.76f + amp * 0.25f)
+                val a = baseA + u * 3.0f
+                val px = cx + r * cos(a.toDouble()).toFloat()
+                val py = cy + r * sin(a.toDouble()).toFloat() * 0.88f
+                if (s == 0) armPath.moveTo(px, py) else armPath.lineTo(px, py)
+                if (s % 2 == 0) {
+                    dotPaint.color = col
+                    dotPaint.alpha = if (isLive) ((1f - u * 0.6f) * 210f).toInt().coerceIn(25, 220) else 95
+                    canvas.drawCircle(px, py, 1.5f + amp * 1.4f, dotPaint)
+                }
+            }
+            armPaint.color = col
+            armPaint.alpha = if (isLive) 185 else 110
+            canvas.drawPath(armPath, armPaint)
+        }
+        dotPaint.color = c.cap
+        dotPaint.alpha = if (isLive) 220 else 125
+        canvas.drawCircle(cx, cy, coreR * 0.85f, dotPaint)
+    }
+
+    private fun drawAuroraCurtain(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val ribbons = cfg.barCount.coerceIn(20, 48)
+        val resampled = AudioSpectrumMonitor.resampleBars(bars, ribbons)
+        val colW = w.toFloat() / ribbons
+        val t = (System.currentTimeMillis() / 36L % 10_000L) * 0.04f
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.BUTT }
+        val edgePath = Path()
+        var px = 0f
+        var py = h * 0.82f
+        for (i in 0 until ribbons) {
+            val u = i / (ribbons - 1f)
+            val amp = resampled[i].coerceIn(0.03f, 1f)
+            val by = (h * 0.84f + sin((u * 8f + t).toDouble()).toFloat() * h * 0.06f - amp * h * 0.14f).coerceIn(h * 0.30f, h * 0.94f)
+            val ty = (by - h * (0.28f + amp * 0.56f)).coerceAtLeast(2f)
+            val x = i * colW + colW * 0.5f
+            val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(u) else lerpColorArgb(c.low, c.high, u)
+            linePaint.shader = LinearGradient(x, ty, x, by, android.graphics.Color.TRANSPARENT, col, Shader.TileMode.CLAMP)
+            linePaint.strokeWidth = (colW + 0.8f).coerceAtLeast(2.0f)
+            linePaint.alpha = if (isLive) (90 + amp * 135f).toInt().coerceIn(50, 225) else 75
+            canvas.drawLine(x, ty, x, by, linePaint)
+            if (i == 0) edgePath.moveTo(x, by) else edgePath.quadTo(px, py, (px + x) * 0.5f, (py + by) * 0.5f)
+            px = x
+            py = by
+        }
+        linePaint.shader = null
+        linePaint.style = Paint.Style.STROKE
+        linePaint.color = c.cap
+        linePaint.strokeWidth = 1.6f
+        linePaint.alpha = if (isLive) 210 else 110
+        canvas.drawPath(edgePath, linePaint)
+    }
+
+    private fun drawHorizonReflection(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        c: WidgetColors,
+        isLive: Boolean,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(12)
+        val horizonY = h * 0.62f
+        val upSpan = horizonY * 0.86f
+        val lowSpan = (h - horizonY) * 0.84f
+        val stepX = w.toFloat() / (count - 1)
+        val upLine = Path()
+        val upFill = Path()
+        val dnFill = Path()
+        upFill.moveTo(0f, horizonY)
+        dnFill.moveTo(0f, horizonY)
+        var px = 0f
+        var pyu = horizonY - bars[0].coerceIn(0.02f, 1f) * upSpan
+        var pyd = horizonY + bars[0].coerceIn(0.02f, 1f) * lowSpan * 0.6f
+        upLine.moveTo(px, pyu)
+        upFill.lineTo(px, pyu)
+        dnFill.lineTo(px, pyd)
+        for (i in 1 until count) {
+            val x = i * stepX
+            val amp = bars[i].coerceIn(0.02f, 1f)
+            val yu = horizonY - amp * upSpan
+            val yd = horizonY + amp * lowSpan * 0.62f
+            val mx = (px + x) * 0.5f
+            upLine.quadTo(px, pyu, mx, (pyu + yu) * 0.5f)
+            upFill.quadTo(px, pyu, mx, (pyu + yu) * 0.5f)
+            dnFill.quadTo(px, pyd, mx, (pyd + yd) * 0.5f)
+            px = x
+            pyu = yu
+            pyd = yd
+        }
+        upLine.lineTo(w.toFloat(), pyu)
+        upFill.lineTo(w.toFloat(), pyu)
+        upFill.lineTo(w.toFloat(), horizonY)
+        upFill.close()
+        dnFill.lineTo(w.toFloat(), pyd)
+        dnFill.lineTo(w.toFloat(), horizonY)
+        dnFill.close()
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 4f, 0f, horizonY, c.high, c.low, Shader.TileMode.CLAMP)
+            alpha = if (isLive) 145 else 85
+        }
+        canvas.drawPath(upFill, fillPaint)
+        fillPaint.shader = LinearGradient(0f, horizonY, 0f, h.toFloat(), c.low, android.graphics.Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        fillPaint.alpha = if (isLive) 95 else 50
+        canvas.drawPath(dnFill, fillPaint)
+
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = c.cap
+            strokeWidth = 1.6f + cfg.glowIntensity * 0.6f
+            alpha = if (isLive) 235 else 135
+        }
+        canvas.drawPath(upLine, linePaint)
+        linePaint.strokeWidth = 1.0f
+        linePaint.alpha = if (isLive) 145 else 75
+        canvas.drawLine(0f, horizonY, w.toFloat(), horizonY, linePaint)
+    }
+
+    private fun drawCyberTunnel(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val count = bars.size.coerceAtLeast(8)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val maxR = minOf(cx, cy) * 1.15f
+        val rings = 8
+        val sides = 8
+        val phase = ((System.currentTimeMillis() / 36L) % 10_000L) * (0.015f + rms * 0.02f)
+        val dBase = phase % 1f
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        val ringPath = Path()
+        for (r in 0 until rings) {
+            val z = ((r + dBase) / rings.toFloat()).coerceIn(0.05f, 1f)
+            val amp = bars[(r * count) / rings].coerceIn(0.02f, 1f)
+            val radius = maxR * z * z * (0.88f + amp * 0.22f)
+            val twist = phase * 0.35f + (1f - z) * 0.5f
+            ringPath.reset()
+            for (s in 0 until sides) {
+                val a = twist + s * (6.28318f / sides)
+                val px = cx + radius * cos(a.toDouble()).toFloat()
+                val py = cy + radius * sin(a.toDouble()).toFloat()
+                if (s == 0) ringPath.moveTo(px, py) else ringPath.lineTo(px, py)
+            }
+            ringPath.close()
+            strokePaint.color = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(z) else lerpColorArgb(c.low, c.high, z)
+            strokePaint.strokeWidth = 0.9f + z * 1.6f + cfg.glowIntensity * 0.5f
+            strokePaint.alpha = if (isLive) (z * (135 + amp * 115f)).toInt().coerceIn(30, 245) else 85
+            canvas.drawPath(ringPath, strokePaint)
+        }
+    }
+
+    private fun drawMusicFountain(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        history: List<List<Float>>,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val nozzles = 9
+        val waterYNorm = 0.88f
+        val waterY = h * waterYNorm
+        val histTotal = history.size
+        val streakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val gravity = 1.25f
+        val gain = cfg.gainMultiplier.coerceIn(0.4f, 2.2f)
+        val steps = 26
+
+        for (n in 0 until nozzles) {
+            val u = n / (nozzles - 1f)
+            val dist = kotlin.math.abs(n - nozzles / 2) / (nozzles / 2f)
+            val centerBoost = 1.16f - dist * 0.34f
+            val baseXNorm = 0.10f + u * 0.80f
+            val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(u) else lerpColorArgb(c.low, c.high, 1f - dist)
+
+            for (s in 0 until steps) {
+                val ageFrac = s / (steps - 1f)
+                val tSec = ageFrac * 1.45f
+                val hIdx = if (histTotal > 0) {
+                    (histTotal - 1 - (ageFrac * (histTotal - 1)).toInt()).coerceIn(0, histTotal - 1)
+                } else -1
+                val frame = if (hIdx >= 0) history[hIdx] else bars
+                val fSize = frame.size.coerceAtLeast(1)
+                val bin = ((1f - dist) * (fSize - 1) * 0.42f + dist * (fSize - 1) * 0.86f).toInt().coerceIn(0, fSize - 1)
+                val amp = (frame[bin] * gain).coerceIn(0.05f, 1.2f)
+
+                val vUp = 0.56f + amp * 0.94f * centerBoost
+                val vyNow = -vUp + gravity * tSec
+                val yNorm = waterYNorm - vUp * tSec + 0.5f * gravity * tSec * tSec
+                if (yNorm > waterYNorm || yNorm < 0.04f) continue
+
+                for (side in -1..1 step 2) {
+                    val spread = side * (0.016f + (s % 3) * 0.014f + dist * 0.012f) + (n - nozzles / 2) * 0.018f
+                    val xNorm = baseXNorm + spread * tSec
+                    if (xNorm !in 0.01f..0.99f) continue
+                    val px = xNorm * w
+                    val py = yNorm * h
+                    val prevY = (py - vyNow * h * 0.032f).coerceIn(2f, waterY)
+                    val prevX = px - spread * w * 0.032f
+                    val isRising = vyNow < -0.1f
+                    val alpha = ((1f - ageFrac * 0.55f) * if (isLive) 225f else 130f).toInt().coerceIn(30, 235)
+                    streakPaint.color = if (kotlin.math.abs(vyNow) < 0.25f) lerpColorArgb(col, c.cap, 0.65f) else col
+                    streakPaint.strokeWidth = if (isRising) 1.8f else 1.2f
+                    streakPaint.alpha = alpha
+                    canvas.drawLine(prevX, prevY, px, py, streakPaint)
+                    if (cfg.showPeakHold && (kotlin.math.abs(vyNow) < 0.26f || !isRising)) {
+                        dotPaint.color = c.cap
+                        dotPaint.alpha = alpha
+                        canvas.drawCircle(px, py, 1.25f, dotPaint)
+                    }
+                }
+            }
+        }
+        streakPaint.color = c.trace
+        streakPaint.strokeWidth = 1.3f
+        streakPaint.alpha = 145
+        canvas.drawLine(0f, waterY, w.toFloat(), waterY, streakPaint)
+    }
+
+    private fun drawBeatFireworks(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val phase = ((System.currentTimeMillis() / 900L) % 100L).toInt()
+        val burstProgress = ((System.currentTimeMillis() % 900L) / 900f)
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
+        for (b in 0 until 2) {
+            val cx = w * (0.30f + ((phase + b * 37) % 45) / 100f)
+            val cy = h * (0.30f + ((phase * 3 + b * 23) % 35) / 100f)
+            val maxR = minOf(w, h) * (0.28f + rms.coerceIn(0f, 1f) * 0.26f) * burstProgress
+            val rays = 16
+            for (r in 0 until rays) {
+                val a = (r.toFloat() / rays) * 6.28318f + b * 0.4f
+                val amp = bars[r % bars.size].coerceIn(0.1f, 1f)
+                val rad = maxR * (0.65f + amp * 0.45f)
+                val px = cx + rad * cos(a.toDouble()).toFloat()
+                val py = cy + rad * sin(a.toDouble()).toFloat() + burstProgress * burstProgress * h * 0.10f
+                val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(r / rays.toFloat()) else lerpColorArgb(c.mid, c.high, (r % 4) / 3f)
+                linePaint.color = col
+                linePaint.strokeWidth = 1.3f
+                linePaint.alpha = if (isLive) ((1f - burstProgress * 0.8f) * 210f).toInt().coerceIn(25, 220) else 95
+                canvas.drawLine(cx + rad * 0.55f * cos(a.toDouble()).toFloat(), cy + rad * 0.55f * sin(a.toDouble()).toFloat(), px, py, linePaint)
+                dotPaint.color = c.cap
+                dotPaint.alpha = linePaint.alpha
+                canvas.drawCircle(px, py, 1.5f + cfg.glowIntensity * 0.5f, dotPaint)
+            }
+        }
+    }
+
+    private fun drawWaterRipplePool(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val maxR = minOf(w, h) * 0.65f
+        val basePhase = ((System.currentTimeMillis() / 32L) % 10_000L) * 0.02f
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        for (ring in 0 until 6) {
+            val z = ((ring / 6f) + (basePhase % 1f)) % 1f
+            val rad = z * maxR
+            val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(z) else lerpColorArgb(c.low, c.high, z)
+            strokePaint.color = col
+            strokePaint.strokeWidth = 1.2f + (1f - z) * 1.5f + cfg.glowIntensity * 0.5f
+            strokePaint.alpha = if (isLive) ((1f - z) * (150 + rms * 95f)).toInt().coerceIn(25, 240) else 85
+            canvas.drawCircle(w * 0.5f, h * 0.5f, rad, strokePaint)
+        }
+    }
+
+    private fun drawPlasmaArcField(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        palette: VisualizerPalette,
+        cfg: WidgetVisualizerInstanceConfig
+    ) {
+        val lx = w * 0.08f
+        val rx = w * 0.92f
+        val cy = h * 0.5f
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = c.cap
+            alpha = if (isLive) 230 else 130
+        }
+        canvas.drawCircle(lx, cy, 4.5f, dotPaint)
+        canvas.drawCircle(rx, cy, 4.5f, dotPaint)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val path = Path()
+        val clock = (System.currentTimeMillis() / 55L).toInt()
+        for (aIdx in 0 until 3) {
+            path.reset()
+            path.moveTo(lx, cy)
+            for (s in 1 until 18) {
+                val u = s / 18f
+                val amp = bars[(u * (bars.size - 1)).toInt().coerceIn(0, bars.lastIndex)]
+                val env = sin(Math.PI * u.toDouble()).toFloat()
+                val hash = sin((s * 17.3 + aIdx * 31.7 + clock * 2.1))
+                val px = lx + (rx - lx) * u
+                val py = cy + ((aIdx - 1) * h * 0.14f + hash.toFloat() * h * (0.14f + amp * 0.34f)) * env
+                path.lineTo(px, py)
+            }
+            path.lineTo(rx, cy)
+            linePaint.color = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(aIdx / 2f) else if (aIdx == 1) c.high else c.low
+            linePaint.strokeWidth = 1.6f + cfg.glowIntensity * 0.8f
+            linePaint.alpha = if (isLive) (165 + rms * 80f).toInt().coerceIn(100, 245) else 115
             canvas.drawPath(path, linePaint)
         }
     }

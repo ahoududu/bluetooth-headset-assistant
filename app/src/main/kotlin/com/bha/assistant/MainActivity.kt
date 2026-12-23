@@ -56,10 +56,14 @@ import com.bha.assistant.ui.CodecViewModel
 import com.bha.assistant.ui.DashboardScreen
 import com.bha.assistant.ui.RulesScreen
 import com.bha.assistant.ui.SettingsScreen
+import com.bha.assistant.ui.StartupUpdateDialog
 import com.bha.assistant.ui.VisualizerStudioScreen
 import com.bha.assistant.ui.theme.BluetoothHeadsetAssistantTheme
+import com.bha.assistant.util.AppReleaseInfo
+import com.bha.assistant.util.AppUpdateHelper
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -292,9 +296,40 @@ private fun BluetoothHeadsetAssistantRoot(
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
+    var startupUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        if (!startupUpdateChecked) {
+            startupUpdateChecked = true
+            delay(1800L)
+            val app = context.applicationContext as? BluetoothHeadsetAssistantApp
+            val shouldCheck = app?.settingsRepository?.getSettingsSnapshot()?.autoCheckUpdates
+                ?: settings.autoCheckUpdates
+            if (shouldCheck) {
+                AppUpdateHelper.checkLatestRelease().onSuccess { rel ->
+                    if (rel.hasNewerVersion) {
+                        startupUpdateRelease = rel
+                    }
+                }
+            }
+        }
+    }
+
+    startupUpdateRelease?.let { rel ->
+        StartupUpdateDialog(
+            release = rel,
+            resumeTick = resumeTick,
+            onOpenSettings = {
+                isVisualizerFullscreen = false
+                currentTab = MainTab.SETTINGS
+            },
+            onDismiss = { startupUpdateRelease = null }
+        )
+    }
 
     fun showQuickSnackbar(msg: String) {
         uiScope.launch {

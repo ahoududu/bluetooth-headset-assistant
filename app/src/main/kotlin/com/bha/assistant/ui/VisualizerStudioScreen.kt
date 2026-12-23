@@ -1,6 +1,8 @@
 package com.bha.assistant.ui
 
 import android.app.Activity
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -31,6 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -44,6 +48,9 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
@@ -154,20 +161,40 @@ fun VisualizerStudioScreen(
     var showDesktopSyncDialog by remember { mutableStateOf(false) }
     var showSamplingDialog by remember { mutableStateOf(false) }
     var editingModuleId by remember { mutableStateOf<String?>(null) }
+    var soloModuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var hardwareInfo by remember { mutableStateOf(SharedVisualizerHub.getHardwareInfo()) }
 
-    // 真沉浸式全屏控制：进入全屏隐藏系统状态栏与导航栏，退出时恢复
+    val soloModule = if (isFullscreen && soloModuleId != null) {
+        workspaceConfig.modules.firstOrNull { it.id == soloModuleId }
+    } else null
+
+    LaunchedEffect(isFullscreen) {
+        if (!isFullscreen) {
+            soloModuleId = null
+        }
+    }
+
+    BackHandler(enabled = isFullscreen) {
+        soloModuleId = null
+        onToggleFullscreen(false)
+    }
+
+    // 真沉浸式全屏控制：进入全屏隐藏系统栏并保持常亮，退出时恢复
     DisposableEffect(isFullscreen) {
         val window = (context as? Activity)?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        if (isFullscreen && controller != null) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (isFullscreen) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller?.let {
+                it.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
         onDispose {
-            if (isFullscreen && controller != null) {
-                controller.show(WindowInsetsCompat.Type.systemBars())
+            if (isFullscreen) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                controller?.show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }
@@ -351,6 +378,7 @@ fun VisualizerStudioScreen(
                     onToggleMinimalMode = onToggleStudioMinimalMode,
                     onToggleCompactMultiColumn = onToggleCompactMultiColumn,
                     onEnterFullscreen = {
+                        soloModuleId = null
                         showFullscreenHud = true
                         onToggleFullscreen(true)
                     },
@@ -363,7 +391,7 @@ fun VisualizerStudioScreen(
                 )
             }
 
-            // 2. 可滚动 12 列 2D Bento (HTML rowspan 风格) 自由拼装网格区
+            // 2. 可滚动 12 列 2D Bento 网格区 / 单效直接全屏独奏舞台
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -377,80 +405,100 @@ fun VisualizerStudioScreen(
                         } else base
                     }
             ) {
-                val minimalPadding = workspaceConfig.studioMinimalMode && !editLayoutMode
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(
-                            horizontal = when {
-                                minimalPadding -> 8.dp
-                                isFullscreen -> 12.dp
-                                else -> 16.dp
-                            },
-                            vertical = if (minimalPadding) 8.dp else 10.dp
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(if (minimalPadding) 8.dp else 12.dp)
-                ) {
-                    if (isFullscreen) {
-                        val hudPadDp = when {
-                            !showFullscreenHud -> 4.dp
-                            isCompactScreen -> 96.dp
-                            else -> 58.dp
-                        }
-                        Spacer(modifier = Modifier.height(hudPadDp))
+                if (isFullscreen && soloModule != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(if (workspaceConfig.studioMinimalMode) 0.dp else 8.dp)
+                    ) {
+                        VisualizerModuleContent(
+                            modifier = Modifier.fillMaxSize(),
+                            config = soloModule,
+                            runtime = runtime,
+                            snapshot = snapshot
+                        )
                     }
+                } else {
+                    val minimalPadding = workspaceConfig.studioMinimalMode && !editLayoutMode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(
+                                horizontal = when {
+                                    minimalPadding -> 8.dp
+                                    isFullscreen -> 12.dp
+                                    else -> 16.dp
+                                },
+                                vertical = if (minimalPadding) 8.dp else 10.dp
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (minimalPadding) 8.dp else 12.dp)
+                    ) {
+                        if (isFullscreen) {
+                            val hudPadDp = when {
+                                !showFullscreenHud -> 4.dp
+                                isCompactScreen -> 96.dp
+                                else -> 58.dp
+                            }
+                            Spacer(modifier = Modifier.height(hudPadDp))
+                        }
 
-                    if (workspaceConfig.modules.isEmpty()) {
-                        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(40.dp))
-                                Text("当前画布暂无可视化组件", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "可从 10 款 Foobar 风格音频可视化模块中自由添加与组合",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { showAddModuleSheet = true }) {
-                                        Text("添加可视化组件")
-                                    }
-                                    OutlinedButton(onClick = { onApplyPreset(0) }) {
-                                        Text("恢复默认四联")
+                        if (workspaceConfig.modules.isEmpty()) {
+                            OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(40.dp))
+                                    Text("当前画布暂无可视化组件", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        "可从 ${VisualizerWidgetType.entries.size} 款 Foobar 风格音频可视化模块中自由添加与组合",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(onClick = { showAddModuleSheet = true }) {
+                                            Text("添加可视化组件")
+                                        }
+                                        OutlinedButton(onClick = { onApplyPreset(0) }) {
+                                            Text("恢复默认四联")
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            BentoVisualizerGrid(
+                                modules = workspaceConfig.modules,
+                                legacyGridColumns = workspaceConfig.gridColumns,
+                                allowMultiColumn = !isCompactScreen || workspaceConfig.compactMultiColumnEnabled,
+                                isCompactScreen = isCompactScreen,
+                                gapDp = if (minimalPadding) 8 else 12,
+                                runtime = runtime,
+                                snapshot = snapshot,
+                                editMode = editLayoutMode && !isFullscreen,
+                                minimalMode = workspaceConfig.studioMinimalMode && !editLayoutMode,
+                                onMoveModule = onMoveModule,
+                                onReorderModule = onReorderModule,
+                                onUpdateModule = onUpdateModule,
+                                onEditModule = { editingModuleId = it },
+                                onSoloModule = { targetId ->
+                                    soloModuleId = targetId
+                                    showFullscreenHud = true
+                                    onToggleFullscreen(true)
+                                },
+                                onDuplicateModule = onDuplicateModule,
+                                onRemoveModule = onRemoveModule
+                            )
                         }
-                    } else {
-                        BentoVisualizerGrid(
-                            modules = workspaceConfig.modules,
-                            legacyGridColumns = workspaceConfig.gridColumns,
-                            allowMultiColumn = !isCompactScreen || workspaceConfig.compactMultiColumnEnabled,
-                            isCompactScreen = isCompactScreen,
-                            gapDp = if (minimalPadding) 8 else 12,
-                            runtime = runtime,
-                            snapshot = snapshot,
-                            editMode = editLayoutMode && !isFullscreen,
-                            minimalMode = workspaceConfig.studioMinimalMode && !editLayoutMode,
-                            onMoveModule = onMoveModule,
-                            onReorderModule = onReorderModule,
-                            onUpdateModule = onUpdateModule,
-                            onEditModule = { editingModuleId = it },
-                            onDuplicateModule = onDuplicateModule,
-                            onRemoveModule = onRemoveModule
-                        )
-                    }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                 }
 
-                // 全屏沉浸悬浮控制条（点击屏幕任意处可显隐）
+                // 全屏沉浸悬浮控制条（点击屏幕任意处可显隐；支持单独特效直接全屏与切换）
                 if (isFullscreen) {
                     Box(
                         modifier = Modifier
@@ -480,34 +528,123 @@ fun VisualizerStudioScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = snapshot.activeCodec?.let {
-                                            "${it.codecName} • ${com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(it.sampleRate)}"
-                                        } ?: if (demoPreview) "演示信号全屏模式" else "全屏频谱欣赏",
+                                        text = if (soloModule != null) {
+                                            val codecTag = snapshot.activeCodec?.let {
+                                                " • ${it.codecName} ${com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(it.sampleRate)}"
+                                            }.orEmpty()
+                                            "${soloModule.title}$codecTag"
+                                        } else {
+                                            snapshot.activeCodec?.let {
+                                                "${it.codecName} • ${com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(it.sampleRate)}"
+                                            } ?: if (demoPreview) "演示信号全屏模式" else "全屏频谱欣赏"
+                                        },
                                         style = MonoMetricStyle,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { onApplyPreset(0) },
-                                        label = { Text("经典") }
-                                    )
-                                    FilterChip(
-                                        selected = false,
-                                        onClick = { onApplyPreset(1) },
-                                        label = { Text("母带") }
-                                    )
-                                    FilterChip(
-                                        selected = workspaceConfig.studioMinimalMode,
-                                        onClick = onToggleStudioMinimalMode,
-                                        label = {
-                                            Text(
-                                                if (workspaceConfig.studioMinimalMode) "简洁中" else "简洁",
-                                                maxLines = 1,
-                                                softWrap = false
+
+                                    if (soloModule != null) {
+                                        val mods = workspaceConfig.modules
+                                        val curIdx = mods.indexOfFirst { it.id == soloModule.id }.coerceAtLeast(0)
+                                        if (mods.size > 1) {
+                                            IconButton(
+                                                onClick = {
+                                                    val prevIdx = (curIdx - 1 + mods.size) % mods.size
+                                                    soloModuleId = mods[prevIdx].id
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                                    contentDescription = "上一个特效",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    val nextIdx = (curIdx + 1) % mods.size
+                                                    soloModuleId = mods[nextIdx].id
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Rounded.ArrowForward,
+                                                    contentDescription = "下一个特效",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                val palettes = VisualizerPalette.entries
+                                                val nextPal = palettes[(palettes.indexOf(soloModule.palette) + 1) % palettes.size]
+                                                onUpdateModule(soloModule.id) { it.copy(palette = nextPal) }
+                                            },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            },
+                                            label = { Text("配色", softWrap = false) }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { editingModuleId = soloModule.id },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            },
+                                            label = { Text("调校", softWrap = false) }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { soloModuleId = null },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.GridView, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            },
+                                            label = { Text("网格", softWrap = false) }
+                                        )
+                                    } else {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onApplyPreset(0) },
+                                            label = { Text("经典") }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onApplyPreset(6) },
+                                            label = { Text("彩虹") }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onApplyPreset(7) },
+                                            label = { Text("星空") }
+                                        )
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onApplyPreset(8) },
+                                            label = { Text("喷泉") }
+                                        )
+                                        if (workspaceConfig.modules.isNotEmpty()) {
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = { soloModuleId = workspaceConfig.modules.first().id },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.OpenInFull, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                },
+                                                label = { Text("单效全屏", softWrap = false) }
                                             )
                                         }
-                                    )
+                                        FilterChip(
+                                            selected = workspaceConfig.studioMinimalMode,
+                                            onClick = onToggleStudioMinimalMode,
+                                            label = {
+                                                Text(
+                                                    if (workspaceConfig.studioMinimalMode) "简洁中" else "简洁",
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        )
+                                    }
                                     FilterChip(
                                         selected = demoPreview,
                                         onClick = { demoPreview = !demoPreview },
@@ -519,7 +656,12 @@ fun VisualizerStudioScreen(
                                             )
                                         }
                                     )
-                                    FilledTonalButton(onClick = { onToggleFullscreen(false) }) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            soloModuleId = null
+                                            onToggleFullscreen(false)
+                                        }
+                                    ) {
                                         Icon(
                                             Icons.Rounded.FullscreenExit,
                                             contentDescription = null,
@@ -592,12 +734,19 @@ fun VisualizerStudioScreen(
                 onLiveChange = { updated ->
                     onUpdateModule(mod.id) { updated }
                 },
+                onSoloFullscreen = {
+                    editingModuleId = null
+                    soloModuleId = mod.id
+                    showFullscreenHud = true
+                    onToggleFullscreen(true)
+                },
                 onDuplicate = {
                     onDuplicateModule(mod.id)
                     editingModuleId = null
                 },
                 onDelete = {
                     onRemoveModule(mod.id)
+                    if (soloModuleId == mod.id) soloModuleId = null
                     editingModuleId = null
                 },
                 onClose = { editingModuleId = null }
@@ -770,7 +919,7 @@ private fun PinnedStudioControlBar(
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Text("+ 添加组件(14款)", maxLines = 1, softWrap = false)
+                            Text("+ 添加组件(${VisualizerWidgetType.entries.size}款)", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = onOpenDesktopSync,
@@ -830,6 +979,30 @@ private fun PinnedStudioControlBar(
                                 compactToolsExpanded = false
                             },
                             label = { Text("母带全析台", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(6)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("彩虹特效", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(7)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("梦幻星空", softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                onApplyPreset(8)
+                                compactToolsExpanded = false
+                            },
+                            label = { Text("喷泉花火", softWrap = false) }
                         )
                     }
                 }
@@ -914,7 +1087,7 @@ private fun PinnedStudioControlBar(
                     FilledTonalButton(onClick = onOpenAddModule) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("添加组件 (14款)")
+                        Text("添加组件 (${VisualizerWidgetType.entries.size}款)")
                     }
                     OutlinedButton(onClick = onOpenDesktopSync) {
                         Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -937,6 +1110,9 @@ private fun PinnedStudioControlBar(
                     FilterChip(selected = false, onClick = { onApplyPreset(3) }, label = { Text("极简声波") })
                     FilterChip(selected = false, onClick = { onApplyPreset(4) }, label = { Text("赛博 3D 山脊") })
                     FilterChip(selected = false, onClick = { onApplyPreset(5) }, label = { Text("母带全析台") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(6) }, label = { Text("彩虹幻彩特效") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(7) }, label = { Text("梦幻星空剧场") })
+                    FilterChip(selected = false, onClick = { onApplyPreset(8) }, label = { Text("喷泉花火水景") })
                     FilterChip(
                         selected = demoPreview,
                         onClick = { onToggleDemo(!demoPreview) },
@@ -966,6 +1142,7 @@ private fun BentoVisualizerGrid(
     onReorderModule: (String, String) -> Unit,
     onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
     onEditModule: (String) -> Unit,
+    onSoloModule: (String) -> Unit,
     onDuplicateModule: (String) -> Unit,
     onRemoveModule: (String) -> Unit
 ) {
@@ -1056,6 +1233,7 @@ private fun BentoVisualizerGrid(
                         hoveredTargetId = null
                     },
                     onEditConfig = { onEditModule(mod.id) },
+                    onSoloFullscreen = { onSoloModule(mod.id) },
                     onDuplicate = { onDuplicateModule(mod.id) },
                     onDelete = { onRemoveModule(mod.id) },
                     modifier = Modifier
@@ -1130,6 +1308,7 @@ private fun VisualizerModuleCard(
     onDragReorderDelta: (Offset) -> Unit,
     onDragReorderEnd: () -> Unit,
     onEditConfig: () -> Unit,
+    onSoloFullscreen: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -1195,14 +1374,20 @@ private fun VisualizerModuleCard(
         )
     ) {
         if (minimalMode && !editMode) {
-            VisualizerModuleContent(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(liveHeightDp.roundToInt().dp),
-                config = config,
-                runtime = runtime,
-                snapshot = snapshot
-            )
+                    .clickable(onClick = onSoloFullscreen)
+            ) {
+                VisualizerModuleContent(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(liveHeightDp.roundToInt().dp),
+                    config = config,
+                    runtime = runtime,
+                    snapshot = snapshot
+                )
+            }
         } else {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -1252,6 +1437,14 @@ private fun VisualizerModuleCard(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onSoloFullscreen, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Rounded.OpenInFull,
+                                contentDescription = "单独特效全屏展示",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                         IconButton(onClick = onEditConfig, modifier = Modifier.size(30.dp)) {
                             Icon(
                                 Icons.Rounded.Tune,
@@ -1417,6 +1610,7 @@ private fun EditVisualizerModuleSheetContent(
     config: VisualizerModuleConfig,
     legacyGridColumns: Int,
     onLiveChange: (VisualizerModuleConfig) -> Unit,
+    onSoloFullscreen: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit
@@ -1608,7 +1802,21 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.SPECTROGRAM ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
-            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.NEON_GALAXY_RIBBON ||
+            config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
+            config.type == VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.DNA_HELIX_WAVE ||
+            config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+            config.type == VisualizerWidgetType.AURORA_CURTAIN ||
+            config.type == VisualizerWidgetType.HORIZON_REFLECTION ||
+            config.type == VisualizerWidgetType.CYBER_LASER_TUNNEL ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
+            config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
+            config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
         ) {
             Text("频段柱数 / 密度（最高 128 段）", style = MaterialTheme.typography.labelMedium)
             FlowRow(
@@ -1696,7 +1904,21 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
-            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.NEON_GALAXY_RIBBON ||
+            config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
+            config.type == VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.DNA_HELIX_WAVE ||
+            config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+            config.type == VisualizerWidgetType.AURORA_CURTAIN ||
+            config.type == VisualizerWidgetType.HORIZON_REFLECTION ||
+            config.type == VisualizerWidgetType.CYBER_LASER_TUNNEL ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
+            config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
+            config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
         ) {
             Text(
                 text = String.format(Locale.ROOT, "时间阻尼平滑度：%.0f%%（越大越稳）", smoothing * 100f),
@@ -1711,10 +1933,37 @@ private fun EditVisualizerModuleSheetContent(
 
             if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
                 config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
-                config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+                config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+                config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+                config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
+                config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+                config.type == VisualizerWidgetType.DNA_HELIX_WAVE ||
+                config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+                config.type == VisualizerWidgetType.AURORA_CURTAIN ||
+                config.type == VisualizerWidgetType.CYBER_LASER_TUNNEL ||
+                config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
+                config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
+                config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
+                config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
             ) {
                 Text(
-                    text = String.format(Locale.ROOT, "峰值帽下落速度：%.2fx", peakDecay),
+                    text = String.format(
+                        Locale.ROOT,
+                        when (config.type) {
+                            VisualizerWidgetType.MATRIX_DIGITAL_RAIN -> "矩阵雨下落速度：%.2fx"
+                            VisualizerWidgetType.RAINBOW_FOUNTAIN -> "彩虹抛射流速倍率：%.2fx"
+                            VisualizerWidgetType.MUSIC_FOUNTAIN -> "喷泉水柱流速倍率：%.2fx"
+                            VisualizerWidgetType.BEAT_FIREWORKS -> "礼花绽放速度倍率：%.2fx"
+                            VisualizerWidgetType.WATER_RIPPLE_POOL -> "水波扩散速度倍率：%.2fx"
+                            VisualizerWidgetType.PLASMA_ARC_FIELD,
+                            VisualizerWidgetType.DNA_HELIX_WAVE,
+                            VisualizerWidgetType.GALAXY_VORTEX,
+                            VisualizerWidgetType.AURORA_CURTAIN,
+                            VisualizerWidgetType.CYBER_LASER_TUNNEL -> "流光动画速率倍率：%.2fx"
+                            else -> "峰值帽下落速度：%.2fx"
+                        },
+                        peakDecay
+                    ),
                     style = MonoMetricStyle
                 )
                 Slider(
@@ -1732,10 +1981,17 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
             config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
-            config.type == VisualizerWidgetType.VU_METER
+            config.type == VisualizerWidgetType.VU_METER ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN
         ) {
             Text(
-                text = String.format(Locale.ROOT, "柱体圆角半径：%.1f dp", cornerRadiusDp),
+                text = String.format(
+                    Locale.ROOT,
+                    if (config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN) "丝线 / 微粒粗细：%.1f dp" else "柱体圆角半径：%.1f dp",
+                    cornerRadiusDp
+                ),
                 style = MonoMetricStyle
             )
             Slider(
@@ -1751,7 +2007,8 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
-            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER
+            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
+            config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN
         ) {
             Text(
                 text = String.format(Locale.ROOT, "频柱间距：%.1f dp", barGapDp),
@@ -1782,7 +2039,10 @@ private fun EditVisualizerModuleSheetContent(
 
         if (config.type == VisualizerWidgetType.OSCILLOSCOPE ||
             config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
-            config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT
+            config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT ||
+            config.type == VisualizerWidgetType.NEON_GALAXY_RIBBON ||
+            config.type == VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE ||
+            config.type == VisualizerWidgetType.DNA_HELIX_WAVE
         ) {
             Text(
                 text = String.format(Locale.ROOT, "波形轨迹线宽：%.1f dp", lineWidth),
@@ -1826,7 +2086,10 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
             config.type == VisualizerWidgetType.WAVE_ENVELOPE ||
             config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT ||
-            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.HORIZON_REFLECTION
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1850,7 +2113,10 @@ private fun EditVisualizerModuleSheetContent(
 
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
-            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1858,7 +2124,10 @@ private fun EditVisualizerModuleSheetContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "显示峰值保持下落帽 (Peak Hold)",
+                    text = when (config.type) {
+                        VisualizerWidgetType.MUSIC_FOUNTAIN -> "显示水花飞溅微雾"
+                        else -> "显示峰值保持下落帽 (Peak Hold)"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
@@ -1873,6 +2142,15 @@ private fun EditVisualizerModuleSheetContent(
         }
 
         HorizontalDivider()
+
+        FilledTonalButton(
+            onClick = onSoloFullscreen,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("单独特效全屏展示")
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1929,7 +2207,7 @@ private fun DesktopWidgetStyleDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "选择「全能频谱」桌面小组件的默认样式、全套桌面小组件配色与实时刷新率（也可在桌面添加全部 10 款独立频谱组件并自由拖拽尺寸）：",
+                    "选择「全能频谱」桌面小组件的默认样式、全套桌面小组件配色与实时刷新率（共 ${WidgetVisualizerStyle.entries.size} 款样式可选）：",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text("可视化样式（全能频谱小组件）", style = MaterialTheme.typography.labelMedium)

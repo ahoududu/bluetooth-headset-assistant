@@ -62,6 +62,62 @@ enum class VisualizerWidgetType(val label: String, val subtitle: String) {
     DUAL_CHANNEL_MIRROR_CURVE(
         label = "3D 山脊地形频谱",
         subtitle = "多帧层叠遮挡透视山峰轮廓，随音乐呈现流动的 3D 声学山脉"
+    ),
+    RAINBOW_BRIDGE(
+        label = "彩虹桥频谱穹顶",
+        subtitle = "双层七彩半圆拱桥声束与水面波光倒影，支持主峰脉冲光环"
+    ),
+    NEON_GALAXY_RIBBON(
+        label = "霓虹极光流彩丝带",
+        subtitle = "低/中/高频多层流体正弦丝带交织律动，自带柔光渐变涟漪"
+    ),
+    MATRIX_DIGITAL_RAIN(
+        label = "赛博矩阵瀑布雨",
+        subtitle = "按频段触发的高速垂直数字光束雨与余晖拖尾粒子矩阵"
+    ),
+    SYMMETRIC_KALEIDOSCOPE(
+        label = "星环万花筒脉冲",
+        subtitle = "八瓣中心旋转对称几何花瓣与和声星环，随鼓点呼吸绽放"
+    ),
+    RAINBOW_FOUNTAIN(
+        label = "流光抛洒彩虹桥",
+        subtitle = "从左下角向右上角斜抛喷涌的多层丝滑虹彩光带与细腻星尘流"
+    ),
+    DNA_HELIX_WAVE(
+        label = "双螺旋光子脉冲",
+        subtitle = "两条 3D 透视交织极光螺旋光带与能量氢键，随音频起伏流转"
+    ),
+    GALAXY_VORTEX(
+        label = "星云旋涡吸积盘",
+        subtitle = "黑洞视界低频脉冲光环与阿基米德螺旋星臂粒子的深空旋转声场"
+    ),
+    AURORA_CURTAIN(
+        label = "极光垂幕波动流",
+        subtitle = "仿极地夜空纵向渐变极光光帘与随旋律飘逸摆动的亮缘波纹"
+    ),
+    HORIZON_REFLECTION(
+        label = "星海极光倒影",
+        subtitle = "流畅对数极光山峦轮廓叠加实时水波横向扰动镜像倒影与星点"
+    ),
+    CYBER_LASER_TUNNEL(
+        label = "赛博霓虹穿梭隧道",
+        subtitle = "由远及近高速穿梭的 3D 透视多边形光环与节拍射线激光隧道"
+    ),
+    MUSIC_FOUNTAIN(
+        label = "霓虹音乐喷泉",
+        subtitle = "多股扇形喷涌水柱与重力抛落晶莹水珠，随节拍冲天绽放水雾"
+    ),
+    BEAT_FIREWORKS(
+        label = "声浪花火礼花",
+        subtitle = "随鼓点升空并在夜空绽放的细锐彩色尾迹与重力星火流星雨"
+    ),
+    WATER_RIPPLE_POOL(
+        label = "声波共振水漪",
+        subtitle = "低/中/高频各自激起向四周扩散渐隐的同心光波纹与干涉涟漪"
+    ),
+    PLASMA_ARC_FIELD(
+        label = "等离子音频电弧",
+        subtitle = "双电极间随音乐跃动的分形霓虹丝状闪电弧与电离微粒力场"
     )
 }
 
@@ -99,7 +155,8 @@ enum class VisualizerPalette(val label: String) {
     NEON_VIOLET("霓虹紫晶"),
     EMERALD_MATRIX("翡翠矩阵"),
     SUNSET_GOLD("落日鎏金"),
-    AURORA_ICE("极光冰蓝")
+    AURORA_ICE("极光冰蓝"),
+    RAINBOW_PRISM("幻彩极光彩虹")
 }
 
 /**
@@ -135,7 +192,21 @@ enum class WidgetVisualizerStyle(val label: String) {
     CIRCULAR_WAVE_ORBIT("圆环声波轨道"),
     PEAK_CORRELATION_METER("三频能量与余量仪"),
     FLOATING_PARTICLE_SPECTRUM("流光粒子频谱"),
-    DUAL_CHANNEL_MIRROR_CURVE("3D 山脊地形频谱");
+    DUAL_CHANNEL_MIRROR_CURVE("3D 山脊地形频谱"),
+    RAINBOW_BRIDGE("彩虹桥频谱穹顶"),
+    NEON_GALAXY_RIBBON("霓虹极光丝带"),
+    MATRIX_DIGITAL_RAIN("赛博矩阵雨"),
+    SYMMETRIC_KALEIDOSCOPE("星环万花筒"),
+    RAINBOW_FOUNTAIN("流光抛洒彩虹桥"),
+    DNA_HELIX_WAVE("双螺旋光子脉冲"),
+    GALAXY_VORTEX("星云旋涡吸积盘"),
+    AURORA_CURTAIN("极光垂幕波动流"),
+    HORIZON_REFLECTION("星海极光倒影"),
+    CYBER_LASER_TUNNEL("赛博霓虹隧道"),
+    MUSIC_FOUNTAIN("霓虹音乐喷泉"),
+    BEAT_FIREWORKS("声浪花火礼花"),
+    WATER_RIPPLE_POOL("声波共振水漪"),
+    PLASMA_ARC_FIELD("等离子音频电弧");
 
     fun toWidgetType(): VisualizerWidgetType = when (this) {
         SPECTRUM_PEAK -> VisualizerWidgetType.SPECTRUM_PEAK
@@ -152,6 +223,20 @@ enum class WidgetVisualizerStyle(val label: String) {
         PEAK_CORRELATION_METER -> VisualizerWidgetType.PEAK_CORRELATION_METER
         FLOATING_PARTICLE_SPECTRUM -> VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM
         DUAL_CHANNEL_MIRROR_CURVE -> VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
+        RAINBOW_BRIDGE -> VisualizerWidgetType.RAINBOW_BRIDGE
+        NEON_GALAXY_RIBBON -> VisualizerWidgetType.NEON_GALAXY_RIBBON
+        MATRIX_DIGITAL_RAIN -> VisualizerWidgetType.MATRIX_DIGITAL_RAIN
+        SYMMETRIC_KALEIDOSCOPE -> VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE
+        RAINBOW_FOUNTAIN -> VisualizerWidgetType.RAINBOW_FOUNTAIN
+        DNA_HELIX_WAVE -> VisualizerWidgetType.DNA_HELIX_WAVE
+        GALAXY_VORTEX -> VisualizerWidgetType.GALAXY_VORTEX
+        AURORA_CURTAIN -> VisualizerWidgetType.AURORA_CURTAIN
+        HORIZON_REFLECTION -> VisualizerWidgetType.HORIZON_REFLECTION
+        CYBER_LASER_TUNNEL -> VisualizerWidgetType.CYBER_LASER_TUNNEL
+        MUSIC_FOUNTAIN -> VisualizerWidgetType.MUSIC_FOUNTAIN
+        BEAT_FIREWORKS -> VisualizerWidgetType.BEAT_FIREWORKS
+        WATER_RIPPLE_POOL -> VisualizerWidgetType.WATER_RIPPLE_POOL
+        PLASMA_ARC_FIELD -> VisualizerWidgetType.PLASMA_ARC_FIELD
     }
 }
 
@@ -674,6 +759,167 @@ object VisualizerPresets {
             palette = VisualizerPalette.CYBER_CYAN
         )
     )
+
+    fun rainbowShowcaseFour(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "rb_fountain",
+            type = VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            title = "流光抛洒彩虹桥",
+            widthCols12 = 12,
+            heightDp = 280,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.7f
+        ),
+        VisualizerModuleConfig(
+            id = "rb_bridge",
+            type = VisualizerWidgetType.RAINBOW_BRIDGE,
+            title = "彩虹桥频谱穹顶",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            barCount = 48,
+            glowIntensity = 0.65f
+        ),
+        VisualizerModuleConfig(
+            id = "rb_ribbon",
+            type = VisualizerWidgetType.NEON_GALAXY_RIBBON,
+            title = "霓虹极光流彩丝带",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            barCount = 48,
+            glowIntensity = 0.55f
+        ),
+        VisualizerModuleConfig(
+            id = "rb_kaleido",
+            type = VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE,
+            title = "星环万花筒脉冲",
+            widthCols12 = 6,
+            heightDp = 230,
+            palette = VisualizerPalette.NEON_VIOLET,
+            barCount = 32,
+            glowIntensity = 0.6f
+        ),
+        VisualizerModuleConfig(
+            id = "rb_matrix",
+            type = VisualizerWidgetType.MATRIX_DIGITAL_RAIN,
+            title = "赛博矩阵瀑布雨",
+            widthCols12 = 6,
+            heightDp = 230,
+            palette = VisualizerPalette.EMERALD_MATRIX,
+            barCount = 48,
+            glowIntensity = 0.5f
+        )
+    )
+
+    fun cosmicShowcaseFive(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "cos_horizon",
+            type = VisualizerWidgetType.HORIZON_REFLECTION,
+            title = "星海极光倒影",
+            widthCols12 = 12,
+            heightDp = 260,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            glowIntensity = 0.65f
+        ),
+        VisualizerModuleConfig(
+            id = "cos_galaxy",
+            type = VisualizerWidgetType.GALAXY_VORTEX,
+            title = "星云旋涡吸积盘",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.7f
+        ),
+        VisualizerModuleConfig(
+            id = "cos_tunnel",
+            type = VisualizerWidgetType.CYBER_LASER_TUNNEL,
+            title = "赛博霓虹穿梭隧道",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "cos_aurora",
+            type = VisualizerWidgetType.AURORA_CURTAIN,
+            title = "极光垂幕波动流",
+            widthCols12 = 6,
+            heightDp = 230,
+            palette = VisualizerPalette.EMERALD_MATRIX,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.6f
+        ),
+        VisualizerModuleConfig(
+            id = "cos_dna",
+            type = VisualizerWidgetType.DNA_HELIX_WAVE,
+            title = "双螺旋光子脉冲",
+            widthCols12 = 6,
+            heightDp = 230,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.65f
+        )
+    )
+
+    fun fountainShowcaseFour(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "fn_fountain",
+            type = VisualizerWidgetType.MUSIC_FOUNTAIN,
+            title = "霓虹音乐喷泉",
+            widthCols12 = 12,
+            heightDp = 280,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.7f
+        ),
+        VisualizerModuleConfig(
+            id = "fn_fireworks",
+            type = VisualizerWidgetType.BEAT_FIREWORKS,
+            title = "声浪花火礼花",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "fn_ripple",
+            type = VisualizerWidgetType.WATER_RIPPLE_POOL,
+            title = "声波共振水漪",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.65f
+        ),
+        VisualizerModuleConfig(
+            id = "fn_plasma",
+            type = VisualizerWidgetType.PLASMA_ARC_FIELD,
+            title = "等离子音频电弧",
+            widthCols12 = 12,
+            heightDp = 230,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.75f
+        )
+    )
 }
 
 /**
@@ -829,10 +1075,49 @@ object VisualizerLayoutOps {
     ): List<VisualizerModuleConfig> {
         val defaultCols = when (type) {
             VisualizerWidgetType.SPECTRUM_PEAK,
-            VisualizerWidgetType.MIRROR_WAVE_BARS -> 12
+            VisualizerWidgetType.MIRROR_WAVE_BARS,
+            VisualizerWidgetType.RAINBOW_BRIDGE,
+            VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            VisualizerWidgetType.HORIZON_REFLECTION,
+            VisualizerWidgetType.MUSIC_FOUNTAIN,
+            VisualizerWidgetType.PLASMA_ARC_FIELD,
+            VisualizerWidgetType.NEON_GALAXY_RIBBON -> 12
             VisualizerWidgetType.MUSICAL_SPECTRUM,
-            VisualizerWidgetType.SPECTROGRAM -> 8
+            VisualizerWidgetType.SPECTROGRAM,
+            VisualizerWidgetType.AURORA_CURTAIN,
+            VisualizerWidgetType.DNA_HELIX_WAVE,
+            VisualizerWidgetType.MATRIX_DIGITAL_RAIN -> 8
             else -> 6
+        }
+        val defaultPalette = when (type) {
+            VisualizerWidgetType.RAINBOW_BRIDGE,
+            VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            VisualizerWidgetType.DNA_HELIX_WAVE,
+            VisualizerWidgetType.BEAT_FIREWORKS,
+            VisualizerWidgetType.NEON_GALAXY_RIBBON -> VisualizerPalette.RAINBOW_PRISM
+            VisualizerWidgetType.MATRIX_DIGITAL_RAIN,
+            VisualizerWidgetType.AURORA_CURTAIN -> VisualizerPalette.EMERALD_MATRIX
+            VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE,
+            VisualizerWidgetType.PLASMA_ARC_FIELD,
+            VisualizerWidgetType.GALAXY_VORTEX -> VisualizerPalette.NEON_VIOLET
+            VisualizerWidgetType.HORIZON_REFLECTION,
+            VisualizerWidgetType.WATER_RIPPLE_POOL -> VisualizerPalette.AURORA_ICE
+            VisualizerWidgetType.CYBER_LASER_TUNNEL,
+            VisualizerWidgetType.MUSIC_FOUNTAIN -> VisualizerPalette.CYBER_CYAN
+            else -> VisualizerPalette.FOOBAR_CLASSIC
+        }
+        val defaultCardTheme = when (type) {
+            VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            VisualizerWidgetType.GALAXY_VORTEX,
+            VisualizerWidgetType.AURORA_CURTAIN,
+            VisualizerWidgetType.HORIZON_REFLECTION,
+            VisualizerWidgetType.CYBER_LASER_TUNNEL,
+            VisualizerWidgetType.DNA_HELIX_WAVE,
+            VisualizerWidgetType.MUSIC_FOUNTAIN,
+            VisualizerWidgetType.BEAT_FIREWORKS,
+            VisualizerWidgetType.WATER_RIPPLE_POOL,
+            VisualizerWidgetType.PLASMA_ARC_FIELD -> VisualizerCardTheme.OLED_BLACK
+            else -> VisualizerCardTheme.DARK_SLATE
         }
         val defaultStyle = when (type) {
             VisualizerWidgetType.SPECTRUM_PEAK -> VisualizerRenderStyle.BARS_LED
@@ -845,7 +1130,9 @@ object VisualizerLayoutOps {
             title = type.label,
             widthCols12 = defaultCols,
             heightDp = 220,
-            renderStyle = defaultStyle
+            palette = defaultPalette,
+            renderStyle = defaultStyle,
+            cardTheme = defaultCardTheme
         )
     }
 

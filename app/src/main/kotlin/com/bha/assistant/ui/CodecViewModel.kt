@@ -517,7 +517,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             2 -> VisualizerPresets.hiResAnalyzer()
             3 -> VisualizerPresets.ambientDesk()
             4 -> VisualizerPresets.cyberRidgeFour()
-            else -> VisualizerPresets.masteringProSix()
+            5 -> VisualizerPresets.masteringProSix()
+            6 -> VisualizerPresets.rainbowShowcaseFour()
+            7 -> VisualizerPresets.cosmicShowcaseFive()
+            else -> VisualizerPresets.fountainShowcaseFour()
         }
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { it.copy(modules = modules) }

@@ -1,3 +1,5 @@
+import java.io.FileInputStream
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -14,18 +16,31 @@ android {
     applicationId = "com.bha.assistant"
     minSdk = 29
     targetSdk = 36
-    versionCode = 10
-    versionName = "1.3.2"
+    versionCode = 11
+    versionName = "1.3.3"
   }
 
   signingConfigs {
-    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-    if (!ksPath.isNullOrBlank()) {
+    val signingProps = Properties().apply {
+      val propFile = rootProject.file("signing.properties")
+      if (propFile.isFile) {
+        FileInputStream(propFile).use { load(it) }
+      }
+    }
+    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+      ?: signingProps.getProperty("keystorePath")?.takeIf { it.isNotBlank() }
+    val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+      ?: signingProps.getProperty("keystorePassword")?.takeIf { it.isNotBlank() }
+    val kAlias = System.getenv("ANDROID_KEYSTORE_ALIAS")?.takeIf { it.isNotBlank() }
+      ?: signingProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    val kPass = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+      ?: signingProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()) {
       create("release") {
         storeFile = file(ksPath)
-        storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-        keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-        keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        storePassword = ksPass
+        keyAlias = kAlias
+        keyPassword = kPass
       }
     }
   }

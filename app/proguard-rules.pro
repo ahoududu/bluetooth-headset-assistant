@@ -6,6 +6,12 @@
 }
 -keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
 -keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
+-keepclasseswithmembers,includedescriptorclasses class com.bha.assistant.util.** {
+    public *;
+    synthetic *;
+}
+-keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.util.** { *; }
+-keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.util.** { *; }
 -keepclassmembers enum com.bha.assistant.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);

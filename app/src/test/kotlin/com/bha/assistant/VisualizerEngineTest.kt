@@ -71,7 +71,7 @@ class VisualizerEngineTest {
         val removed = VisualizerLayoutOps.removeModule(duped, "custom_phase")
         assertEquals(4, removed.size)
         assertFalse(removed.any { it.id == "custom_phase" })
-        assertEquals(14, VisualizerWidgetType.entries.size)
+        assertEquals(28, VisualizerWidgetType.entries.size)
     }
 
     @Test
@@ -160,11 +160,11 @@ class VisualizerEngineTest {
     }
 
     @Test
-    fun widgetVisualizerStylesAndRefreshModes_coverAllFourteenTypesAndSmoothIntervals() {
+    fun widgetVisualizerStylesAndRefreshModes_coverAllTwentyEightTypesAndSmoothIntervals() {
         val mapped = WidgetVisualizerStyle.entries.map { it.toWidgetType() }.toSet()
         assertEquals(VisualizerWidgetType.entries.toSet(), mapped)
-        assertEquals(14, WidgetVisualizerStyle.entries.size)
-        assertEquals(8, VisualizerPalette.entries.size)
+        assertEquals(28, WidgetVisualizerStyle.entries.size)
+        assertEquals(9, VisualizerPalette.entries.size)
         assertEquals(8, WidgetRefreshMode.entries.size)
         assertEquals(4, StudioFpsMode.entries.size)
         assertTrue(WidgetRefreshMode.MAX_120HZ.intervalMs <= 10L)
@@ -308,8 +308,18 @@ class VisualizerEngineTest {
 
         val cyber4 = VisualizerPresets.cyberRidgeFour()
         val mastering6 = VisualizerPresets.masteringProSix()
+        val rainbow4 = VisualizerPresets.rainbowShowcaseFour()
+        val cosmic5 = VisualizerPresets.cosmicShowcaseFive()
+        val fountain4 = VisualizerPresets.fountainShowcaseFour()
         assertEquals(3, cyber4.size)
         assertEquals(4, mastering6.size)
+        assertEquals(5, rainbow4.size)
+        assertEquals(5, cosmic5.size)
+        assertEquals(4, fountain4.size)
+        assertEquals(VisualizerWidgetType.RAINBOW_FOUNTAIN, rainbow4.first().type)
+        assertEquals(VisualizerPalette.RAINBOW_PRISM, rainbow4.first().palette)
+        assertEquals(VisualizerWidgetType.HORIZON_REFLECTION, cosmic5.first().type)
+        assertEquals(VisualizerWidgetType.MUSIC_FOUNTAIN, fountain4.first().type)
 
         val clamped = VisualizerModuleConfig(
             id = "clamp_test",

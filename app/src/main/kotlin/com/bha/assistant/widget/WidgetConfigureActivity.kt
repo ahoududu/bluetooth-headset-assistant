@@ -254,7 +254,7 @@ private fun VisualizerWidgetConfigScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("频谱展示样式（14 款）", style = MaterialTheme.typography.titleSmall)
+                    Text("频谱展示样式（${WidgetVisualizerStyle.entries.size} 款）", style = MaterialTheme.typography.titleSmall)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -269,7 +269,7 @@ private fun VisualizerWidgetConfigScreen(
                     }
 
                     HorizontalDivider()
-                    Text("配色方案（8 套）", style = MaterialTheme.typography.titleSmall)
+                    Text("配色方案（${VisualizerPalette.entries.size} 套）", style = MaterialTheme.typography.titleSmall)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
