@@ -141,7 +141,6 @@ jobs:
             exit 1
           fi
           "${BUILD_TOOLS}/apksigner" verify --verbose "$REL_OUT"
-          cp "app/build/outputs/apk/debug/app-debug.apk" "${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-debug.apk"
 
       - name: Upload staged release APKs
         uses: actions/upload-artifact@v4
@@ -179,8 +178,7 @@ jobs:
           ## 蓝牙耳机助手 {tag}
 
           ### 附件说明
-          - **`BluetoothHeadsetAssistant-{tag}-release.apk`（推荐下载 / 应用内自动更新使用）**：已使用统一正式签名证书签名 + 开启 R8 混淆与资源压缩。
-          - **`BluetoothHeadsetAssistant-{tag}-debug.apk`**：调试签名版本安装包。
+          - **`BluetoothHeadsetAssistant-{tag}-release.apk`（推荐下载 / 应用内自动更新使用）**：已使用仓库统一正式签名证书签名 + 开启 R8 混淆与资源压缩（不附带随机调试证书 APK，避免密钥错乱）。
           - **`BluetoothHeadsetAssistant-{tag}-SHA256SUMS.txt`**：发布包 SHA-256 校验和。
           """)
           with open(os.path.join(os.environ["RUNNER_TEMP"], "release_notes.md"), "w", encoding="utf-8") as f:
