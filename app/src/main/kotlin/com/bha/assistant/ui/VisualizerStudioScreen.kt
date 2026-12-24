@@ -1,6 +1,7 @@
 package com.bha.assistant.ui
 
 import android.app.Activity
+import android.media.AudioManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragHandle
@@ -51,7 +53,9 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -108,12 +112,23 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.bha.assistant.audio.AudioCaptureSource
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
+import com.bha.assistant.audio.CaptureDiagnosticBanner
+import com.bha.assistant.audio.CaptureDiagnosticEvaluator
+import com.bha.assistant.audio.CaptureDiagnosticKind
+import com.bha.assistant.audio.PlaybackCaptureEngine
+import com.bha.assistant.audio.PlaybackCaptureState
+import com.bha.assistant.audio.PlaybackCaptureStatus
 import com.bha.assistant.audio.SharedVisualizerHub
 import com.bha.assistant.audio.VisualizerHardwareInfo
+import com.bha.assistant.bluetooth.AudioFlingerProbe
+import com.bha.assistant.bluetooth.OutputPathDiagnostic
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
+import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.FrequencyBandRange
 import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.VisualizerCardTheme
@@ -126,8 +141,10 @@ import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.ui.theme.MonoMetricStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -139,6 +156,9 @@ fun VisualizerStudioScreen(
     isFullscreen: Boolean,
     onToggleFullscreen: (Boolean) -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
+    onStartPlaybackCapture: () -> Unit = {},
+    onStopPlaybackCapture: () -> Unit = {},
+    onOpenSoundSettings: () -> Unit = {},
     onSetGridColumns: (Int) -> Unit,
     onApplyPreset: (Int) -> Unit,
     onAddModule: (VisualizerWidgetType) -> Unit,
@@ -155,6 +175,10 @@ fun VisualizerStudioScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
+    val playbackCaptureState by PlaybackCaptureEngine.state.collectAsStateWithLifecycle()
+    val latestPlaybackActive by rememberUpdatedState(playbackCaptureState.isActive)
+    val latestSnapshot by rememberUpdatedState(snapshot)
 
     var editLayoutMode by remember { mutableStateOf(false) }
     var demoPreview by remember { mutableStateOf(false) }
@@ -165,6 +189,9 @@ fun VisualizerStudioScreen(
     var editingModuleId by remember { mutableStateOf<String?>(null) }
     var soloModuleId by rememberSaveable { mutableStateOf<String?>(null) }
     var hardwareInfo by remember { mutableStateOf(SharedVisualizerHub.getHardwareInfo()) }
+    var activeSessionId by remember { mutableIntStateOf(0) }
+    var diagnosticBanner by remember { mutableStateOf<CaptureDiagnosticBanner?>(null) }
+    var dismissedDiagnosticKind by remember { mutableStateOf<CaptureDiagnosticKind?>(null) }
 
     val soloModule = if (isFullscreen && soloModuleId != null) {
         workspaceConfig.modules.firstOrNull { it.id == soloModuleId }
@@ -216,17 +243,24 @@ fun VisualizerStudioScreen(
         lifecycleOwner,
         snapshot.hasRecordAudioPermission,
         demoPreview,
+        playbackCaptureState.isActive,
         workspaceConfig.visualizerCaptureSize,
         workspaceConfig.visualizerSampleRateOverrideHz
     ) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var t = 0f
             var frameCounter = 0
+            var consecutiveSilentMs = 0L
+            var lastDiagEvalMs = 0L
+            var lastOutputDiag: OutputPathDiagnostic? = null
+            var lastOutputDiagAtMs = 0L
+            var lastSessionProbeAtMs = 0L
+            val sessionCooldownUntilMs = HashMap<Int, Long>()
             SharedVisualizerHub.configure(
                 captureSize = workspaceConfig.visualizerCaptureSize,
                 sampleRateOverrideHz = workspaceConfig.visualizerSampleRateOverrideHz
             )
-            var isLiveHardwareActive = if (snapshot.hasRecordAudioPermission && !demoPreview) {
+            var isLiveHardwareActive = if ((snapshot.hasRecordAudioPermission && !demoPreview) || latestPlaybackActive) {
                 SharedVisualizerHub.acquire(context, "studio")
             } else {
                 SharedVisualizerHub.release("studio")
@@ -242,7 +276,8 @@ fun VisualizerStudioScreen(
                 peakLevel = 0f,
                 peakDbfs = -60f,
                 isSilent = true,
-                fftBars128 = silentBars128
+                fftBars128 = silentBars128,
+                captureSource = AudioCaptureSource.NONE
             )
 
             try {
@@ -250,7 +285,10 @@ fun VisualizerStudioScreen(
                     val cfg = latestConfig
                     val frameIntervalMs = cfg.effectiveStudioIntervalMs()
                     val dtScale = (frameIntervalMs / 16f).coerceIn(0.25f, 2.5f)
-                    if (!demoPreview && snapshot.hasRecordAudioPermission && !isLiveHardwareActive && frameCounter % 30 == 0) {
+                    val playbackNowActive = latestPlaybackActive
+                    if (!demoPreview && (snapshot.hasRecordAudioPermission || playbackNowActive) &&
+                        !isLiveHardwareActive && frameCounter % 30 == 0
+                    ) {
                         isLiveHardwareActive = SharedVisualizerHub.acquire(context, "studio")
                         if (isLiveHardwareActive) {
                             hardwareInfo = SharedVisualizerHub.getHardwareInfo()
@@ -258,6 +296,11 @@ fun VisualizerStudioScreen(
                     }
                     val rawFrame = when {
                         demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t, waveformCount = 192)
+                        playbackNowActive -> SharedVisualizerHub.readFrame(
+                            context = context,
+                            owner = "studio",
+                            maxAgeMs = (frameIntervalMs / 2L).coerceIn(2L, 12L)
+                        ) ?: silentFrame
                         isLiveHardwareActive -> SharedVisualizerHub.readFrame(
                             context = context,
                             owner = "studio",
@@ -265,8 +308,99 @@ fun VisualizerStudioScreen(
                         ) ?: silentFrame
                         else -> silentFrame
                     }
-                    if (isLiveHardwareActive && frameCounter % 60 == 0) {
+                    if ((isLiveHardwareActive || playbackNowActive) && frameCounter % 60 == 0) {
                         hardwareInfo = SharedVisualizerHub.getHardwareInfo()
+                    }
+
+                    // 实时无信号 / 空间音效诊断 + 自动尝试直连活跃音轨 sessionId（无弹窗、无屏幕共享胶囊）
+                    val currentHubSid = SharedVisualizerHub.getActiveSessionId()
+                    if (activeSessionId != currentHubSid) {
+                        activeSessionId = currentHubSid
+                    }
+                    val activeSrc = if (demoPreview) {
+                        AudioCaptureSource.DEMO
+                    } else if (playbackNowActive) {
+                        AudioCaptureSource.PLAYBACK_CAPTURE
+                    } else if (currentHubSid > 0) {
+                        AudioCaptureSource.VISUALIZER_SESSION
+                    } else {
+                        AudioCaptureSource.VISUALIZER_MIX
+                    }
+                    val isMusicActive = audioManager?.isMusicActive == true
+                    val isInitFailed = !demoPreview && snapshot.hasRecordAudioPermission &&
+                        !playbackNowActive && !isLiveHardwareActive
+                    if (!demoPreview && snapshot.hasRecordAudioPermission && isMusicActive && rawFrame.isSilent) {
+                        consecutiveSilentMs = (consecutiveSilentMs + frameIntervalMs).coerceAtMost(30_000L)
+                    } else if (!rawFrame.isSilent || !isMusicActive || demoPreview) {
+                        consecutiveSilentMs = 0L
+                    }
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (!isMusicActive && currentHubSid > 0 && !playbackNowActive) {
+                        SharedVisualizerHub.switchToGlobalMix(context, "studio")
+                        activeSessionId = 0
+                    }
+                    if (!demoPreview && !playbackNowActive && snapshot.hasRecordAudioPermission &&
+                        isMusicActive && latestSnapshot.hasDumpPermission &&
+                        consecutiveSilentMs >= (if (currentHubSid > 0) 1400L else 700L) &&
+                        nowMs - lastSessionProbeAtMs >= 2500L
+                    ) {
+                        lastSessionProbeAtMs = nowMs
+                        if (currentHubSid > 0) {
+                            sessionCooldownUntilMs[currentHubSid] = nowMs + 15_000L
+                        }
+                        val sessions = withContext(Dispatchers.IO) {
+                            AudioFlingerProbe.queryActiveAudibleSessions(context)
+                        }
+                        val candidate = sessions.firstOrNull { s ->
+                            val until = sessionCooldownUntilMs[s.sessionId] ?: 0L
+                            nowMs >= until
+                        }
+                        if (candidate != null) {
+                            val switched = SharedVisualizerHub.trySwitchToSession(context, "studio", candidate.sessionId)
+                            if (switched) {
+                                activeSessionId = candidate.sessionId
+                                isLiveHardwareActive = true
+                                hardwareInfo = SharedVisualizerHub.getHardwareInfo()
+                                consecutiveSilentMs = 0L
+                            } else {
+                                sessionCooldownUntilMs[candidate.sessionId] = nowMs + 15_000L
+                            }
+                        } else if (currentHubSid > 0) {
+                            SharedVisualizerHub.switchToGlobalMix(context, "studio")
+                            activeSessionId = 0
+                        }
+                    }
+                    if (nowMs - lastDiagEvalMs >= 450L) {
+                        lastDiagEvalMs = nowMs
+                        val snapNow = latestSnapshot
+                        if (consecutiveSilentMs >= 1400L && snapNow.hasDumpPermission &&
+                            nowMs - lastOutputDiagAtMs >= 5000L
+                        ) {
+                            lastOutputDiagAtMs = nowMs
+                            lastOutputDiag = withContext(Dispatchers.IO) {
+                                AudioFlingerProbe.queryOutputPathDiagnostic(context)
+                            }
+                        } else if (consecutiveSilentMs == 0L) {
+                            lastOutputDiag = null
+                        }
+                        val nextBanner = CaptureDiagnosticEvaluator.evaluate(
+                            captureSource = activeSrc,
+                            hasRecordPermission = snapNow.hasRecordAudioPermission,
+                            demoPreview = demoPreview,
+                            isMusicActive = isMusicActive,
+                            isVisualizerInitFailed = isInitFailed,
+                            consecutiveSilentMs = consecutiveSilentMs,
+                            isSpatializerEnabled = snapNow.spatializerStatus.isEnabled,
+                            isHeadsetConnected = snapNow.connectionState == ConnectionState.CONNECTED,
+                            outputPathDiagnostic = lastOutputDiag,
+                            sessionProbeError = SharedVisualizerHub.getLastSessionProbeError()
+                        )
+                        if (nextBanner == null) {
+                            dismissedDiagnosticKind = null
+                        } else if (nextBanner.kind != diagnosticBanner?.kind) {
+                            dismissedDiagnosticKind = null
+                        }
+                        diagnosticBanner = nextBanner
                     }
 
                     val targetBins = rawFrame.fftBars128
@@ -324,6 +458,16 @@ fun VisualizerStudioScreen(
                         val w = rawFrame.waveform[i]
                         runtime.smoothedWave[i] = runtime.smoothedWave[i] * (1f - waveAlpha) + w * waveAlpha
                     }
+                    val waveRight = rawFrame.waveformRight
+                    if (waveRight != null && waveRight.size >= wLen) {
+                        for (i in 0 until wLen) {
+                            val wr = waveRight[i]
+                            runtime.smoothedWaveRight[i] = runtime.smoothedWaveRight[i] * (1f - waveAlpha) + wr * waveAlpha
+                        }
+                        runtime.hasStereoWaveform = true
+                    } else {
+                        runtime.hasStereoWaveform = false
+                    }
 
                     val rmsAlpha = AudioSpectrumMonitor.scaleAlphaForFps(
                         if (rawFrame.rmsLevel > runtime.smoothedRms) 0.22f else 0.09f,
@@ -370,6 +514,8 @@ fun VisualizerStudioScreen(
                     isCompactScreen = isCompactScreen,
                     hasRecordPerm = snapshot.hasRecordAudioPermission,
                     demoPreview = demoPreview,
+                    playbackCaptureState = playbackCaptureState,
+                    activeSessionId = activeSessionId,
                     editLayoutMode = editLayoutMode,
                     studioMinimalMode = workspaceConfig.studioMinimalMode,
                     compactMultiColumnEnabled = workspaceConfig.compactMultiColumnEnabled,
@@ -378,6 +524,13 @@ fun VisualizerStudioScreen(
                     studioCustomFps = workspaceConfig.studioCustomFps,
                     captureSize = hardwareInfo.captureSize,
                     onToggleDemo = { demoPreview = it },
+                    onTogglePlaybackCapture = {
+                        if (playbackCaptureState.isActive || playbackCaptureState.isStarting) {
+                            onStopPlaybackCapture()
+                        } else {
+                            onStartPlaybackCapture()
+                        }
+                    },
                     onToggleEditMode = { editLayoutMode = !editLayoutMode },
                     onToggleMinimalMode = onToggleStudioMinimalMode,
                     onToggleCompactMultiColumn = onToggleCompactMultiColumn,
@@ -393,6 +546,20 @@ fun VisualizerStudioScreen(
                     onOpenSamplingSettings = { showSamplingDialog = true },
                     onCycleStudioFps = onCycleStudioFps
                 )
+
+                val visibleBanner = diagnosticBanner?.takeIf { it.kind != dismissedDiagnosticKind }
+                AnimatedVisibility(visible = visibleBanner != null) {
+                    visibleBanner?.let { banner ->
+                        CaptureDiagnosticBannerCard(
+                            banner = banner,
+                            onSwitchToPlaybackCapture = onStartPlaybackCapture,
+                            onStopPlaybackCapture = onStopPlaybackCapture,
+                            onOpenSoundSettings = onOpenSoundSettings,
+                            onEnableDemo = { demoPreview = true },
+                            onDismiss = { dismissedDiagnosticKind = banner.kind }
+                        )
+                    }
+                }
             }
 
             // 2. 可滚动 12 列 2D Bento 网格区 / 单效直接全屏独奏舞台
@@ -652,6 +819,23 @@ fun VisualizerStudioScreen(
                                         )
                                     }
                                     FilterChip(
+                                        selected = playbackCaptureState.isActive,
+                                        onClick = {
+                                            if (playbackCaptureState.isActive || playbackCaptureState.isStarting) {
+                                                onStopPlaybackCapture()
+                                            } else {
+                                                onStartPlaybackCapture()
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                if (playbackCaptureState.isActive) "内录中" else "内录",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                    FilterChip(
                                         selected = demoPreview,
                                         onClick = { demoPreview = !demoPreview },
                                         label = {
@@ -721,6 +905,14 @@ fun VisualizerStudioScreen(
             currentCaptureSize = workspaceConfig.visualizerCaptureSize,
             currentSampleRateOverrideHz = workspaceConfig.visualizerSampleRateOverrideHz,
             hardwareInfo = hardwareInfo,
+            playbackCaptureState = playbackCaptureState,
+            onTogglePlaybackCapture = {
+                if (playbackCaptureState.isActive || playbackCaptureState.isStarting) {
+                    onStopPlaybackCapture()
+                } else {
+                    onStartPlaybackCapture()
+                }
+            },
             onDismiss = { showSamplingDialog = false },
             onApply = { fps, widgetHz, capSize, srOverride ->
                 onUpdateSamplingConfig(fps, widgetHz, capSize, srOverride)
@@ -763,10 +955,121 @@ fun VisualizerStudioScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun CaptureDiagnosticBannerCard(
+    banner: CaptureDiagnosticBanner,
+    onSwitchToPlaybackCapture: () -> Unit,
+    onStopPlaybackCapture: () -> Unit,
+    onOpenSoundSettings: () -> Unit,
+    onEnableDemo: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = banner.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "关闭提示",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Text(
+                text = banner.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (banner.showSwitchToPlaybackCapture) {
+                    FilledTonalButton(
+                        onClick = onSwitchToPlaybackCapture,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("切换内录采集", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (banner.showStopPlaybackCapture) {
+                    FilledTonalButton(
+                        onClick = onStopPlaybackCapture,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("切回默认采集", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (banner.showOpenSoundSettings) {
+                    OutlinedButton(
+                        onClick = onOpenSoundSettings,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("声音设置", maxLines = 1, softWrap = false)
+                    }
+                }
+                if (banner.showEnableDemo) {
+                    TextButton(
+                        onClick = onEnableDemo,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("演示信号", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun PinnedStudioControlBar(
     isCompactScreen: Boolean,
     hasRecordPerm: Boolean,
     demoPreview: Boolean,
+    playbackCaptureState: PlaybackCaptureState,
+    activeSessionId: Int,
     editLayoutMode: Boolean,
     studioMinimalMode: Boolean,
     compactMultiColumnEnabled: Boolean,
@@ -775,6 +1078,7 @@ private fun PinnedStudioControlBar(
     studioCustomFps: Int,
     captureSize: Int,
     onToggleDemo: (Boolean) -> Unit,
+    onTogglePlaybackCapture: () -> Unit,
     onToggleEditMode: () -> Unit,
     onToggleMinimalMode: () -> Unit,
     onToggleCompactMultiColumn: () -> Unit,
@@ -822,6 +1126,8 @@ private fun PinnedStudioControlBar(
                         Text(
                             text = when {
                                 demoPreview -> "演示·$studioCustomFps"
+                                playbackCaptureState.isActive -> "内录·$studioCustomFps"
+                                activeSessionId > 0 -> "直连·$studioCustomFps"
                                 hasRecordPerm -> "$studioCustomFps FPS"
                                 else -> "未授录音"
                             },
@@ -902,6 +1208,20 @@ private fun PinnedStudioControlBar(
                                 Text("授予频谱权限", maxLines = 1, softWrap = false)
                             }
                         }
+                        FilterChip(
+                            selected = playbackCaptureState.isActive,
+                            onClick = onTogglePlaybackCapture,
+                            label = {
+                                Text(
+                                    when (playbackCaptureState.status) {
+                                        PlaybackCaptureStatus.ACTIVE -> "内录采集: 开"
+                                        PlaybackCaptureStatus.STARTING -> "内录启动中"
+                                        else -> "内录采集(兼容空间音效)"
+                                    },
+                                    softWrap = false
+                                )
+                            }
+                        )
                         FilterChip(
                             selected = studioMinimalMode,
                             onClick = onToggleMinimalMode,
@@ -1045,6 +1365,8 @@ private fun PinnedStudioControlBar(
                             Text(
                                 text = when {
                                     demoPreview -> "演示信号预览中 • 128 段频谱 • $studioCustomFps FPS"
+                                    playbackCaptureState.isActive -> "内录真立体声 • ${playbackCaptureState.fftSize}pt FFT / ${playbackCaptureState.sampleRateHz}Hz • $studioCustomFps FPS"
+                                    activeSessionId > 0 -> "音轨直连 (Session $activeSessionId) • $captureSize 点 FFT • $studioCustomFps FPS"
                                     hasRecordPerm -> "$captureSize 点 FFT / 128 段频谱 • $studioCustomFps FPS（长按卡片或拖动手柄可调序）"
                                     else -> "未授录音权限（点击右侧开启或开演示信号调试）"
                                 },
@@ -1119,6 +1441,19 @@ private fun PinnedStudioControlBar(
                     FilterChip(selected = false, onClick = { onApplyPreset(6) }, label = { Text("彩虹幻彩特效") })
                     FilterChip(selected = false, onClick = { onApplyPreset(7) }, label = { Text("梦幻星空剧场") })
                     FilterChip(selected = false, onClick = { onApplyPreset(8) }, label = { Text("喷泉花火水景") })
+                    FilterChip(
+                        selected = playbackCaptureState.isActive,
+                        onClick = onTogglePlaybackCapture,
+                        label = {
+                            Text(
+                                when (playbackCaptureState.status) {
+                                    PlaybackCaptureStatus.ACTIVE -> "内录中(立体声)"
+                                    PlaybackCaptureStatus.STARTING -> "内录启动中…"
+                                    else -> "内录采集(空间音效)"
+                                }
+                            )
+                        }
+                    )
                     FilterChip(
                         selected = demoPreview,
                         onClick = { onToggleDemo(!demoPreview) },
@@ -2411,6 +2746,8 @@ private fun SamplingAndFpsSettingsDialog(
     currentCaptureSize: Int,
     currentSampleRateOverrideHz: Int,
     hardwareInfo: VisualizerHardwareInfo,
+    playbackCaptureState: PlaybackCaptureState,
+    onTogglePlaybackCapture: () -> Unit,
     onDismiss: () -> Unit,
     onApply: (Int, Int, Int, Int) -> Unit
 ) {
@@ -2437,6 +2774,43 @@ private fun SamplingAndFpsSettingsDialog(
                         style = MonoMetricStyle,
                         modifier = Modifier.padding(10.dp)
                     )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("采集源：${if (playbackCaptureState.isActive) "内录立体声 (AudioPlaybackCapture)" else "默认全局混音 Visualizer(0)"}", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = playbackCaptureState.errorMessage
+                                        ?: "外放开启空间音效/杜比全景声导致无信号时，切换内录可绕过限制并获得真立体声 L/R 波形（需每次授权屏幕捕获）。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (playbackCaptureState.errorMessage != null) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onTogglePlaybackCapture,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text(if (playbackCaptureState.isActive) "停止" else "开启", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                 }
 
                 Text(

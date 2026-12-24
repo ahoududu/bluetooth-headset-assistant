@@ -104,7 +104,12 @@
 
 ## 版本记录
 
-- **`v1.3.5`（当前）**：全特效深度美化、音乐喷泉抛落到地物理重构、全参数受控打通与全代码审查逻辑修复（`versionCode = 13`）——
+- **`v1.3.7`（当前）**：三模音频采集引擎彻底攻克外放空间音效无频谱问题（`versionCode = 15`）——
+  - **无弹窗音轨直连 `Visualizer(activeSessionId)`（推荐主力）**：新增 `AudioFlingerProbe.queryActiveAudibleSessions()` 扫描全部活跃输出线程（优先 `SPATIALIZER` / `OFFLOAD` / `DEEP_BUFFER`），当全局 `Visualizer(0)` 持续静音时自动直连正在发声的音轨 `sessionId`（零授权弹窗、零「屏幕共享中」胶囊，工作台与桌面小组件同步支持，切歌/停播自动重探与回退）。已在小米 15（HyperOS `OS4.0` / Android 17）实测挂载 `SPATIALIZER` 线程 `miSpatializer` 前置效果链并满血跳动。
+  - **内录真立体声采集 `AudioPlaybackCapture`（高画质 / 兜底）**：新增独立 `PlaybackCaptureService`（`mediaProjection` 前台服务）与纯 Kotlin Hann 窗 FFT 立体声引擎；Android 14+ 默认选择整个屏幕（`MediaProjectionConfig.createConfigForDefaultDisplay()`），开启时李萨如相位图升级为真实 `TRUE L/R` 立体声 XY。
+  - **空间音效 / Offload 异常诊断横幅**：结合 `Spatializer` 状态与 `AudioFlinger` 输出线程诊断，播放持续无信号时自动提示原因并提供一键切换内录、直达声音设置或开启演示信号。
+  - 全部 **53 项单元测试**、`lintDebug` 与正式签名 `assembleRelease` 验证通过。
+- **`v1.3.5`**：全特效深度美化、音乐喷泉抛落到地物理重构、全参数受控打通与全代码审查逻辑修复（`versionCode = 13`）——
   - **喷泉落地物理与特效质感升级**：重构「霓虹音乐喷泉」，改用连续高压水柱、顶部泡沫水冠、按真实时间步长节流的 1800 槽无提前消失双侧对称水帘与池面回弹水花涟漪（彻底消除高刷截断与烟花散射感）；同步升级「声浪花火礼花」（多弹壳升空尾迹、三花型与流行尾迹）、「声波共振水漪」（多频段共振中心与谐波内环）、「等离子音频电弧」（双电极电晕尖刺与二次分叉）及彩虹桥/极光/旋涡/双螺旋等共 28 款特效细节，并全面打通工作台与桌面小组件全部自定义参数（包括采样段位 `barCount`、`showGrid`、`showPeakHold`、`glowIntensity`、`lineWidthDp`、`cornerRadiusDp` 及 96k/192kHz 高采样率频率边界切片映射）。
   - **全仓深度审计与稳定性加固**：修复 `AppUpdateHelper` Debug 更新包选择与 SemVer 解析、逐项 JSON 容错防止单条不兼容枚举清零工作台/调音配置、蓝牙活跃 A2DP 设备同步与空活跃设备处理、Android 14+ 连入瞬时防炸耳保护与 CDM 授权后自动续跑规则、HFP 非活跃设备过滤与多段通话恢复、AudioFlinger `0x` 列容错及 BLE Audio 识别、`CodecViewModel` 对账死锁与「同步到桌面」多实例覆盖、`CodecAutoSwitchService` / 小组件冷启动持久化异步重刷及 `ARGB_8888` 高刷 IPC 尺寸限幅；增补多项回归单测（48 项单测全绿）。
 - **`v1.3.4`**：首个由 GitHub Actions CI + 仓库 Secrets 自动化签名校验并发布的正式版本（`versionCode = 12`）——云端自动校验 45 项单测与 Lint、使用统一 `bha-release.jks` 正式证书签名校验并仅分发唯一正式版 APK + `SHA256SUMS.txt` 校验文件，彻底杜绝 Debug/Release 多证书混淆。

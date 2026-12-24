@@ -150,10 +150,14 @@ class CodecAutoSwitchService : LifecycleService() {
             }
         }
 
-        // 高频桌面频谱渲染协程：复用 SharedVisualizerHub 单例会话，在亮屏且音乐播放时以最高 30Hz 局部更新小组件
+        // 高频桌面频谱渲染协程：复用 SharedVisualizerHub 单例会话，在亮屏且音乐播放时局部更新小组件
+        // 若全局 session 0 持续静音且已获 DUMP 权限，自动探测并直连活跃音轨 sessionId（兼容外放 SPATIALIZER/DEEP_BUFFER）
         lifecycleScope.launch(Dispatchers.IO) {
             var wasStreaming = false
             var liveTick = 0
+            var silentMs = 0L
+            var lastSessionProbeAtMs = 0L
+            val sessionCooldowns = HashMap<Int, Long>()
             try {
                 while (isActive) {
                     val isScreenOn = powerManager?.isInteractive != false
@@ -177,6 +181,36 @@ class CodecAutoSwitchService : LifecycleService() {
                         if (frame != null) {
                             lastLiveFrame = frame
                             wasStreaming = true
+                            val curSid = SharedVisualizerHub.getActiveSessionId()
+                            if (frame.isSilent && !com.bha.assistant.audio.PlaybackCaptureEngine.isActive()) {
+                                silentMs = (silentMs + interval).coerceAtMost(30_000L)
+                                if (com.bha.assistant.bluetooth.AudioFlingerProbe.hasDumpPermission(this@CodecAutoSwitchService) &&
+                                    silentMs >= (if (curSid > 0) 1500L else 800L) &&
+                                    loopStartMs - lastSessionProbeAtMs >= 3000L
+                                ) {
+                                    lastSessionProbeAtMs = loopStartMs
+                                    if (curSid > 0) sessionCooldowns[curSid] = loopStartMs + 15_000L
+                                    val candidate = com.bha.assistant.bluetooth.AudioFlingerProbe
+                                        .queryActiveAudibleSessions(this@CodecAutoSwitchService)
+                                        .firstOrNull { s -> loopStartMs >= (sessionCooldowns[s.sessionId] ?: 0L) }
+                                    if (candidate != null) {
+                                        val ok = SharedVisualizerHub.trySwitchToSession(
+                                            this@CodecAutoSwitchService,
+                                            "widget_service",
+                                            candidate.sessionId
+                                        )
+                                        if (ok) {
+                                            silentMs = 0L
+                                        } else {
+                                            sessionCooldowns[candidate.sessionId] = loopStartMs + 15_000L
+                                        }
+                                    } else if (curSid > 0) {
+                                        SharedVisualizerHub.switchToGlobalMix(this@CodecAutoSwitchService, "widget_service")
+                                    }
+                                }
+                            } else {
+                                silentMs = 0L
+                            }
                             val fullStride = (2000L / interval).toInt().coerceIn(20, 120)
                             val forceFull = (liveTick % fullStride == 0)
                             liveTick++
@@ -193,6 +227,7 @@ class CodecAutoSwitchService : LifecycleService() {
                             delay(250L)
                         }
                     } else {
+                        silentMs = 0L
                         if (wasStreaming) {
                             wasStreaming = false
                             liveTick = 0

@@ -3,6 +3,9 @@ package com.bha.assistant
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -51,6 +54,7 @@ import androidx.lifecycle.lifecycleScope
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.StudioFpsMode
+import com.bha.assistant.service.PlaybackCaptureService
 import com.bha.assistant.ui.AudioLabScreen
 import com.bha.assistant.ui.CodecViewModel
 import com.bha.assistant.ui.DashboardScreen
@@ -87,7 +91,31 @@ class MainActivity : ComponentActivity() {
 
     private var pendingExportJson: String? = null
     private var pendingEnableRuleAction: (() -> Unit)? = null
+    private var pendingPlaybackCaptureAfterPermission: Boolean = false
     private val resumeTickState = mutableIntStateOf(0)
+
+    private val playbackCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            val app = application as BluetoothHeadsetAssistantApp
+            val capSize = app.settingsRepository.visualizerConfig.value.visualizerCaptureSize
+            val fftSize = when (capSize) {
+                1024, 4096 -> capSize
+                else -> 2048
+            }
+            PlaybackCaptureService.start(
+                context = this,
+                resultCode = result.resultCode,
+                data = data,
+                fftSize = fftSize
+            )
+            viewModel.emitStatusMessage("已开启内录立体声频谱采集（可兼容外放空间音效）")
+        } else {
+            viewModel.emitStatusMessage("已取消内录采集授权")
+        }
+    }
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -168,10 +196,34 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.refreshNow()
+        if (granted && pendingPlaybackCaptureAfterPermission) {
+            pendingPlaybackCaptureAfterPermission = false
+            launchMediaProjectionCapturePrompt()
+            return@registerForActivityResult
+        }
+        pendingPlaybackCaptureAfterPermission = false
         viewModel.emitStatusMessage(
             if (granted) "已授予频谱读取权限，实时频谱已开启"
             else "未授予录音权限，首页与桌面频谱将继续展示静态状态视图"
         )
+    }
+
+    private fun launchMediaProjectionCapturePrompt() {
+        val mgr = getSystemService(MediaProjectionManager::class.java)
+        if (mgr == null) {
+            viewModel.emitStatusMessage("当前系统不支持 MediaProjection 内录")
+            return
+        }
+        runCatching {
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mgr.createScreenCaptureIntent()
+            }
+            playbackCaptureLauncher.launch(captureIntent)
+        }.onFailure { err ->
+            viewModel.emitStatusMessage("无法打开内录授权弹窗：${err.localizedMessage ?: "未知错误"}")
+        }
     }
 
     private val shortcutActionState = mutableStateOf<String?>(null)
@@ -208,7 +260,27 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestRecordAudioPermission = {
+                        pendingPlaybackCaptureAfterPermission = false
                         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onStartPlaybackCapture = {
+                        if (!PermissionHelper.hasRecordAudioPermission(this)) {
+                            pendingPlaybackCaptureAfterPermission = true
+                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            launchMediaProjectionCapturePrompt()
+                        }
+                    },
+                    onStopPlaybackCapture = {
+                        PlaybackCaptureService.stop(this)
+                        viewModel.emitStatusMessage("已停止内录采集，切回默认混音 Visualizer(0)")
+                    },
+                    onOpenSoundSettings = {
+                        runCatching {
+                            startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
+                        }.onFailure {
+                            viewModel.emitStatusMessage("无法直接打开声音设置，请在系统设置中调整空间音效")
+                        }
                     },
                     onOpenUsageAccessSettings = {
                         runCatching {
@@ -275,6 +347,9 @@ private fun BluetoothHeadsetAssistantRoot(
     onRequestBluetoothPermissions: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
+    onStartPlaybackCapture: () -> Unit,
+    onStopPlaybackCapture: () -> Unit,
+    onOpenSoundSettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onExportRulesToFile: (String) -> Unit,
     onImportRulesFromFile: () -> Unit,
@@ -526,6 +601,9 @@ private fun BluetoothHeadsetAssistantRoot(
                     isFullscreen = isVisualizerFullscreen,
                     onToggleFullscreen = { isVisualizerFullscreen = it },
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
+                    onStartPlaybackCapture = onStartPlaybackCapture,
+                    onStopPlaybackCapture = onStopPlaybackCapture,
+                    onOpenSoundSettings = onOpenSoundSettings,
                     onSetGridColumns = { viewModel.setVisualizerColumns(it) },
                     onApplyPreset = { viewModel.applyVisualizerPreset(it) },
                     onAddModule = { viewModel.addVisualizerModule(it) },

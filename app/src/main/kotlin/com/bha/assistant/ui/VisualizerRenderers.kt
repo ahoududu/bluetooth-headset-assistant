@@ -84,6 +84,9 @@ class StudioVisualizerRuntime {
 
     val baseSmoothBars = FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) { 0.02f }
     val smoothedWave = FloatArray(192)
+    val smoothedWaveRight = FloatArray(192)
+    @Volatile
+    var hasStereoWaveform: Boolean = false
 
     val historyCapacity = 240
     private val historyRing = Array(historyCapacity) { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
@@ -1168,16 +1171,26 @@ fun LissajousPhaseCanvas(
 
                 val n = runtime.waveformLen.coerceAtMost(runtime.smoothedWave.size)
                 if (n < 8) return@Canvas
-                val lag = (n / 12).coerceAtLeast(3)
                 val gain = gainMultiplier.coerceIn(0.3f, 2.5f)
                 val drawRadius = radius * 0.88f
                 path.reset()
-                for (i in lag until n) {
-                    val xSample = (runtime.smoothedWave[i] * gain).coerceIn(-1f, 1f)
-                    val ySample = (runtime.smoothedWave[i - lag] * gain).coerceIn(-1f, 1f)
-                    val px = cx + xSample * drawRadius
-                    val py = cy - ySample * drawRadius
-                    if (i == lag) path.moveTo(px, py) else path.lineTo(px, py)
+                if (runtime.hasStereoWaveform) {
+                    for (i in 0 until n) {
+                        val xSample = (runtime.smoothedWave[i] * gain).coerceIn(-1f, 1f)
+                        val ySample = (runtime.smoothedWaveRight[i] * gain).coerceIn(-1f, 1f)
+                        val px = cx + xSample * drawRadius
+                        val py = cy - ySample * drawRadius
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                } else {
+                    val lag = (n / 12).coerceAtLeast(3)
+                    for (i in lag until n) {
+                        val xSample = (runtime.smoothedWave[i] * gain).coerceIn(-1f, 1f)
+                        val ySample = (runtime.smoothedWave[i - lag] * gain).coerceIn(-1f, 1f)
+                        val px = cx + xSample * drawRadius
+                        val py = cy - ySample * drawRadius
+                        if (i == lag) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
                 }
                 drawPath(path = path, color = glowColor, style = glowStroke)
                 drawPath(path = path, color = colors.trace, style = mainStroke)
@@ -1189,7 +1202,11 @@ fun LissajousPhaseCanvas(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("PHASE SCOPE", style = MaterialTheme.typography.labelSmall, color = colors.trace)
-                    Text("L/R XY", style = MonoMetricStyle, color = colors.peakCap)
+                    Text(
+                        if (runtime.hasStereoWaveform) "TRUE L/R" else "L/R XY",
+                        style = MonoMetricStyle,
+                        color = colors.peakCap
+                    )
                 }
             }
         }

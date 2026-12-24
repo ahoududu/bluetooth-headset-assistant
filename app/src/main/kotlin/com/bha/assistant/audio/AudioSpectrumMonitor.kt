@@ -12,7 +12,19 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
+ * 频谱采集源类型。
+ */
+enum class AudioCaptureSource(val label: String) {
+    VISUALIZER_MIX("混音 Visualizer(0)"),
+    VISUALIZER_SESSION("音轨直连"),
+    PLAYBACK_CAPTURE("内录立体声"),
+    DEMO("演示信号"),
+    NONE("未启用")
+}
+
+/**
  * 单帧完整音频可视化数据包（同时包含 128/48 段 FFT 频谱、锁相时域波形以及 RMS/Peak 电平）。
+ * 当来自 AudioPlaybackCapture 时额外携带右声道波形 waveformRight，供真立体声李萨如相位图使用。
  */
 data class AudioVisualFrame(
     val fftBars48: List<Float>,
@@ -25,7 +37,9 @@ data class AudioVisualFrame(
     val activeSampleRateHz: Int = 48_000,
     val activeCaptureSize: Int = 1024,
     val actualMinFreqHz: Double = AudioSpectrumMonitor.BASE_MIN_FREQ_HZ,
-    val actualMaxFreqHz: Double = AudioSpectrumMonitor.BASE_MAX_FREQ_HZ
+    val actualMaxFreqHz: Double = AudioSpectrumMonitor.BASE_MAX_FREQ_HZ,
+    val waveformRight: List<Float>? = null,
+    val captureSource: AudioCaptureSource = AudioCaptureSource.VISUALIZER_MIX
 )
 
 data class VisualizerHardwareInfo(
@@ -82,12 +96,125 @@ object AudioSpectrumMonitor {
             magnitudes[k] = hypot(re, im)
         }
 
-        val effectiveSr = sampleRateHz.coerceIn(16_000, 384_000)
-        val binHz = effectiveSr.toDouble() / fftBytes.size
-        val maxUsableBin = (binCount - 1).coerceAtLeast(1)
+        return mapMagnitudesToBars(
+            magnitudes = magnitudes,
+            fftSize = fftBytes.size,
+            barCount = barCount,
+            sampleRateHz = sampleRateHz,
+            refFullScale = 128.0,
+            noiseFloor = 0.7
+        )
+    }
 
-        // 将实际 FFT 有效频率范围对数映射至全部柱状条
-        val (minFreqHz, maxFreqHz) = computeSpectrumFreqBounds(fftBytes.size, effectiveSr)
+    /**
+     * 对连续浮点单声道 PCM 样本加 Hann 窗并执行纯 Kotlin 基-2 Cooley-Tukey FFT，
+     * 复用与 Visualizer 相同的对数频段映射、粉红斜率补偿与 3 点空间滤波。
+     */
+    fun computeSpectrumFromPcm(
+        monoSamples: FloatArray,
+        barCount: Int,
+        sampleRateHz: Int = DEFAULT_MIXER_SAMPLE_RATE_HZ
+    ): List<Float> {
+        if (barCount <= 0) return emptyList()
+        if (monoSamples.size < 16) return List(barCount) { 0f }
+
+        var n = 1
+        while (n * 2 <= monoSamples.size && n < 4096) n *= 2
+        if (n < 16) return List(barCount) { 0f }
+
+        val re = DoubleArray(n)
+        val im = DoubleArray(n)
+        val srcOffset = (monoSamples.size - n).coerceAtLeast(0)
+        val denom = (n - 1).coerceAtLeast(1)
+        for (i in 0 until n) {
+            val w = 0.5 * (1.0 - kotlin.math.cos((2.0 * kotlin.math.PI * i) / denom))
+            re[i] = monoSamples[srcOffset + i].toDouble() * w
+        }
+
+        fftInPlace(re, im)
+
+        val binCount = n / 2
+        val magnitudes = DoubleArray(binCount)
+        // Hann 窗相干增益为 0.5，归一化到与 Visualizer 8-bit 128 基准一致的量级
+        val normScale = 2.0 / n
+        magnitudes[0] = abs(re[0]) * normScale
+        for (k in 1 until binCount) {
+            magnitudes[k] = hypot(re[k], im[k]) * normScale * 2.0
+        }
+
+        return mapMagnitudesToBars(
+            magnitudes = magnitudes,
+            fftSize = n,
+            barCount = barCount,
+            sampleRateHz = sampleRateHz,
+            refFullScale = 1.0,
+            noiseFloor = 0.0025
+        )
+    }
+
+    private fun fftInPlace(re: DoubleArray, im: DoubleArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while ((j and bit) != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = re[i]
+                re[i] = re[j]
+                re[j] = tr
+                val ti = im[i]
+                im[i] = im[j]
+                im[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2.0 * kotlin.math.PI / len
+            val wLenR = kotlin.math.cos(ang)
+            val wLenI = kotlin.math.sin(ang)
+            var i = 0
+            while (i < n) {
+                var wR = 1.0
+                var wI = 0.0
+                val half = len shr 1
+                for (k in 0 until half) {
+                    val uR = re[i + k]
+                    val uI = im[i + k]
+                    val vR = re[i + k + half] * wR - im[i + k + half] * wI
+                    val vI = re[i + k + half] * wI + im[i + k + half] * wR
+                    re[i + k] = uR + vR
+                    im[i + k] = uI + vI
+                    re[i + k + half] = uR - vR
+                    im[i + k + half] = uI - vI
+                    val nextWR = wR * wLenR - wI * wLenI
+                    wI = wR * wLenI + wI * wLenR
+                    wR = nextWR
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+    private fun mapMagnitudesToBars(
+        magnitudes: DoubleArray,
+        fftSize: Int,
+        barCount: Int,
+        sampleRateHz: Int,
+        refFullScale: Double,
+        noiseFloor: Double
+    ): List<Float> {
+        val binCount = magnitudes.size
+        if (binCount <= 2) return List(barCount) { 0f }
+
+        val effectiveSr = sampleRateHz.coerceIn(16_000, 384_000)
+        val binHz = effectiveSr.toDouble() / fftSize
+        val maxUsableBin = (binCount - 1).coerceAtLeast(1)
+        val (minFreqHz, maxFreqHz) = computeSpectrumFreqBounds(fftSize, effectiveSr)
 
         val rawBars = DoubleArray(barCount)
         for (i in 0 until barCount) {
@@ -100,7 +227,6 @@ object AudioSpectrumMonitor {
             val centerBinF = (fCenter / binHz).coerceIn(1.0, maxUsableBin.toDouble())
 
             val bandMag = if (highBinF - lowBinF < 1.0) {
-                // 低频区间 bins 稀疏时做线性插值，避免前几根柱子完全重复
                 val idx0 = centerBinF.toInt().coerceIn(1, maxUsableBin)
                 val idx1 = (idx0 + 1).coerceAtMost(maxUsableBin)
                 val frac = centerBinF - idx0
@@ -116,20 +242,18 @@ object AudioSpectrumMonitor {
                 sqrt(sumSq / count)
             }
 
-            if (bandMag < 0.7) {
+            if (bandMag < noiseFloor) {
                 rawBars[i] = 0.0
                 continue
             }
 
-            val rawDb = 20.0 * log10((bandMag / 128.0).coerceAtLeast(1e-4))
-            // 轻微粉红噪声斜率补偿，平衡低频能量集中与高频泛音可读性
+            val rawDb = 20.0 * log10((bandMag / refFullScale).coerceAtLeast(1e-4))
             val tiltDb = (i.toDouble() / (barCount - 1).coerceAtLeast(1)) * 5.5
             val compensatedDb = rawDb + tiltDb
             val linear = ((compensatedDb - MIN_DB) / (MAX_DB - MIN_DB)).coerceIn(0.0, 1.0)
             rawBars[i] = linear.pow(1.18)
         }
 
-        // 轻度 3 点空间滤波（[0.16, 0.68, 0.16]），让频谱轮廓自然连贯而非毛刺乱跳
         if (barCount < 3) {
             return rawBars.map { it.toFloat() }
         }
@@ -140,6 +264,112 @@ object AudioSpectrumMonitor {
             val blended = left * 0.16 + center * 0.68 + right * 0.16
             blended.toFloat().coerceIn(0f, 1f)
         }
+    }
+
+    /**
+     * 对立体声交错 16-bit PCM 帧构建完整的 AudioVisualFrame（含对齐的 L/R 真立体声波形）。
+     */
+    fun buildFrameFromStereoPcm(
+        interleavedStereo: ShortArray,
+        frameCount: Int,
+        fftSize: Int = frameCount,
+        sampleRateHz: Int = DEFAULT_MIXER_SAMPLE_RATE_HZ
+    ): AudioVisualFrame {
+        val safeFrames = minOf(frameCount, interleavedStereo.size / 2).coerceAtLeast(0)
+        if (safeFrames < 16) {
+            return AudioVisualFrame(
+                fftBars48 = List(48) { 0f },
+                waveform = List(192) { 0f },
+                rmsLevel = 0f,
+                peakLevel = 0f,
+                peakDbfs = -60f,
+                isSilent = true,
+                fftBars128 = List(SPECTRUM_BINS) { 0f },
+                activeSampleRateHz = sampleRateHz,
+                activeCaptureSize = fftSize,
+                waveformRight = List(192) { 0f },
+                captureSource = AudioCaptureSource.PLAYBACK_CAPTURE
+            )
+        }
+
+        val left = FloatArray(safeFrames)
+        val right = FloatArray(safeFrames)
+        val mono = FloatArray(safeFrames)
+        var sumSq = 0.0
+        var peak = 0f
+        for (i in 0 until safeFrames) {
+            val l = (interleavedStereo[i * 2] / 32768f).coerceIn(-1f, 1f)
+            val r = (interleavedStereo[i * 2 + 1] / 32768f).coerceIn(-1f, 1f)
+            val m = (l + r) * 0.5f
+            left[i] = l
+            right[i] = r
+            mono[i] = m
+            val am = maxOf(abs(l), abs(r))
+            if (am > peak) peak = am
+            sumSq += m * m
+        }
+
+        val bars128 = computeSpectrumFromPcm(mono, SPECTRUM_BINS, sampleRateHz)
+        val bars48 = resampleBars(bars128, 48)
+        val (waveL, waveR) = computeStereoWaveformSamples(mono, left, right, 192)
+        val rms = sqrt(sumSq / safeFrames).toFloat().coerceIn(0f, 1f)
+        val peakClamped = peak.coerceIn(0f, 1f)
+        val dbfs = if (peakClamped < 0.001f) -60f else (20f * log10(peakClamped)).coerceIn(-60f, 0f)
+        val isSilent = peakClamped < 0.006f && bars128.all { it < 0.02f }
+        var effectiveFft = 1
+        while (effectiveFft * 2 <= safeFrames && effectiveFft < 4096) effectiveFft *= 2
+        val (actMinF, actMaxF) = computeSpectrumFreqBounds(effectiveFft, sampleRateHz)
+
+        return AudioVisualFrame(
+            fftBars48 = bars48,
+            waveform = waveL,
+            rmsLevel = rms,
+            peakLevel = peakClamped,
+            peakDbfs = dbfs,
+            isSilent = isSilent,
+            fftBars128 = bars128,
+            activeSampleRateHz = sampleRateHz,
+            activeCaptureSize = effectiveFft,
+            actualMinFreqHz = actMinF,
+            actualMaxFreqHz = actMaxF,
+            waveformRight = waveR,
+            captureSource = AudioCaptureSource.PLAYBACK_CAPTURE
+        )
+    }
+
+    private fun computeStereoWaveformSamples(
+        mono: FloatArray,
+        left: FloatArray,
+        right: FloatArray,
+        sampleCount: Int = 192
+    ): Pair<List<Float>, List<Float>> {
+        if (sampleCount <= 0 || mono.isEmpty()) return emptyList<Float>() to emptyList()
+        val maxSearch = (mono.size / 2).coerceAtLeast(1)
+        var armed = false
+        var triggerIdx = 0
+        for (i in 0 until maxSearch) {
+            val v = mono[i]
+            if (v <= -0.04f) {
+                armed = true
+            } else if (armed && i > 0 && mono[i - 1] <= 0.01f && v > 0.01f) {
+                triggerIdx = i
+                break
+            }
+        }
+        val remaining = (mono.size - triggerIdx).coerceAtLeast(1)
+        val windowLen = remaining.coerceAtMost(384)
+        val lastIdx = mono.lastIndex
+        val outL = ArrayList<Float>(sampleCount)
+        val outR = ArrayList<Float>(sampleCount)
+        for (i in 0 until sampleCount) {
+            val pos = triggerIdx + (i.toFloat() / sampleCount) * windowLen
+            val i0 = pos.toInt().coerceIn(0, lastIdx)
+            val i1 = (i0 + 1).coerceAtMost(lastIdx)
+            val frac = (pos - i0).coerceIn(0f, 1f)
+            outL.add((left[i0] * (1f - frac) + left[i1] * frac).coerceIn(-1f, 1f))
+            outR.add((right[i0] * (1f - frac) + right[i1] * frac).coerceIn(-1f, 1f))
+        }
+        return outL to outR
     }
 
     /**
@@ -465,7 +695,8 @@ object AudioSpectrumMonitor {
             isSilent = false,
             fftBars128 = bars128,
             activeSampleRateHz = 48_000,
-            activeCaptureSize = 2048
+            activeCaptureSize = 2048,
+            captureSource = AudioCaptureSource.DEMO
         )
     }
 
@@ -537,8 +768,10 @@ object AudioSpectrumMonitor {
 }
 
 /**
- * 供应用内可视化工作台与后台小组件共享的线程安全 Visualizer(0) 会话中心，
- * 确保任意时刻底层仅创建一个全局 session 0 Visualizer 句柄。
+ * 供应用内可视化工作台与后台小组件共享的线程安全采集会话中心：
+ * - 当 AudioPlaybackCapture 内录激活时，优先直接分发真立体声 PCM 帧（可绕过外放空间音效限制）；
+ * - 支持在 Visualizer(0) 持续静音时动态直连活跃音轨 sessionId（无弹窗、无屏幕共享胶囊）；
+ * - 否则回退至任意时刻仅创建单个句柄的全局 session 0 Visualizer 引擎。
  */
 object SharedVisualizerHub {
     private val lock = Any()
@@ -548,6 +781,9 @@ object SharedVisualizerHub {
     private var lastFrameAtMs: Long = 0L
     private var requestedCaptureSize: Int = 0
     private var sampleRateOverrideHz: Int = 0
+    private var targetSessionId: Int = 0
+    private var lastInitError: String? = null
+    private var lastSessionProbeError: String? = null
 
     fun configure(captureSize: Int, sampleRateOverrideHz: Int) = synchronized(lock) {
         val changed = this.requestedCaptureSize != captureSize ||
@@ -562,20 +798,147 @@ object SharedVisualizerHub {
     }
 
     fun getHardwareInfo(): VisualizerHardwareInfo = synchronized(lock) {
+        val pb = PlaybackCaptureEngine.state.value
+        if (pb.isActive) {
+            return VisualizerHardwareInfo(
+                captureSize = pb.fftSize,
+                minCaptureSize = 1024,
+                maxCaptureSize = 4096,
+                mixerSampleRateHz = pb.sampleRateHz,
+                maxCaptureRateHz = 60
+            )
+        }
         session?.getHardwareInfo() ?: VisualizerHardwareInfo()
     }
 
+    fun getActiveSource(): AudioCaptureSource = synchronized(lock) {
+        when {
+            PlaybackCaptureEngine.isActive() -> AudioCaptureSource.PLAYBACK_CAPTURE
+            (session?.getActiveSessionId() ?: 0) > 0 -> AudioCaptureSource.VISUALIZER_SESSION
+            else -> AudioCaptureSource.VISUALIZER_MIX
+        }
+    }
+
+    fun getActiveSessionId(): Int = synchronized(lock) {
+        session?.getActiveSessionId() ?: 0
+    }
+
+    fun getLastInitError(): String? = synchronized(lock) { lastInitError }
+
+    fun getLastSessionProbeError(): String? = synchronized(lock) { lastSessionProbeError }
+
+    /**
+     * 尝试将底层 Visualizer 动态重绑到指定活跃音轨 sessionId（例如 SPATIALIZER 线程内的音轨）；
+     * 若系统拒绝挂载或初始化失败，自动恢复回全局 session 0，不留僵尸句柄。
+     */
+    fun trySwitchToSession(context: Context, owner: String, sessionId: Int): Boolean = synchronized(lock) {
+        if (PlaybackCaptureEngine.isActive()) return false
+        if (sessionId <= 0) return switchToGlobalMixLocked(context, owner)
+        val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
+        if (!hasPerm) {
+            lastSessionProbeError = "缺少 RECORD_AUDIO 权限"
+            return false
+        }
+        if (targetSessionId == sessionId && session?.getActiveSessionId() == sessionId) {
+            activeOwners.add(owner)
+            return true
+        }
+
+        val prevSessionId = targetSessionId
+        session?.stop()
+        lastFrame = null
+        lastFrameAtMs = 0L
+
+        val candidate = session ?: LiveVisualizerSession().also { session = it }
+        candidate.configure(requestedCaptureSize, sampleRateOverrideHz)
+        candidate.setTargetSessionId(sessionId)
+        val ok = candidate.start(true)
+        if (ok) {
+            targetSessionId = sessionId
+            activeOwners.add(owner)
+            lastSessionProbeError = null
+            lastInitError = null
+            android.util.Log.i("BhaVizSession", "Attached Visualizer to session=$sessionId")
+            true
+        } else {
+            val err = candidate.lastError ?: "Visualizer($sessionId) 挂载失败"
+            lastSessionProbeError = err
+            android.util.Log.w("BhaVizSession", "Failed to attach session=$sessionId: $err")
+            targetSessionId = 0
+            candidate.setTargetSessionId(0)
+            if (prevSessionId == 0) {
+                candidate.start(true)
+            }
+            false
+        }
+    }
+
+    fun switchToGlobalMix(context: Context, owner: String): Boolean = synchronized(lock) {
+        switchToGlobalMixLocked(context, owner)
+    }
+
+    private fun switchToGlobalMixLocked(context: Context, owner: String): Boolean {
+        val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
+        val existing = session
+        if (targetSessionId == 0 && existing != null && existing.getActiveSessionId() == 0) {
+            if (existing.start(hasPerm)) {
+                activeOwners.add(owner)
+                return true
+            }
+        }
+        existing?.stop()
+        lastFrame = null
+        lastFrameAtMs = 0L
+        targetSessionId = 0
+        val s = existing ?: LiveVisualizerSession().also { session = it }
+        s.configure(requestedCaptureSize, sampleRateOverrideHz)
+        s.setTargetSessionId(0)
+        val started = s.start(hasPerm)
+        if (started) {
+            activeOwners.add(owner)
+            lastInitError = null
+            android.util.Log.i("BhaVizSession", "Switched Visualizer back to global session=0")
+        } else {
+            activeOwners.remove(owner)
+            lastInitError = s.lastError ?: "Visualizer(0) 初始化失败"
+            if (activeOwners.isEmpty()) session = null
+        }
+        return started
+    }
+
     fun acquire(context: Context, owner: String): Boolean = synchronized(lock) {
+        if (PlaybackCaptureEngine.isActive()) {
+            activeOwners.add(owner)
+            lastInitError = null
+            return true
+        }
         val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
         val s = session ?: LiveVisualizerSession().also {
             it.configure(requestedCaptureSize, sampleRateOverrideHz)
+            it.setTargetSessionId(targetSessionId)
             session = it
         }
         val started = s.start(hasPerm)
         if (started) {
             activeOwners.add(owner)
+            lastInitError = null
+        } else if (targetSessionId > 0) {
+            lastSessionProbeError = s.lastError ?: "Visualizer($targetSessionId) 已失效"
+            targetSessionId = 0
+            s.setTargetSessionId(0)
+            val fallback = s.start(hasPerm)
+            if (fallback) {
+                activeOwners.add(owner)
+                lastInitError = null
+            } else {
+                activeOwners.remove(owner)
+                lastInitError = s.lastError ?: "Visualizer(0) 初始化失败"
+                if (activeOwners.isEmpty()) session = null
+            }
+            return fallback
         } else {
             activeOwners.remove(owner)
+            lastInitError = s.lastError ?: "Visualizer(0) 初始化失败"
             if (activeOwners.isEmpty()) {
                 session = null
             }
@@ -585,22 +948,46 @@ object SharedVisualizerHub {
 
     fun readFrame(context: Context, owner: String, maxAgeMs: Long = 8L): AudioVisualFrame? =
         synchronized(lock) {
+            if (PlaybackCaptureEngine.isActive()) {
+                activeOwners.add(owner)
+                lastInitError = null
+                return PlaybackCaptureEngine.getLatestFrame(maxAgeMs = 320L)
+            }
             val hasPerm = PermissionHelper.hasRecordAudioPermission(context)
             val s = session ?: LiveVisualizerSession().also {
                 it.configure(requestedCaptureSize, sampleRateOverrideHz)
+                it.setTargetSessionId(targetSessionId)
                 session = it
             }
             if (!s.start(hasPerm)) {
-                activeOwners.remove(owner)
-                if (activeOwners.isEmpty()) {
-                    session = null
+                if (targetSessionId > 0) {
+                    lastSessionProbeError = s.lastError ?: "Visualizer($targetSessionId) 已失效"
+                    targetSessionId = 0
+                    s.setTargetSessionId(0)
+                    if (!s.start(hasPerm)) {
+                        activeOwners.remove(owner)
+                        lastInitError = s.lastError ?: "Visualizer(0) 初始化失败"
+                        if (activeOwners.isEmpty()) session = null
+                        return null
+                    }
+                } else {
+                    activeOwners.remove(owner)
+                    lastInitError = s.lastError ?: "Visualizer(0) 初始化失败"
+                    if (activeOwners.isEmpty()) {
+                        session = null
+                    }
+                    return null
                 }
-                return null
             }
             activeOwners.add(owner)
+            lastInitError = null
             val now = SystemClock.elapsedRealtime()
             val cached = lastFrame
-            if (cached != null && now - lastFrameAtMs <= maxAgeMs) {
+            if (cached != null &&
+                (cached.captureSource == AudioCaptureSource.VISUALIZER_MIX ||
+                    cached.captureSource == AudioCaptureSource.VISUALIZER_SESSION) &&
+                now - lastFrameAtMs <= maxAgeMs
+            ) {
                 return cached
             }
             return s.readFrame()?.also { fresh ->
@@ -614,6 +1001,7 @@ object SharedVisualizerHub {
         if (activeOwners.isEmpty()) {
             session?.stop()
             session = null
+            targetSessionId = 0
             lastFrame = null
             lastFrameAtMs = 0L
         }
@@ -631,8 +1019,13 @@ class LiveVisualizerSession {
     private var sampleRateHz: Int = 48_000
     private var sampleRateOverrideHz: Int = 0
     private var requestedCaptureSize: Int = 0
+    private var targetSessionId: Int = 0
+    private var activeSessionId: Int = 0
     private var hardwareInfo = VisualizerHardwareInfo()
     private var readCounter: Int = 0
+    @Volatile
+    var lastError: String? = null
+        private set
 
     fun configure(captureSize: Int, sampleRateOverrideHz: Int) = synchronized(lock) {
         val sizeChanged = this.requestedCaptureSize != captureSize
@@ -643,47 +1036,84 @@ class LiveVisualizerSession {
         }
     }
 
+    fun setTargetSessionId(sessionId: Int) = synchronized(lock) {
+        val safeId = sessionId.coerceAtLeast(0)
+        if (this.targetSessionId != safeId) {
+            this.targetSessionId = safeId
+            if (visualizer != null) {
+                stop()
+            }
+        }
+    }
+
+    fun getActiveSessionId(): Int = synchronized(lock) { activeSessionId }
+
     fun getHardwareInfo(): VisualizerHardwareInfo = synchronized(lock) { hardwareInfo }
 
     fun start(hasRecordAudioPermission: Boolean): Boolean = synchronized(lock) {
-        if (!hasRecordAudioPermission) return false
-        if (visualizer != null) return true
-        return runCatching {
-            val v = Visualizer(0)
-            val range = Visualizer.getCaptureSizeRange()
-            val minSize = range[0].coerceAtLeast(128)
-            val maxSize = range[1].coerceAtLeast(minSize)
-            val desired = if (requestedCaptureSize > 0) {
-                requestedCaptureSize.coerceIn(minSize, maxSize)
-            } else {
-                maxSize.coerceAtMost(4096)
-            }
-            v.captureSize = desired
-            v.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
-            val measuredSr = (v.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
-            sampleRateHz = if (sampleRateOverrideHz > 0) sampleRateOverrideHz else measuredSr
-            val maxCapHz = runCatching { (Visualizer.getMaxCaptureRate() / 1000).coerceAtLeast(20) }.getOrDefault(20)
-            if (v.setEnabled(true) != Visualizer.SUCCESS) {
-                runCatching { v.release() }
-                return false
-            }
-            val actualSize = v.captureSize
-            hardwareInfo = VisualizerHardwareInfo(
-                captureSize = actualSize,
-                minCaptureSize = minSize,
-                maxCaptureSize = maxSize,
-                mixerSampleRateHz = measuredSr,
-                maxCaptureRateHz = maxCapHz
-            )
-            fftBuffer = ByteArray(actualSize)
-            waveBuffer = ByteArray(actualSize)
-            readCounter = 0
-            visualizer = v
-            true
-        }.getOrElse {
-            stop()
-            false
+        if (!hasRecordAudioPermission) {
+            lastError = "缺少 RECORD_AUDIO 权限"
+            return false
         }
+        if (visualizer != null) return true
+        val range = runCatching { Visualizer.getCaptureSizeRange() }.getOrElse { err ->
+            lastError = err.localizedMessage ?: "无法查询 Visualizer 采样范围"
+            return false
+        }
+        val minSize = range[0].coerceAtLeast(128)
+        val maxSize = range[1].coerceAtLeast(minSize)
+        val primaryDesired = if (requestedCaptureSize > 0) {
+            requestedCaptureSize.coerceIn(minSize, maxSize)
+        } else {
+            maxSize.coerceAtMost(4096)
+        }
+        val candidates = if (primaryDesired > 1024) {
+            listOf(primaryDesired, 1024.coerceIn(minSize, maxSize))
+        } else {
+            listOf(primaryDesired)
+        }
+
+        val sid = targetSessionId
+        for (desired in candidates) {
+            var v: Visualizer? = null
+            val ok = runCatching {
+                val inst = Visualizer(sid)
+                v = inst
+                inst.captureSize = desired
+                inst.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+                val measuredSr = (inst.samplingRate / 1000).takeIf { it in 8_000..384_000 } ?: 48_000
+                sampleRateHz = if (sampleRateOverrideHz > 0) sampleRateOverrideHz else measuredSr
+                val maxCapHz = runCatching { (Visualizer.getMaxCaptureRate() / 1000).coerceAtLeast(20) }.getOrDefault(20)
+                val enableRet = inst.setEnabled(true)
+                if (enableRet != Visualizer.SUCCESS) {
+                    lastError = "Visualizer($sid).setEnabled 返回错误码 $enableRet"
+                    return@runCatching false
+                }
+                val actualSize = inst.captureSize
+                hardwareInfo = VisualizerHardwareInfo(
+                    captureSize = actualSize,
+                    minCaptureSize = minSize,
+                    maxCaptureSize = maxSize,
+                    mixerSampleRateHz = measuredSr,
+                    maxCaptureRateHz = maxCapHz
+                )
+                fftBuffer = ByteArray(actualSize)
+                waveBuffer = ByteArray(actualSize)
+                readCounter = 0
+                activeSessionId = sid
+                lastError = null
+                visualizer = inst
+                true
+            }.getOrElse { err ->
+                lastError = "Visualizer($sid): ${err.localizedMessage ?: err.javaClass.simpleName}"
+                false
+            }
+            if (ok) return true
+            runCatching { v?.enabled = false }
+            runCatching { v?.release() }
+        }
+        stop()
+        false
     }
 
     fun readFrame(): AudioVisualFrame? = synchronized(lock) {
@@ -701,11 +1131,16 @@ class LiveVisualizerSession {
             val fftOk = v.getFft(fftBuffer) == Visualizer.SUCCESS
             val waveOk = v.getWaveForm(waveBuffer) == Visualizer.SUCCESS
             if (fftOk || waveOk) {
+                val src = if (activeSessionId > 0) {
+                    AudioCaptureSource.VISUALIZER_SESSION
+                } else {
+                    AudioCaptureSource.VISUALIZER_MIX
+                }
                 AudioSpectrumMonitor.buildFrame(
                     if (fftOk) fftBuffer else ByteArray(0),
                     if (waveOk) waveBuffer else ByteArray(0),
                     sampleRateHz = sampleRateHz
-                )
+                ).copy(captureSource = src)
             } else null
         }.getOrNull()
     }
@@ -717,6 +1152,7 @@ class LiveVisualizerSession {
         runCatching { visualizer?.enabled = false }
         runCatching { visualizer?.release() }
         visualizer = null
+        activeSessionId = 0
         readCounter = 0
     }
 }
