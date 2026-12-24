@@ -90,12 +90,23 @@ jobs:
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KS_B64" | base64 -d > "${RUNNER_TEMP}/release.keystore"
             echo "path=${RUNNER_TEMP}/release.keystore" >> "$GITHUB_OUTPUT"
-          elif [ "$EVENT_NAME" = "push" ]; then
-            echo "::error::Missing ANDROID_KEYSTORE_* GitHub Secrets! Refusing to sign official tag release without persistent keystore (which breaks in-app OTA upgrades)." >&2
+          elif [ "$EVENT_NAME" = "push" ] || [ "${{ needs.resolve-meta.outputs.prerelease }}" != "true" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_* GitHub Secrets! Refusing to sign official release with a temporary keystore (which breaks in-app OTA upgrades)." >&2
             exit 1
           else
-            echo "::warning::ANDROID_KEYSTORE_* secrets not set; workflow_dispatch will use a temporary CI keystore (OTA certificate mismatch expected)." >&2
+            echo "::warning::ANDROID_KEYSTORE_* secrets not set; prerelease workflow_dispatch will use a temporary CI keystore (OTA certificate mismatch expected)." >&2
             echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify Gradle versionName matches release tag
+        env:
+          TAG: ${{ needs.resolve-meta.outputs.tag }}
+        run: |
+          EXPECTED_VER="${TAG#v}"
+          ACTUAL_VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/' | head -n 1)
+          if [ "$EXPECTED_VER" != "$ACTUAL_VER" ]; then
+            echo "::error::Tag ${TAG} (${EXPECTED_VER}) does not match app/build.gradle.kts versionName=${ACTUAL_VER}!" >&2
+            exit 1
           fi
 
       - name: Run unit tests, Lint, Debug & Release R8 builds
@@ -111,6 +122,8 @@ jobs:
       - name: Stage verified Release & Debug APKs
         env:
           TAG: ${{ needs.resolve-meta.outputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          PRE: ${{ needs.resolve-meta.outputs.prerelease }}
         run: |
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/36.0.0"
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
@@ -121,7 +134,7 @@ jobs:
           REL_OUT="${STAGE_DIR}/BluetoothHeadsetAssistant-${TAG}-release.apk"
           if [ -f "$SIGNED_IN" ]; then
             cp "$SIGNED_IN" "$REL_OUT"
-          elif [ -f "$UNSIGNED" ]; then
+          elif [ -f "$UNSIGNED" ] && [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$PRE" = "true" ]; then
             KS_FILE="${RUNNER_TEMP}/ci-release.keystore"
             keytool -genkeypair -v -keystore "$KS_FILE" -alias bha -keyalg RSA -keysize 2048 -validity 10000 -storepass bha-ci-pass -keypass bha-ci-pass -dname "CN=BluetoothHeadsetAssistant,OU=CI,O=BHA,C=CN"
             "${BUILD_TOOLS}/zipalign" -P 16 -f 4 "$UNSIGNED" "${RUNNER_TEMP}/aligned.apk"
@@ -137,10 +150,10 @@ jobs:
               --out "$REL_OUT" \
               "${RUNNER_TEMP}/aligned.apk"
           else
-            echo "No release APK produced ($SIGNED_IN / $UNSIGNED)" >&2
+            echo "::error::Expected Gradle-signed release APK ($SIGNED_IN) was not produced! Refusing to fall back to ephemeral CI keystore on official release." >&2
             exit 1
           fi
-          "${BUILD_TOOLS}/apksigner" verify --verbose "$REL_OUT"
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "$REL_OUT"
 
       - name: Upload staged release APKs
         uses: actions/upload-artifact@v4

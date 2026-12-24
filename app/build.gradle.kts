@@ -16,8 +16,8 @@ android {
     applicationId = "com.bha.assistant"
     minSdk = 29
     targetSdk = 36
-    versionCode = 13
-    versionName = "1.3.5"
+    versionCode = 14
+    versionName = "1.3.6"
   }
 
   signingConfigs {
@@ -31,13 +31,15 @@ android {
       ?: signingProps.getProperty("keystorePath")?.takeIf { it.isNotBlank() }
     val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
       ?: signingProps.getProperty("keystorePassword")?.takeIf { it.isNotBlank() }
-    val kAlias = System.getenv("ANDROID_KEYSTORE_ALIAS")?.takeIf { it.isNotBlank() }
+    val kAlias = System.getenv("ANDROID_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+      ?: System.getenv("ANDROID_KEYSTORE_ALIAS")?.takeIf { it.isNotBlank() }
       ?: signingProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
     val kPass = System.getenv("ANDROID_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
       ?: signingProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
     if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !kAlias.isNullOrBlank() && !kPass.isNullOrBlank()) {
       create("release") {
-        storeFile = file(ksPath)
+        val ksFileObj = file(ksPath)
+        storeFile = if (ksFileObj.isFile) ksFileObj else rootProject.file(ksPath)
         storePassword = ksPass
         keyAlias = kAlias
         keyPassword = kPass
