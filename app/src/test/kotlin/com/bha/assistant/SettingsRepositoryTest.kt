@@ -460,4 +460,42 @@ class SettingsRepositoryTest {
         assertEquals(1, rules.size)
         assertEquals("ValidHeadset", rules[0].deviceName)
     }
+
+    @Test
+    fun decodeVisualizerAndAudioFx_preservesValidItemsWhenOneItemHasUnknownEnum() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { newPrefsFile("corrupt_viz_fx_item") }
+        )
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("visualizer_workspace_json")] = """
+                {
+                  "gridColumns": 2,
+                  "modules": [
+                    {"id":"bad","type":"UNKNOWN_FUTURE_EFFECT"},
+                    {"id":"ok_mod","type":"MUSIC_FOUNTAIN","barCount":72}
+                  ]
+                }
+            """.trimIndent()
+            prefs[stringPreferencesKey("audio_fx_settings_json")] = """
+                {
+                  "eqEnabled": true,
+                  "savedProfiles": [
+                    {"id":"p_ok","name":"保留曲线","bands10Db":[3.0,2.0]},
+                    {"id":"p_bad","dynamicMode":"UNKNOWN_CONTOUR"}
+                  ]
+                }
+            """.trimIndent()
+        }
+        val repo = SettingsRepository(dataStore, backgroundScope)
+        val ws = repo.getVisualizerConfigSnapshot()
+        assertEquals(1, ws.modules.size)
+        assertEquals("ok_mod", ws.modules[0].id)
+
+        val fx = repo.getAudioFxSettingsSnapshot()
+        assertTrue(fx.eqEnabled)
+        assertEquals(1, fx.savedProfiles.size)
+        assertEquals("保留曲线", fx.savedProfiles[0].name)
+        assertEquals(10, fx.savedProfiles[0].bands10Db.size)
+    }
 }

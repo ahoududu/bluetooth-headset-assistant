@@ -153,6 +153,21 @@ class CodecTranslatorTest {
             SRate
         """.trimIndent()
         assertNull(AudioFlingerProbe.parseAudioFlingerSampleRate(inactiveDump))
+
+        // 验证名称或格式带 0x 前缀且状态为 P(暂停)/S(停止) 时不会错位误判为播放中，且支持 BLE_HEADSET
+        val bleAndPausedDump = """
+            Output thread 0xb400008b, name AudioOut_LE, tid 2345, type 0 (MIXER):
+              Output devices: AUDIO_DEVICE_OUT_BLE_HEADSET
+              Sample rate: 96000 Hz
+              Tracks of which 2 are active
+              Name Active Client Fmt Chn mask   S Flags    Session SRate  G db
+              0xdead yes   10001  001 0x00000003 P 0x00000101 12    96000  -6.0
+              0xbeef yes   10002  001 0x00000003 A 0x00000101 13    48000  -3.0
+              Effect Chains:
+        """.trimIndent()
+        val tracks = AudioFlingerProbe.parseAudioFlingerTracks(bleAndPausedDump)
+        assertEquals(2, tracks.size)
+        assertEquals(48000, AudioFlingerProbe.selectPrimarySourceSampleRate(tracks))
     }
 
     @Test

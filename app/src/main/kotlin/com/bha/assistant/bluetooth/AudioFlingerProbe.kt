@@ -24,6 +24,13 @@ object AudioFlingerProbe {
     private val ACTIVE_YES_REGEX = Regex("\\byes\\b")
     private val CLIENT_UID_REGEX = Regex("\\b\\d+/\\s*(\\d+)\\b")
     private val WHITESPACE_REGEX = Regex("\\s+")
+    private val HEX_FLAG_REGEX = Regex("^0x[0-9a-fA-F]+$")
+    private val STATE_TOKEN_REGEX = Regex("^[AIPSRT]$")
+    private val BT_OUTPUT_DEVICES = listOf(
+        "AUDIO_DEVICE_OUT_BLUETOOTH_A2DP",
+        "AUDIO_DEVICE_OUT_BLE_HEADSET",
+        "AUDIO_DEVICE_OUT_BLE_SPEAKER"
+    )
 
     private val uidAppCache = ConcurrentHashMap<Int, Pair<String?, String?>>()
 
@@ -83,7 +90,7 @@ object AudioFlingerProbe {
         dumpText: String,
         uidResolver: (Int) -> Pair<String?, String?> = { null to null }
     ): List<ActiveAudioTrack> {
-        if (!dumpText.contains("AUDIO_DEVICE_OUT_BLUETOOTH_A2DP")) return emptyList()
+        if (BT_OUTPUT_DEVICES.none { dumpText.contains(it) }) return emptyList()
         if (!dumpText.contains("SRate")) return emptyList()
 
         val collected = mutableListOf<ActiveAudioTrack>()
@@ -166,7 +173,7 @@ object AudioFlingerProbe {
 
         return sections.filter { section ->
             section.lines().any { l ->
-                l.contains("Output devices:") && l.contains("AUDIO_DEVICE_OUT_BLUETOOTH_A2DP")
+                l.contains("Output devices:") && BT_OUTPUT_DEVICES.any { l.contains(it) }
             }
         }
     }
@@ -254,9 +261,19 @@ object AudioFlingerProbe {
         gDbColumnIdx: Int
     ): Triple<String, Boolean, Boolean> {
         val tokens = line.trim().split(WHITESPACE_REGEX)
-        val flagsIdx = tokens.indexOfFirst { it.startsWith("0x", ignoreCase = true) }
+        val flagsIdx = if (hasStateCol) {
+            (1 until tokens.size).firstOrNull { idx ->
+                HEX_FLAG_REGEX.matches(tokens[idx]) && STATE_TOKEN_REGEX.matches(tokens[idx - 1])
+            } ?: tokens.indexOfFirst { HEX_FLAG_REGEX.matches(it) }
+        } else {
+            tokens.indexOfFirst { HEX_FLAG_REGEX.matches(it) }
+        }
 
-        val stateCode = if (hasStateCol && flagsIdx > 0) tokens[flagsIdx - 1] else ""
+        val stateCode = if (hasStateCol && flagsIdx > 0 && STATE_TOKEN_REGEX.matches(tokens[flagsIdx - 1])) {
+            tokens[flagsIdx - 1]
+        } else {
+            ""
+        }
         val isPlaying = when (stateCode) {
             "P", "S", "T", "I" -> false
             else -> true

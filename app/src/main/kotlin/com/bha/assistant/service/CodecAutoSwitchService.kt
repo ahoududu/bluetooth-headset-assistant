@@ -87,19 +87,21 @@ class CodecAutoSwitchService : LifecycleService() {
         lifecycleScope.launch {
             repo.snapshot.collect { snap ->
                 notificationManager.notify(NOTIFICATION_ID, buildStatusNotification(snap))
-                HeadsetStatusWidgetProvider.updateAll(this@CodecAutoSwitchService, snap)
-                CompositeHubWidgetProvider.updateAll(this@CodecAutoSwitchService, snapshot = snap)
-                if (AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)) {
-                    val activeFrame = if (snap.hasRecordAudioPermission &&
-                        audioManager?.isMusicActive == true &&
-                        powerManager?.isInteractive != false
-                    ) lastLiveFrame else null
-                    AudioVisualizerWidgetProvider.updateAll(
-                        context = this@CodecAutoSwitchService,
-                        snapshot = snap,
-                        frame = activeFrame,
-                        forceFull = true
-                    )
+                withContext(Dispatchers.IO) {
+                    HeadsetStatusWidgetProvider.updateAll(this@CodecAutoSwitchService, snap)
+                    CompositeHubWidgetProvider.updateAll(this@CodecAutoSwitchService, snapshot = snap)
+                    if (AudioVisualizerWidgetProvider.hasWidgets(this@CodecAutoSwitchService)) {
+                        val isPlayingLive = snap.hasRecordAudioPermission &&
+                            audioManager?.isMusicActive == true &&
+                            powerManager?.isInteractive != false
+                        AudioVisualizerWidgetProvider.updateAll(
+                            context = this@CodecAutoSwitchService,
+                            snapshot = snap,
+                            frame = null,
+                            forceFull = true,
+                            preserveLiveOnNull = isPlayingLive
+                        )
+                    }
                 }
             }
         }
@@ -284,6 +286,7 @@ class CodecAutoSwitchService : LifecycleService() {
                         }
                     }
                     if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        AudioVisualizerWidgetProvider.extendPureHudIfExpanded(this@CodecAutoSwitchService, widgetId)
                         AudioVisualizerWidgetProvider.refreshSingleWidget(this@CodecAutoSwitchService, widgetId, updatedCfg)
                     } else {
                         AudioVisualizerWidgetProvider.updateAll(
@@ -314,6 +317,7 @@ class CodecAutoSwitchService : LifecycleService() {
                         }
                     }
                     if (widgetId != android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID) {
+                        AudioVisualizerWidgetProvider.extendPureHudIfExpanded(this@CodecAutoSwitchService, widgetId)
                         AudioVisualizerWidgetProvider.refreshSingleWidget(this@CodecAutoSwitchService, widgetId, updatedCfg)
                     } else {
                         AudioVisualizerWidgetProvider.updateAll(

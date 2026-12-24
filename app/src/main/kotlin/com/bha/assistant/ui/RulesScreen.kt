@@ -602,7 +602,10 @@ private fun EditAutoRuleDialog(
         CodecConstants.SOURCE_CODEC_TYPE_LC3 to "LC3"
     )
     val availableCodecs = if (isSameConnectedDevice && snapshot.deviceSupportedCodecs.isNotEmpty()) {
-        snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }
+        snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }.let { base ->
+            if (base.any { it.first == rule.codecType }) base
+            else base + (rule.codecType to rule.codecName)
+        }
     } else {
         fallbackCodecs.let { base ->
             if (base.any { it.first == rule.codecType }) base
@@ -886,7 +889,10 @@ private fun EditAppProfileDialog(
 
     val isNewProfile = profile.packageName.isBlank()
     val codecs = if (snapshot.deviceSupportedCodecs.isNotEmpty()) {
-        snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }
+        snapshot.deviceSupportedCodecs.map { it.codecType to it.codecName }.let { base ->
+            if (isNewProfile || base.any { it.first == profile.codecType }) base
+            else base + (profile.codecType to profile.codecName)
+        }
     } else {
         listOf(
             CodecConstants.SOURCE_CODEC_TYPE_LDAC to "LDAC",
@@ -1044,7 +1050,7 @@ private fun EditAppProfileDialog(
                 if (CodecTranslator.isLhdc(selectedCodecName)) {
                     Text("LHDC 质量档位", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        (listOf(0L) + CodecConstants.LHDC_QUALITY_OPTIONS.take(5)).forEach { q ->
+                        (listOf(0L) + CodecConstants.LHDC_QUALITY_OPTIONS).forEach { q ->
                             FilterChip(
                                 selected = CodecTranslator.matchesLhdcOption(selectedSpecific1, q),
                                 onClick = { selectedSpecific1 = q },

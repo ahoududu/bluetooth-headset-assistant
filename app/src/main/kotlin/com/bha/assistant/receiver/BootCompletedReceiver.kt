@@ -6,6 +6,7 @@ import android.content.Intent
 import com.bha.assistant.BluetoothHeadsetAssistantApp
 import com.bha.assistant.service.CodecAutoSwitchService
 import com.bha.assistant.util.PermissionHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +32,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         CodecAutoSwitchService.start(context)
                     }
                 }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
             } finally {
                 pendingResult.finish()
             }

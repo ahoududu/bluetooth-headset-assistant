@@ -538,10 +538,24 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     StudioFpsMode.entries.forEach { fps ->
+                        val fpsHz = when (fps) {
+                            StudioFpsMode.FPS_120 -> 120
+                            StudioFpsMode.FPS_90 -> 90
+                            StudioFpsMode.FPS_60 -> 60
+                            StudioFpsMode.FPS_30 -> 30
+                        }
                         FilterChip(
-                            selected = visualizerConfig.studioFpsMode == fps,
+                            selected = visualizerConfig.studioFpsMode == fps &&
+                                visualizerConfig.studioCustomFps == fpsHz,
                             onClick = { onUpdateVisualizerRefresh(null, fps, null, null) },
                             label = { Text(fps.shortLabel) }
+                        )
+                    }
+                    if (visualizerConfig.studioCustomFps !in listOf(30, 60, 90, 120)) {
+                        FilterChip(
+                            selected = true,
+                            onClick = {},
+                            label = { Text("${visualizerConfig.studioCustomFps} FPS (自定义)") }
                         )
                     }
                 }

@@ -24,8 +24,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.util.Locale
 
@@ -189,18 +195,21 @@ class SettingsRepository internal constructor(
         val trimmed = rawJson.trim()
         require(trimmed.isNotEmpty()) { "导入内容为空" }
 
-        val payload = if (trimmed.startsWith("[")) {
-            RulesBackupPayload(deviceRules = json.decodeFromString<List<DeviceAutoRule>>(trimmed))
+        val root = json.parseToJsonElement(trimmed)
+        val (rawRulesArray, rawAppsArray) = if (trimmed.startsWith("[")) {
+            root.jsonArray to null
         } else {
-            json.decodeFromString<RulesBackupPayload>(trimmed)
+            val obj = root.jsonObject
+            obj["deviceRules"]?.let { elem -> runCatching { elem.jsonArray }.getOrNull() } to
+                obj["appProfiles"]?.let { elem -> runCatching { elem.jsonArray }.getOrNull() }
         }
 
-        val validRules = payload.deviceRules
-            .map { it.sanitized() }
-            .filter { it.mac.isNotBlank() && it.codecName.isNotBlank() }
-        val validApps = payload.appProfiles
-            .map { it.sanitized() }
-            .filter { it.packageName.isNotBlank() && it.codecName.isNotBlank() }
+        val validRules = rawRulesArray.orEmpty().mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement<DeviceAutoRule>(elem).sanitized() }.getOrNull()
+        }.filter { it.mac.isNotBlank() && it.codecName.isNotBlank() }
+        val validApps = rawAppsArray.orEmpty().mapNotNull { elem ->
+            runCatching { json.decodeFromJsonElement<AppCodecProfile>(elem).sanitized() }.getOrNull()
+        }.filter { it.packageName.isNotBlank() && it.codecName.isNotBlank() }
         require(validRules.isNotEmpty() || validApps.isNotEmpty()) { "未解析到有效的设备或应用规则" }
 
         dataStore.edit { prefs ->
@@ -278,13 +287,134 @@ class SettingsRepository internal constructor(
 
     private fun decodeVisualizerConfig(raw: String?): VisualizerWorkspaceConfig {
         if (raw.isNullOrBlank()) return VisualizerWorkspaceConfig()
-        return runCatching { json.decodeFromString<VisualizerWorkspaceConfig>(raw).sanitized() }
-            .getOrDefault(VisualizerWorkspaceConfig())
+        runCatching { return json.decodeFromString<VisualizerWorkspaceConfig>(raw).sanitized() }
+        return runCatching {
+            val rootObj = json.parseToJsonElement(raw).jsonObject
+            val safeRoot = buildJsonObject {
+                for ((k, v) in rootObj) {
+                    when (k) {
+                        "modules" -> {
+                            val arr = runCatching { v.jsonArray }.getOrNull()
+                            if (arr != null) {
+                                putJsonArray("modules") {
+                                    arr.forEach { elem ->
+                                        runCatching {
+                                            json.decodeFromJsonElement<com.bha.assistant.data.model.VisualizerModuleConfig>(elem)
+                                        }.getOrNull()?.let { add(elem) }
+                                    }
+                                }
+                            }
+                        }
+                        "widgetVisualizerInstances" -> {
+                            val mapObj = runCatching { v.jsonObject }.getOrNull()
+                            if (mapObj != null) {
+                                putJsonObject("widgetVisualizerInstances") {
+                                    mapObj.forEach { (idKey, instElem) ->
+                                        runCatching {
+                                            json.decodeFromJsonElement<com.bha.assistant.data.model.WidgetVisualizerInstanceConfig>(instElem)
+                                        }.getOrNull()?.let { put(idKey, instElem) }
+                                    }
+                                }
+                            }
+                        }
+                        "compositeWidgetInstances" -> {
+                            val mapObj = runCatching { v.jsonObject }.getOrNull()
+                            if (mapObj != null) {
+                                putJsonObject("compositeWidgetInstances") {
+                                    mapObj.forEach { (idKey, instElem) ->
+                                        val cleanedElem = sanitizeCompositeInstanceElem(instElem)
+                                        if (cleanedElem != null) put(idKey, cleanedElem)
+                                    }
+                                }
+                            }
+                        }
+                        else -> put(k, v)
+                    }
+                }
+            }
+            json.decodeFromJsonElement<VisualizerWorkspaceConfig>(safeRoot).sanitized()
+        }.getOrDefault(VisualizerWorkspaceConfig())
+    }
+
+    private fun sanitizeCompositeInstanceElem(elem: kotlinx.serialization.json.JsonElement): JsonObject? {
+        runCatching {
+            json.decodeFromJsonElement<com.bha.assistant.data.model.CompositeWidgetInstanceConfig>(elem)
+            return elem as? JsonObject
+        }
+        val obj = runCatching { elem.jsonObject }.getOrNull() ?: return null
+        return runCatching {
+            buildJsonObject {
+                for ((k, v) in obj) {
+                    when (k) {
+                        "infoModules" -> {
+                            val arr = runCatching { v.jsonArray }.getOrNull()
+                            if (arr != null) {
+                                putJsonArray("infoModules") {
+                                    arr.forEach { item ->
+                                        if (runCatching {
+                                                json.decodeFromJsonElement<com.bha.assistant.data.model.HubInfoModule>(item)
+                                            }.isSuccess
+                                        ) add(item)
+                                    }
+                                }
+                            }
+                        }
+                        "quickActions" -> {
+                            val arr = runCatching { v.jsonArray }.getOrNull()
+                            if (arr != null) {
+                                putJsonArray("quickActions") {
+                                    arr.forEach { item ->
+                                        if (runCatching {
+                                                json.decodeFromJsonElement<com.bha.assistant.data.model.HubQuickAction>(item)
+                                            }.isSuccess
+                                        ) add(item)
+                                    }
+                                }
+                            }
+                        }
+                        else -> put(k, v)
+                    }
+                }
+            }
+        }.getOrNull()
     }
 
     private fun decodeAudioFx(raw: String?): AudioFxSettings {
         if (raw.isNullOrBlank()) return AudioFxSettings()
-        return runCatching { json.decodeFromString<AudioFxSettings>(raw).sanitized() }
-            .getOrDefault(AudioFxSettings())
+        runCatching { return json.decodeFromString<AudioFxSettings>(raw).sanitized() }
+        return runCatching {
+            val rootObj = json.parseToJsonElement(raw).jsonObject
+            val safeRoot = buildJsonObject {
+                for ((k, v) in rootObj) {
+                    if (k == "savedProfiles") {
+                        val arr = runCatching { v.jsonArray }.getOrNull()
+                        if (arr != null) {
+                            putJsonArray("savedProfiles") {
+                                arr.forEach { elem ->
+                                    if (runCatching {
+                                            json.decodeFromJsonElement<com.bha.assistant.data.model.SavedEqProfile>(elem)
+                                        }.isSuccess
+                                    ) add(elem)
+                                }
+                            }
+                        }
+                    } else if (v !is JsonPrimitive || k != "eqPreset" && k != "dynamicMode") {
+                        put(k, v)
+                    } else {
+                        val enumOk = when (k) {
+                            "eqPreset" -> runCatching {
+                                json.decodeFromJsonElement<com.bha.assistant.data.model.EqPreset>(v)
+                            }.isSuccess
+                            "dynamicMode" -> runCatching {
+                                json.decodeFromJsonElement<com.bha.assistant.data.model.DynamicContourMode>(v)
+                            }.isSuccess
+                            else -> true
+                        }
+                        if (enumOk) put(k, v)
+                    }
+                }
+            }
+            json.decodeFromJsonElement<AudioFxSettings>(safeRoot).sanitized()
+        }.getOrDefault(AudioFxSettings())
     }
 }

@@ -101,7 +101,22 @@ data class SavedEqProfile(
     val loudnessGainMb: Int = 600,
     val dynamicMode: DynamicContourMode = DynamicContourMode.OFF,
     val limiterEnabled: Boolean = true
-)
+) {
+    fun sanitized(): SavedEqProfile {
+        val safeBands10 = List(10) { idx ->
+            bands10Db.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
+        }
+        return copy(
+            id = id.ifBlank { "profile_${name.hashCode()}" },
+            name = name.ifBlank { "自定义调音" },
+            bands10Db = safeBands10,
+            preAmpDb = preAmpDb.coerceIn(-12f, 6f),
+            channelBalanceDb = channelBalanceDb.coerceIn(-6f, 6f),
+            bassBoostStrength = bassBoostStrength.coerceIn(0, 1000),
+            loudnessGainMb = loudnessGainMb.coerceIn(0, 1500)
+        )
+    }
+}
 
 /**
  * 全局 AudioFX 音效配置。
@@ -136,13 +151,17 @@ data class AudioFxSettings(
                 customBands10Db.getOrElse(idx) { 0f }.coerceIn(-12f, 12f)
             }
         }
+        val safeProfiles = savedProfiles.map { it.sanitized() }
+        val safeActiveId = activeSavedProfileId?.takeIf { id -> safeProfiles.any { it.id == id } }
         return copy(
             customBandsDb = safeBands,
             customBands10Db = safeBands10,
             loudnessGainMb = loudnessGainMb.coerceIn(0, 1500),
             preAmpDb = preAmpDb.coerceIn(-12f, 6f),
             channelBalanceDb = channelBalanceDb.coerceIn(-6f, 6f),
-            bassBoostStrength = bassBoostStrength.coerceIn(0, 1000)
+            bassBoostStrength = bassBoostStrength.coerceIn(0, 1000),
+            savedProfiles = safeProfiles,
+            activeSavedProfileId = safeActiveId
         )
     }
 }

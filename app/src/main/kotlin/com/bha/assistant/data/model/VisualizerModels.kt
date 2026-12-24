@@ -439,7 +439,7 @@ data class WidgetVisualizerInstanceConfig(
             gainMultiplier = gainMultiplier.coerceIn(0.4f, 2.2f),
             minFreqHz = safeMin,
             maxFreqHz = safeMax,
-            barCount = barCount.coerceIn(16, 64),
+            barCount = barCount.coerceIn(16, 96),
             cornerRadiusDp = cornerRadiusDp.coerceIn(0f, 12f),
             barGapDp = barGapDp.coerceIn(0.5f, 6f),
             glowIntensity = glowIntensity.coerceIn(0f, 1f)
@@ -1027,9 +1027,10 @@ object VisualizerLayoutOps {
                 }
             }
 
-            val xPx = ((effectiveTotal * (bestCol / strideDenom))).toInt().coerceIn(0, totalWidthPx)
-            val rightPx = ((effectiveTotal * ((bestCol + span) / strideDenom)) - gapPx).toInt()
-                .coerceIn(xPx + 1, totalWidthPx)
+            val maxXPx = (totalWidthPx - 1).coerceAtLeast(0)
+            val xPx = kotlin.math.round(effectiveTotal * (bestCol / strideDenom)).toInt().coerceIn(0, maxXPx)
+            val rawRight = kotlin.math.round(effectiveTotal * ((bestCol + span) / strideDenom) - gapPx).toInt()
+            val rightPx = rawRight.coerceIn(minOf(totalWidthPx, xPx + 1), totalWidthPx)
             val wPx = (rightPx - xPx).coerceAtLeast(1)
 
             placements.add(

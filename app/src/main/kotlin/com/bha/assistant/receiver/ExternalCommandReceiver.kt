@@ -8,6 +8,7 @@ import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.CompositeHubWidgetProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,6 +93,9 @@ class ExternalCommandReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                app.bluetoothRepository.recordExternalEvent("外部广播执行失败: ${t.localizedMessage ?: "未知错误"}")
             } finally {
                 pendingResult.finish()
             }

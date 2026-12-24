@@ -18,6 +18,8 @@ class AppUpdateHelperTest {
         assertTrue(AppUpdateHelper.compareSemVer("1.3.1", "1.3.2") < 0)
         assertTrue(AppUpdateHelper.compareSemVer("1.4.0", "1.4.0-rc1") > 0)
         assertTrue(AppUpdateHelper.compareSemVer("1.4.0-beta2", "1.4.0-beta1") > 0)
+        assertTrue(AppUpdateHelper.compareSemVer("1.3.5+12", "1.3.4") > 0)
+        assertTrue(AppUpdateHelper.compareSemVer("1.4.0-rc10", "1.4.0-rc2") > 0)
     }
 
     @Test
@@ -50,9 +52,9 @@ class AppUpdateHelperTest {
         val pickedSignedRelease = AppUpdateHelper.selectBestApkAsset(withSignedRelease, preferDebugApk = false)
         assertEquals("BluetoothHeadsetAssistant-v1.3.3-release.apk", pickedSignedRelease?.name)
 
-        // Debug 通道若有同证书已签名轻量 Release 包（~4MB），也优先走已签名 Release 包
+        // Debug 通道应优先选择匹配 debug.keystore 的 debug APK，避免与 bha-release.jks 签名冲突
         val pickedSignedForDebug = AppUpdateHelper.selectBestApkAsset(withSignedRelease, preferDebugApk = true)
-        assertEquals("BluetoothHeadsetAssistant-v1.3.3-release.apk", pickedSignedForDebug?.name)
+        assertEquals("BluetoothHeadsetAssistant-v1.3.3-debug.apk", pickedSignedForDebug?.name)
 
         val onlyUnsigned = listOf(assets.first())
         assertNull(AppUpdateHelper.selectBestApkAsset(onlyUnsigned, preferDebugApk = false))

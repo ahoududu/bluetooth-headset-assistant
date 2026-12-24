@@ -764,7 +764,9 @@ private fun DeviceAndCodecTelemetryCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (!device.isCdmAssociated || snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED) {
+                        text = if ((android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && !device.isCdmAssociated) ||
+                            snapshot.lastError == CodecError.NEED_BLUETOOTH_PRIVILEGED
+                        ) {
                             "尚未获得伴侣设备读码授权：请点击上方「关联此蓝牙设备」并允许访问后读取实时编码、采样率与比特率。"
                         } else {
                             "正在同步蓝牙协议栈编码详情，可点击右上角刷新按钮重试。"

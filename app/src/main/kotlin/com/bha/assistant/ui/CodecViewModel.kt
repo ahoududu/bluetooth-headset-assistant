@@ -104,6 +104,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 if (active == null) {
                     _draftConfig.value = null
                     isDraftDirty = false
+                    isReconcilingSwitch = false
                 } else if (!isReconcilingSwitch && (_instantSwitch.value || !isDraftDirty || deviceChanged || _draftConfig.value == null)) {
                     _draftConfig.value = activeToDraftRequest(active)
                     isDraftDirty = false
@@ -149,6 +150,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothRepo.awaitReadyForCommand(timeoutMs)
 
     fun refreshNow() {
+        bluetoothRepo.refreshPermissionsSnapshot()
         bluetoothRepo.refreshCodecStatus()
         bluetoothRepo.probeSourceSampleRateAndAdaptIfEnabled()
         syncConnectedList()
@@ -167,6 +169,8 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectActiveDevice(address: String) {
+        draftReconcileJob?.cancel()
+        isReconcilingSwitch = false
         isDraftDirty = false
         bluetoothRepo.selectActiveDevice(address)
     }
@@ -217,6 +221,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             applyRequestAndReconcile(newDraft)
         } else {
             draftReconcileJob?.cancel()
+            isReconcilingSwitch = false
             isDraftDirty = true
         }
     }
@@ -232,6 +237,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             applyRequestAndReconcile(updated)
         } else {
             draftReconcileJob?.cancel()
+            isReconcilingSwitch = false
             isDraftDirty = true
         }
     }
@@ -382,7 +388,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyRuleNow(rule: DeviceAutoRule) {
-        viewModelScope.launch {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val curSettings = settingsRepo.getSettingsSnapshot()
             val curVol = snapshot.value.device?.mediaVolumePercent ?: 50
             val safeVol = com.bha.assistant.audio.AudioFxManager.resolveSafeConnectionVolume(
@@ -415,8 +421,8 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                             customBandsDb = nextBands5,
                             customBands10Db = nextBands10,
                             loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
-                            abBypassPreview = false,
-                            activeSavedProfileId = null
+                            abBypassPreview = if (rule.eqPreset != null) false else cur.abBypassPreview,
+                            activeSavedProfileId = if (rule.eqPreset != null) null else cur.activeSavedProfileId
                         )
                     }
                     audioFxManager.applySettings(updatedFx)
@@ -428,18 +434,20 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     audioFxOverride = updatedFx
                 )
             }
-            applyRequestAndReconcile(
-                request = CodecPresetRequest(
-                    codecType = rule.codecType,
-                    sampleRate = rule.sampleRate,
-                    bitsPerSample = rule.bitsPerSample,
-                    channelMode = rule.channelMode,
-                    codecSpecific1 = rule.codecSpecific1,
-                    codecSpecific2 = rule.codecSpecific2
-                ),
-                isAutoSwitch = false,
-                twoStepOverride = rule.twoStepSwitch
-            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                applyRequestAndReconcile(
+                    request = CodecPresetRequest(
+                        codecType = rule.codecType,
+                        sampleRate = rule.sampleRate,
+                        bitsPerSample = rule.bitsPerSample,
+                        channelMode = rule.channelMode,
+                        codecSpecific1 = rule.codecSpecific1,
+                        codecSpecific2 = rule.codecSpecific2
+                    ),
+                    isAutoSwitch = false,
+                    twoStepOverride = rule.twoStepSwitch
+                )
+            }
         }
     }
 
@@ -740,14 +748,23 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val clampedOpacity = opacityPercent.coerceIn(0, 100)
         viewModelScope.launch {
-            val updatedCfg = settingsRepo.updateVisualizerConfig {
-                it.copy(
+            val updatedCfg = settingsRepo.updateVisualizerConfig { cur ->
+                val syncedInstances = cur.widgetVisualizerInstances.mapValues { (_, inst) ->
+                    inst.copy(
+                        style = style,
+                        palette = palette,
+                        minimalMode = minimalMode,
+                        opacityPercent = clampedOpacity
+                    )
+                }
+                cur.copy(
                     desktopWidgetStyle = style,
                     desktopWidgetPalette = palette,
                     desktopRefreshMode = refreshMode,
                     widgetCustomRefreshHz = refreshMode.hz,
                     desktopWidgetMinimalMode = minimalMode,
-                    desktopWidgetOpacityPercent = clampedOpacity
+                    desktopWidgetOpacityPercent = clampedOpacity,
+                    widgetVisualizerInstances = syncedInstances
                 )
             }
             AudioVisualizerWidgetProvider.updateAll(
@@ -757,7 +774,11 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 forceFull = true,
                 wsConfigOverride = updatedCfg
             )
-            HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+            HeadsetStatusWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                wsConfigOverride = updatedCfg
+            )
             CompositeHubWidgetProvider.updateAll(
                 context = getApplication(),
                 snapshot = snapshot.value,
@@ -785,13 +806,24 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     StudioFpsMode.FPS_30 -> 30
                     null -> cur.studioCustomFps
                 }
+                val updatedInstances = if (desktopMinimalMode != null || clampedOpacity != null) {
+                    cur.widgetVisualizerInstances.mapValues { (_, inst) ->
+                        inst.copy(
+                            minimalMode = desktopMinimalMode ?: inst.minimalMode,
+                            opacityPercent = clampedOpacity ?: inst.opacityPercent
+                        )
+                    }
+                } else {
+                    cur.widgetVisualizerInstances
+                }
                 cur.copy(
                     desktopRefreshMode = desktopRefreshMode ?: cur.desktopRefreshMode,
                     widgetCustomRefreshHz = nextWidgetHz,
                     studioFpsMode = studioFpsMode ?: cur.studioFpsMode,
                     studioCustomFps = nextStudioFps,
                     desktopWidgetMinimalMode = desktopMinimalMode ?: cur.desktopWidgetMinimalMode,
-                    desktopWidgetOpacityPercent = clampedOpacity ?: cur.desktopWidgetOpacityPercent
+                    desktopWidgetOpacityPercent = clampedOpacity ?: cur.desktopWidgetOpacityPercent,
+                    widgetVisualizerInstances = updatedInstances
                 )
             }
             if (desktopRefreshMode != null || desktopMinimalMode != null || clampedOpacity != null) {
@@ -804,7 +836,11 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (clampedOpacity != null) {
-                HeadsetStatusWidgetProvider.updateAll(getApplication(), snapshot.value)
+                HeadsetStatusWidgetProvider.updateAll(
+                    context = getApplication(),
+                    snapshot = snapshot.value,
+                    wsConfigOverride = updatedCfg
+                )
                 CompositeHubWidgetProvider.updateAll(
                     context = getApplication(),
                     snapshot = snapshot.value,

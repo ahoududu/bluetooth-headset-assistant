@@ -59,6 +59,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -728,7 +729,13 @@ private fun AudioFxAndSpatializerCard(
                             selected = false,
                             onClick = {
                                 draftBalanceDb = 0f
-                                onUpdateAudioFx { it.copy(channelBalanceDb = 0f, abBypassPreview = false) }
+                                onUpdateAudioFx {
+                                    it.copy(
+                                        channelBalanceDb = 0f,
+                                        abBypassPreview = false,
+                                        activeSavedProfileId = null
+                                    )
+                                }
                             },
                             label = { Text("居中") }
                         )
@@ -1071,7 +1078,7 @@ private fun SpatialAudioAndHeadTrackingCard(
                         selected = selectedSpatial == sig,
                         onClick = {
                             selectedSpatial = sig
-                            if (toneState.isPlaying) {
+                            if (isSpatialPlaying) {
                                 onStartTestTone(sig, 48_000, 16, toneState.gain)
                             }
                         },
@@ -1316,14 +1323,16 @@ private fun TestToneGeneratorCard(
     onRefreshProbe: () -> Unit
 ) {
     val isStereoTonePlaying = toneState.isPlaying && !toneState.signalType.isSpatialTest
-    var selectedType by remember {
+    var selectedTypeName by rememberSaveable {
         mutableStateOf(
-            if (toneState.signalType.isSpatialTest) TestSignalType.SINE_1KHZ else toneState.signalType
+            if (toneState.signalType.isSpatialTest) TestSignalType.SINE_1KHZ.name else toneState.signalType.name
         )
     }
-    var selectedRate by remember { mutableIntStateOf(toneState.sampleRateHz) }
-    var selectedBits by remember { mutableIntStateOf(toneState.bitDepth) }
-    var selectedGain by remember { mutableFloatStateOf(toneState.gain) }
+    val selectedType = runCatching { TestSignalType.valueOf(selectedTypeName) }
+        .getOrDefault(TestSignalType.SINE_1KHZ)
+    var selectedRate by rememberSaveable { mutableIntStateOf(toneState.sampleRateHz) }
+    var selectedBits by rememberSaveable { mutableIntStateOf(toneState.bitDepth) }
+    var selectedGain by rememberSaveable { mutableFloatStateOf(toneState.gain) }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -1383,9 +1392,9 @@ private fun TestToneGeneratorCard(
                     FilterChip(
                         selected = selectedType == sig,
                         onClick = {
-                            selectedType = sig
+                            selectedTypeName = sig.name
                             if (isStereoTonePlaying) {
-                                onStartTestTone(selectedType, selectedRate, selectedBits, selectedGain)
+                                onStartTestTone(sig, selectedRate, selectedBits, selectedGain)
                             }
                         },
                         label = { Text(sig.label) }
@@ -1406,7 +1415,9 @@ private fun TestToneGeneratorCard(
                 value = selectedGain,
                 onValueChange = {
                     selectedGain = it
-                    onUpdateTestToneGain(it)
+                    if (isStereoTonePlaying) {
+                        onUpdateTestToneGain(it)
+                    }
                 },
                 valueRange = 0.05f..0.75f
             )
@@ -1506,8 +1517,9 @@ private fun AvSyncCalibrationCard(
                     onPlayCalibrationBeep()
                 }
 
-                // 在周期起始基准偏移 audioLatencyOffsetMs 时触发中心高亮闪光
-                val distFromFlashMs = kotlin.math.abs(inCycleMs - audioLatencyOffsetMs)
+                // 在周期起始基准偏移 audioLatencyOffsetMs 时触发中心高亮闪光（处理 0/1000ms 边界回环）
+                val rawDistMs = kotlin.math.abs(inCycleMs - audioLatencyOffsetMs)
+                val distFromFlashMs = minOf(rawDistMs, 1000f - rawDistMs)
                 flashAlpha = (1f - (distFromFlashMs / 85f)).coerceIn(0f, 1f)
                 phaseProgress = (inCycleMs / 1000f).coerceIn(0f, 1f)
             }

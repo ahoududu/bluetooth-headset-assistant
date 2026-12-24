@@ -94,6 +94,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -330,6 +332,8 @@ fun VisualizerStudioScreen(
                     runtime.smoothedRms = runtime.smoothedRms * (1f - rmsAlpha) + rawFrame.rmsLevel * rmsAlpha
                     runtime.peakLevel = rawFrame.peakLevel
                     runtime.peakDbfs = rawFrame.peakDbfs
+                    runtime.actualMinFreqHz = rawFrame.actualMinFreqHz
+                    runtime.actualMaxFreqHz = rawFrame.actualMaxFreqHz
 
                     // 约 55 列/秒写入 240 帧瀑布历史（高帧率下依然保持顺滑密集且跨度充足）
                     val historyStride = ((1000f / 55f) / frameIntervalMs).roundToInt().coerceAtLeast(1)
@@ -406,17 +410,19 @@ fun VisualizerStudioScreen(
                     }
             ) {
                 if (isFullscreen && soloModule != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(if (workspaceConfig.studioMinimalMode) 0.dp else 8.dp)
-                    ) {
-                        VisualizerModuleContent(
-                            modifier = Modifier.fillMaxSize(),
-                            config = soloModule,
-                            runtime = runtime,
-                            snapshot = snapshot
-                        )
+                    key(soloModule.id) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(if (workspaceConfig.studioMinimalMode) 0.dp else 8.dp)
+                        ) {
+                            VisualizerModuleContent(
+                                modifier = Modifier.fillMaxSize(),
+                                config = soloModule,
+                                runtime = runtime,
+                                snapshot = snapshot
+                            )
+                        }
                     }
                 } else {
                     val minimalPadding = workspaceConfig.studioMinimalMode && !editLayoutMode
@@ -1236,17 +1242,9 @@ private fun BentoVisualizerGrid(
                     onSoloFullscreen = { onSoloModule(mod.id) },
                     onDuplicate = { onDuplicateModule(mod.id) },
                     onDelete = { onRemoveModule(mod.id) },
+                    dragOffset = if (isBeingDragged) dragOffset else Offset.Zero,
                     modifier = Modifier
                         .zIndex(if (isBeingDragged) 20f else if (isDropTarget) 5f else 0f)
-                        .graphicsLayer {
-                            if (isBeingDragged) {
-                                translationX = dragOffset.x
-                                translationY = dragOffset.y
-                                scaleX = 1.02f
-                                scaleY = 1.02f
-                                alpha = 0.92f
-                            }
-                        }
                 )
                 }
             }
@@ -1311,6 +1309,7 @@ private fun VisualizerModuleCard(
     onSoloFullscreen: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    dragOffset: Offset = Offset.Zero,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -1337,20 +1336,48 @@ private fun VisualizerModuleCard(
         .firstOrNull { it.first == effectiveCols12 }?.second
         ?: "${effectiveCols12}/12"
 
-    val reorderLongPressModifier = Modifier.pointerInput(config.id) {
-        detectDragGesturesAfterLongPress(
-            onDragStart = { onDragReorderStart() },
-            onDrag = { change, dragAmount ->
-                change.consume()
-                onDragReorderDelta(dragAmount)
-            },
-            onDragEnd = { onDragReorderEnd() },
-            onDragCancel = { onDragReorderEnd() }
-        )
-    }
+    var cardCoords by remember(config.id) { mutableStateOf<LayoutCoordinates?>(null) }
+    var lastCardWindowPos by remember(config.id) { mutableStateOf<Offset?>(null) }
+
+    val reorderLongPressModifier = Modifier
+        .onGloballyPositioned { cardCoords = it }
+        .pointerInput(config.id) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = { startOffset ->
+                    lastCardWindowPos = cardCoords?.localToWindow(startOffset)
+                    onDragReorderStart()
+                },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    val curWin = cardCoords?.localToWindow(change.position)
+                    val prevWin = lastCardWindowPos
+                    val delta = if (curWin != null && prevWin != null) curWin - prevWin else dragAmount
+                    lastCardWindowPos = curWin
+                    onDragReorderDelta(delta)
+                },
+                onDragEnd = {
+                    lastCardWindowPos = null
+                    onDragReorderEnd()
+                },
+                onDragCancel = {
+                    lastCardWindowPos = null
+                    onDragReorderEnd()
+                }
+            )
+        }
 
     ElevatedCard(
         modifier = modifier
+            .then(reorderLongPressModifier)
+            .graphicsLayer {
+                if (isBeingDragged) {
+                    translationX = dragOffset.x
+                    translationY = dragOffset.y
+                    scaleX = 1.02f
+                    scaleY = 1.02f
+                    alpha = 0.92f
+                }
+            }
             .then(if (isDraggingHeight || isBeingDragged) Modifier else Modifier.animateContentSize())
             .then(
                 when {
@@ -1366,8 +1393,7 @@ private fun VisualizerModuleCard(
                     )
                     else -> Modifier
                 }
-            )
-            .then(reorderLongPressModifier),
+            ),
         shape = RoundedCornerShape(if (minimalMode) 12.dp else 16.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -1396,6 +1422,8 @@ private fun VisualizerModuleCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (editMode) {
+                        var handleCoords by remember(config.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                        var lastHandleWinPos by remember(config.id) { mutableStateOf<Offset?>(null) }
                         Icon(
                             imageVector = Icons.Rounded.DragIndicator,
                             contentDescription = "按住拖动位置",
@@ -1403,15 +1431,29 @@ private fun VisualizerModuleCard(
                             modifier = Modifier
                                 .padding(end = 4.dp)
                                 .size(22.dp)
+                                .onGloballyPositioned { handleCoords = it }
                                 .pointerInput(config.id, editMode) {
                                     detectDragGestures(
-                                        onDragStart = { onDragReorderStart() },
+                                        onDragStart = { startPos ->
+                                            lastHandleWinPos = handleCoords?.localToWindow(startPos)
+                                            onDragReorderStart()
+                                        },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            onDragReorderDelta(dragAmount)
+                                            val curWin = handleCoords?.localToWindow(change.position)
+                                            val prevWin = lastHandleWinPos
+                                            val delta = if (curWin != null && prevWin != null) curWin - prevWin else dragAmount
+                                            lastHandleWinPos = curWin
+                                            onDragReorderDelta(delta)
                                         },
-                                        onDragEnd = { onDragReorderEnd() },
-                                        onDragCancel = { onDragReorderEnd() }
+                                        onDragEnd = {
+                                            lastHandleWinPos = null
+                                            onDragReorderEnd()
+                                        },
+                                        onDragCancel = {
+                                            lastHandleWinPos = null
+                                            onDragReorderEnd()
+                                        }
                                     )
                                 }
                         )
@@ -1636,6 +1678,29 @@ private fun EditVisualizerModuleSheetContent(
     var showPeakHold by remember(config.id) { mutableStateOf(config.showPeakHold) }
     var showLabels by remember(config.id) { mutableStateOf(config.showLabels) }
 
+    LaunchedEffect(config) {
+        title = config.title
+        cols12 = config.effectiveCols12(legacyGridColumns)
+        heightDp = config.heightDp.toFloat()
+        palette = config.palette
+        renderStyle = config.renderStyle
+        cardTheme = config.cardTheme
+        barCount = config.barCount
+        gain = config.gainMultiplier
+        smoothing = config.smoothingFactor
+        peakDecay = config.peakDecaySpeed
+        minFreq = config.minFreqHz
+        maxFreq = config.maxFreqHz
+        lineWidth = config.lineWidthDp
+        cornerRadiusDp = config.cornerRadiusDp
+        barGapDp = config.barGapDp
+        glowIntensity = config.glowIntensity
+        verticalWaterfall = config.verticalWaterfall
+        showGrid = config.showGrid
+        showPeakHold = config.showPeakHold
+        showLabels = config.showLabels
+    }
+
     fun pushUpdate() {
         onLiveChange(
             config.copy(
@@ -1798,6 +1863,7 @@ private fun EditVisualizerModuleSheetContent(
         }
 
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
             config.type == VisualizerWidgetType.SPECTROGRAM ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
@@ -1844,7 +1910,31 @@ private fun EditVisualizerModuleSheetContent(
                 onValueChangeFinished = { pushUpdate() },
                 valueRange = 16f..128f
             )
+        }
 
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
+            config.type == VisualizerWidgetType.SPECTROGRAM ||
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
+            config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE ||
+            config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
+            config.type == VisualizerWidgetType.NEON_GALAXY_RIBBON ||
+            config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
+            config.type == VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE ||
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.DNA_HELIX_WAVE ||
+            config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+            config.type == VisualizerWidgetType.AURORA_CURTAIN ||
+            config.type == VisualizerWidgetType.HORIZON_REFLECTION ||
+            config.type == VisualizerWidgetType.CYBER_LASER_TUNNEL ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
+            config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
+            config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+        ) {
             Text("专注频段范围", style = MaterialTheme.typography.labelMedium)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1978,18 +2068,22 @@ private fun EditVisualizerModuleSheetContent(
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
+            config.type == VisualizerWidgetType.WAVE_ENVELOPE ||
             config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
-            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
-            config.type == VisualizerWidgetType.VU_METER ||
             config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
             config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN ||
-            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN
         ) {
             Text(
                 text = String.format(
                     Locale.ROOT,
-                    if (config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN) "丝线 / 微粒粗细：%.1f dp" else "柱体圆角半径：%.1f dp",
+                    if (config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+                        config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+                        config.type == VisualizerWidgetType.MUSIC_FOUNTAIN
+                    ) "丝线 / 微粒粗细：%.1f dp" else "柱体圆角半径：%.1f dp",
                     cornerRadiusDp
                 ),
                 style = MonoMetricStyle
@@ -2005,9 +2099,7 @@ private fun EditVisualizerModuleSheetContent(
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
             config.type == VisualizerWidgetType.MIRROR_WAVE_BARS ||
-            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
-            config.type == VisualizerWidgetType.PEAK_CORRELATION_METER ||
             config.type == VisualizerWidgetType.MATRIX_DIGITAL_RAIN
         ) {
             Text(
@@ -2023,7 +2115,8 @@ private fun EditVisualizerModuleSheetContent(
         }
 
         if (config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
-            config.type != VisualizerWidgetType.SPECTROGRAM
+            config.type != VisualizerWidgetType.SPECTROGRAM &&
+            config.type != VisualizerWidgetType.PEAK_CORRELATION_METER
         ) {
             Text(
                 text = String.format(Locale.ROOT, "光晕 / 辉光强度：%.0f%%", glowIntensity * 100f),
@@ -2037,15 +2130,26 @@ private fun EditVisualizerModuleSheetContent(
             )
         }
 
-        if (config.type == VisualizerWidgetType.OSCILLOSCOPE ||
+        if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
+            config.type == VisualizerWidgetType.VU_METER ||
+            config.type == VisualizerWidgetType.OSCILLOSCOPE ||
             config.type == VisualizerWidgetType.LISSAJOUS_PHASE ||
             config.type == VisualizerWidgetType.CIRCULAR_WAVE_ORBIT ||
+            config.type == VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE ||
             config.type == VisualizerWidgetType.NEON_GALAXY_RIBBON ||
             config.type == VisualizerWidgetType.SYMMETRIC_KALEIDOSCOPE ||
-            config.type == VisualizerWidgetType.DNA_HELIX_WAVE
+            config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||
+            config.type == VisualizerWidgetType.DNA_HELIX_WAVE ||
+            config.type == VisualizerWidgetType.GALAXY_VORTEX ||
+            config.type == VisualizerWidgetType.HORIZON_REFLECTION ||
+            config.type == VisualizerWidgetType.CYBER_LASER_TUNNEL ||
+            config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
+            config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
+            config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
         ) {
             Text(
-                text = String.format(Locale.ROOT, "波形轨迹线宽：%.1f dp", lineWidth),
+                text = String.format(Locale.ROOT, "线条 / 光束 / 水柱粗细：%.1f dp", lineWidth),
                 style = MonoMetricStyle
             )
             Slider(
@@ -2056,8 +2160,7 @@ private fun EditVisualizerModuleSheetContent(
             )
         }
 
-        if (config.type != VisualizerWidgetType.VU_METER &&
-            config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
+        if (config.type != VisualizerWidgetType.AUDIO_TELEMETRY &&
             config.type != VisualizerWidgetType.PEAK_CORRELATION_METER &&
             config.type != VisualizerWidgetType.DUAL_CHANNEL_MIRROR_CURVE
         ) {
@@ -2113,6 +2216,7 @@ private fun EditVisualizerModuleSheetContent(
 
         if (config.type == VisualizerWidgetType.SPECTRUM_PEAK ||
             config.type == VisualizerWidgetType.MUSICAL_SPECTRUM ||
+            config.type == VisualizerWidgetType.RADIAL_SPECTRUM ||
             config.type == VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM ||
             config.type == VisualizerWidgetType.RAINBOW_BRIDGE ||
             config.type == VisualizerWidgetType.RAINBOW_FOUNTAIN ||

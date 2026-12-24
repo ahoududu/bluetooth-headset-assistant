@@ -47,11 +47,22 @@ open class BaseHeadsetStatusWidgetProvider(
             snapshot = snapshot,
             defaultTier = defaultTier
         )
-        if (app != null && PermissionHelper.hasBluetoothPermission(context)) {
+        if (app != null) {
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
+                    val wsCfg = app.settingsRepository.getVisualizerConfigSnapshot()
+                    HeadsetStatusWidgetProvider.updateWidgets(
+                        context = context,
+                        manager = appWidgetManager,
+                        appWidgetIds = appWidgetIds,
+                        snapshot = app.bluetoothRepository.snapshot.value,
+                        defaultTier = defaultTier,
+                        wsConfigOverride = wsCfg
+                    )
+                    if (PermissionHelper.hasBluetoothPermission(context) &&
+                        app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled
+                    ) {
                         CodecAutoSwitchService.start(context)
                     }
                 } finally {
@@ -90,12 +101,16 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
             HeadsetStatusWidgetProvider::class.java to SharedWidgetSizeTier.STANDARD
         )
 
-        fun updateAll(context: Context, snapshot: BluetoothAudioSnapshot) {
+        fun updateAll(
+            context: Context,
+            snapshot: BluetoothAudioSnapshot,
+            wsConfigOverride: com.bha.assistant.data.model.VisualizerWorkspaceConfig? = null
+        ) {
             val manager = AppWidgetManager.getInstance(context)
             for ((cls, tier) in PROVIDER_TIERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, cls))
                 if (ids.isNotEmpty()) {
-                    updateWidgets(context, manager, ids, snapshot, tier)
+                    updateWidgets(context, manager, ids, snapshot, tier, wsConfigOverride)
                 }
             }
         }
@@ -105,7 +120,8 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
             manager: AppWidgetManager,
             appWidgetIds: IntArray,
             snapshot: BluetoothAudioSnapshot,
-            defaultTier: StatusWidgetTier
+            defaultTier: StatusWidgetTier,
+            wsConfigOverride: com.bha.assistant.data.model.VisualizerWorkspaceConfig? = null
         ) {
             val openAppIntent = PendingIntent.getActivity(
                 context,
@@ -136,7 +152,7 @@ class HeadsetStatusWidgetProvider : BaseHeadsetStatusWidgetProvider(StatusWidget
             )
 
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
-            val opacityPercent = app?.settingsRepository?.visualizerConfig?.value
+            val opacityPercent = (wsConfigOverride ?: app?.settingsRepository?.visualizerConfig?.value)
                 ?.desktopWidgetOpacityPercent?.coerceIn(0, 100) ?: 100
             val bgAlpha = ((opacityPercent / 100f) * 255f).toInt().coerceIn(0, 255)
 

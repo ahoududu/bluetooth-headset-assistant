@@ -188,19 +188,19 @@ private fun VisualizerWidgetConfigScreen(
     onCancel: () -> Unit,
     onSave: (WidgetVisualizerInstanceConfig) -> Unit
 ) {
-    var style by remember { mutableStateOf(initial.style) }
-    var palette by remember { mutableStateOf(initial.palette) }
-    var minimalMode by remember { mutableStateOf(initial.minimalMode) }
-    var opacity by remember { mutableFloatStateOf(initial.opacityPercent.toFloat()) }
-    var gain by remember { mutableFloatStateOf(initial.gainMultiplier) }
-    var minFreq by remember { mutableIntStateOf(initial.minFreqHz) }
-    var maxFreq by remember { mutableIntStateOf(initial.maxFreqHz) }
-    var barCount by remember { mutableFloatStateOf(initial.barCount.toFloat()) }
-    var cornerRadius by remember { mutableFloatStateOf(initial.cornerRadiusDp) }
-    var barGap by remember { mutableFloatStateOf(initial.barGapDp) }
-    var glow by remember { mutableFloatStateOf(initial.glowIntensity) }
-    var showGrid by remember { mutableStateOf(initial.showGrid) }
-    var showPeakHold by remember { mutableStateOf(initial.showPeakHold) }
+    var style by remember(appWidgetId) { mutableStateOf(initial.style) }
+    var palette by remember(appWidgetId) { mutableStateOf(initial.palette) }
+    var minimalMode by remember(appWidgetId) { mutableStateOf(initial.minimalMode) }
+    var opacity by remember(appWidgetId) { mutableFloatStateOf(initial.opacityPercent.toFloat()) }
+    var gain by remember(appWidgetId) { mutableFloatStateOf(initial.gainMultiplier) }
+    var minFreq by remember(appWidgetId) { mutableIntStateOf(initial.minFreqHz) }
+    var maxFreq by remember(appWidgetId) { mutableIntStateOf(initial.maxFreqHz) }
+    var barCount by remember(appWidgetId) { mutableFloatStateOf(initial.barCount.toFloat()) }
+    var cornerRadius by remember(appWidgetId) { mutableFloatStateOf(initial.cornerRadiusDp) }
+    var barGap by remember(appWidgetId) { mutableFloatStateOf(initial.barGapDp) }
+    var glow by remember(appWidgetId) { mutableFloatStateOf(initial.glowIntensity) }
+    var showGrid by remember(appWidgetId) { mutableStateOf(initial.showGrid) }
+    var showPeakHold by remember(appWidgetId) { mutableStateOf(initial.showPeakHold) }
 
     fun currentConfig() = WidgetVisualizerInstanceConfig(
         style = style,
@@ -322,8 +322,8 @@ private fun VisualizerWidgetConfigScreen(
                     Text("频段柱数 / 密度：${barCount.roundToInt()} 段", style = MonoMetricStyle)
                     Slider(
                         value = barCount,
-                        onValueChange = { barCount = it.roundToInt().coerceIn(16, 64).toFloat() },
-                        valueRange = 16f..64f
+                        onValueChange = { barCount = it.roundToInt().coerceIn(16, 96).toFloat() },
+                        valueRange = 16f..96f
                     )
                     Text(String.format(Locale.ROOT, "灵敏度增益：%.2fx", gain), style = MonoMetricStyle)
                     Slider(value = gain, onValueChange = { gain = it }, valueRange = 0.4f..2.2f)

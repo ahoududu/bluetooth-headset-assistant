@@ -120,7 +120,7 @@ object AppUpdateHelper {
             ?: installableApks.firstOrNull { "debug" !in it.name.lowercase() }
         val signedDebug = installableApks.firstOrNull { "debug" in it.name.lowercase() }
         return if (preferDebugApk) {
-            signedRelease ?: signedDebug ?: installableApks.firstOrNull()
+            signedDebug ?: signedRelease ?: installableApks.firstOrNull()
         } else {
             signedRelease ?: signedDebug ?: installableApks.firstOrNull()
         }
@@ -303,8 +303,8 @@ object AppUpdateHelper {
     }
 
     internal fun compareSemVer(remote: String, local: String): Int {
-        val cleanR = remote.trim().removePrefix("v").removePrefix("V")
-        val cleanL = local.trim().removePrefix("v").removePrefix("V")
+        val cleanR = remote.trim().removePrefix("v").removePrefix("V").substringBefore('+')
+        val cleanL = local.trim().removePrefix("v").removePrefix("V").substringBefore('+')
         val rMain = cleanR.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val lMain = cleanL.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
         val maxLen = maxOf(rMain.size, lMain.size)
@@ -315,8 +315,38 @@ object AppUpdateHelper {
         }
         val rPre = cleanR.substringAfter('-', "")
         val lPre = cleanL.substringAfter('-', "")
-        if (rPre.isEmpty() && lPre.isNotEmpty()) return 1
-        if (rPre.isNotEmpty() && lPre.isEmpty()) return -1
-        return rPre.compareTo(lPre)
+        if (rPre.isEmpty() && lPre.isEmpty()) return 0
+        if (rPre.isEmpty()) return 1
+        if (lPre.isEmpty()) return -1
+        val rSegs = rPre.split('.')
+        val lSegs = lPre.split('.')
+        for (i in 0 until maxOf(rSegs.size, lSegs.size)) {
+            val rs = rSegs.getOrNull(i) ?: return -1
+            val ls = lSegs.getOrNull(i) ?: return 1
+            val rNum = rs.toIntOrNull()
+            val lNum = ls.toIntOrNull()
+            val cmp = when {
+                rNum != null && lNum != null -> rNum.compareTo(lNum)
+                rNum != null -> -1 // SemVer: numeric identifiers have lower precedence than non-numeric
+                lNum != null -> 1
+                else -> compareAlnumSegments(rs, ls)
+            }
+            if (cmp != 0) return cmp
+        }
+        return 0
+    }
+
+    private fun compareAlnumSegments(a: String, b: String): Int {
+        val aPrefix = a.takeWhile { !it.isDigit() }
+        val bPrefix = b.takeWhile { !it.isDigit() }
+        val aNum = a.drop(aPrefix.length).toIntOrNull()
+        val bNum = b.drop(bPrefix.length).toIntOrNull()
+        if (aPrefix == bPrefix && aNum != null && bNum != null &&
+            aPrefix.length + aNum.toString().length == a.length &&
+            bPrefix.length + bNum.toString().length == b.length
+        ) {
+            return aNum.compareTo(bNum)
+        }
+        return a.compareTo(b)
     }
 }

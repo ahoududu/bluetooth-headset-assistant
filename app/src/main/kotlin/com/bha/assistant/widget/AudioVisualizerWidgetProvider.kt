@@ -66,11 +66,25 @@ open class BaseVisualizerWidgetProvider(
             frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
             forceFull = true
         )
-        if (app != null && PermissionHelper.hasBluetoothPermission(context)) {
+        if (app != null) {
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
+                    val persistedWs = app.settingsRepository.getVisualizerConfigSnapshot()
+                    AudioVisualizerWidgetProvider.updateProviderWidgets(
+                        context = context,
+                        manager = appWidgetManager,
+                        appWidgetIds = appWidgetIds,
+                        fixedType = fixedType,
+                        defaultSizeTier = defaultSizeTier,
+                        snapshot = app.bluetoothRepository.snapshot.value,
+                        frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                        forceFull = true,
+                        wsConfigOverride = persistedWs
+                    )
+                    if (PermissionHelper.hasBluetoothPermission(context) &&
+                        app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled
+                    ) {
                         CodecAutoSwitchService.start(context)
                     }
                 } finally {
@@ -355,12 +369,13 @@ class AudioVisualizerWidgetProvider :
             snapshot: BluetoothAudioSnapshot,
             frame: AudioVisualFrame? = null,
             forceFull: Boolean = (frame == null),
-            wsConfigOverride: VisualizerWorkspaceConfig? = null
+            wsConfigOverride: VisualizerWorkspaceConfig? = null,
+            preserveLiveOnNull: Boolean = false
         ) {
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
             val wsCfg = wsConfigOverride ?: app?.settingsRepository?.visualizerConfig?.value
             val intervalMs = wsCfg?.effectiveWidgetIntervalMs() ?: 33L
-            val prepared = prepareFrameState(frame, intervalMs)
+            val prepared = prepareFrameState(frame, intervalMs, preserveLiveOnNull)
             val manager = AppWidgetManager.getInstance(context)
             for (spec in ALL_PROVIDERS) {
                 val ids = manager.getAppWidgetIds(ComponentName(context, spec.cls))
@@ -408,7 +423,25 @@ class AudioVisualizerWidgetProvider :
             )
         }
 
-        private fun prepareFrameState(frame: AudioVisualFrame?, intervalMs: Long = 33L): PreparedVizFrame = synchronized(dspLock) {
+        private fun prepareFrameState(
+            frame: AudioVisualFrame?,
+            intervalMs: Long = 33L,
+            preserveLiveOnNull: Boolean = false
+        ): PreparedVizFrame = synchronized(dspLock) {
+            if (frame == null && preserveLiveOnNull && wasLiveStream) {
+                val len = widgetSmoothedWaveLen.coerceIn(16, widgetSmoothedWave.size)
+                return PreparedVizFrame(
+                    isLive = true,
+                    bars24 = widgetSmoothBars.toList(),
+                    caps24 = widgetPeakCaps.toList(),
+                    waveform = List(len) { idx -> widgetSmoothedWave[idx] },
+                    rms = widgetSmoothedRms,
+                    peak = lastLiveFrame?.peakLevel ?: widgetSmoothedRms,
+                    dbfs = lastLiveFrame?.peakDbfs ?: -12f,
+                    specHistory = spectrogramHistory.toList(),
+                    envHistory = envelopeHistory.toList()
+                )
+            }
             val liveFrame = frame?.takeUnless { it.isSilent }
             if (liveFrame != null) {
                 val nowMs = SystemClock.elapsedRealtime()
@@ -540,7 +573,14 @@ class AudioVisualizerWidgetProvider :
 
                 val options = manager.getAppWidgetOptions(widgetId)
                 val sizeTier = WidgetSizeResolver.resolveTier(options, defaultSizeTier)
-                val (bmpW, bmpH) = resolveBitmapPx(options, sizeTier, renderType, minimalMode, customRefreshHz)
+                val (bmpW, bmpH) = resolveBitmapPx(
+                    options = options,
+                    sizeTier = sizeTier,
+                    type = renderType,
+                    minimalMode = minimalMode,
+                    refreshHz = customRefreshHz,
+                    useAlpha = opacityPercent < 100
+                )
                 val cacheKey = InstanceBitmapKey(renderType, instCfg, bmpW, bmpH)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
@@ -723,12 +763,19 @@ class AudioVisualizerWidgetProvider :
                     views.setTextViewText(R.id.viz_widget_hint, resolveHintText(renderType, isFixedType, palette, snapshot, isLive))
                 }
 
-                views.setViewVisibility(R.id.viz_btn_cycle_style, if (isFixedType) View.GONE else View.VISIBLE)
+                views.setViewVisibility(R.id.viz_btn_cycle_style, if (isFixedType || isMini) View.GONE else View.VISIBLE)
                 views.setViewVisibility(R.id.viz_btn_cycle_refresh, if (isMini) View.GONE else View.VISIBLE)
+                views.setTextViewText(R.id.viz_btn_cycle_style, if (isMini) "样" else "样式")
+                views.setTextViewText(R.id.viz_btn_cycle_palette, if (isMini) "色" else "配色")
                 views.setTextViewText(
                     R.id.viz_btn_open_studio,
-                    if (isMini || sizeTier == VizWidgetSizeTier.BAR) "应用" else "工作台"
+                    when {
+                        isMini -> "开"
+                        sizeTier == VizWidgetSizeTier.BAR -> "应用"
+                        else -> "工作台"
+                    }
                 )
+                views.setTextViewText(R.id.viz_btn_collapse_hud, if (isMini) "收" else "收起")
 
                 // 点击 HUD 空白区域或「收起」立即恢复纯净频谱；点击 ⚙ 打开当前小组件专属配置；点击控制按钮保持并续期 HUD
                 views.setOnClickPendingIntent(R.id.viz_hud_overlay, collapseHudIntent)
@@ -891,13 +938,24 @@ class AudioVisualizerWidgetProvider :
             sizeTier: VizWidgetSizeTier,
             type: VisualizerWidgetType,
             minimalMode: Boolean,
-            refreshHz: Int = 20
+            refreshHz: Int = 20,
+            useAlpha: Boolean = false
         ): Pair<Int, Int> {
             val minW = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
             val minH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0) ?: 0
-            // 高于 30Hz 时保留足够画布像素避免大色块模糊，同时通过 RGB_565 控制单帧体积保证 IPC 顺滑
-            val highFpsCapW = if (refreshHz > 30) 380 else 480
-            val highFpsCapH = if (refreshHz > 30) 212 else 270
+            // 透明层使用 ARGB_8888，像素体积为 RGB_565 的两倍，高刷下适当收紧分辨率避免 Binder TransactionTooLargeException
+            val highFpsCapW = when {
+                useAlpha && refreshHz > 30 -> 320
+                useAlpha -> 380
+                refreshHz > 30 -> 380
+                else -> 480
+            }
+            val highFpsCapH = when {
+                useAlpha && refreshHz > 30 -> 176
+                useAlpha -> 210
+                refreshHz > 30 -> 212
+                else -> 270
+            }
             if (minW > 0 && minH > 0) {
                 val chromeH = if (minimalMode) 6 else when (sizeTier) {
                     VizWidgetSizeTier.MINI -> 34

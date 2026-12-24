@@ -101,7 +101,6 @@ class TestToneGenerator(private val context: Context? = null) {
         sessionCounter.incrementAndGet()
         runCatching { activeTrack?.pause() }
         playJob?.cancel()
-        playJob = null
         _state.value = _state.value.copy(
             isPlaying = false,
             spatialHardwareActive = false,
@@ -164,6 +163,11 @@ class TestToneGenerator(private val context: Context? = null) {
         }
 
         activeTrack = track
+        if (!isActive || sessionCounter.get() != sessionId) {
+            if (activeTrack === track) activeTrack = null
+            runCatching { track.release() }
+            return
+        }
         try {
             track.play()
             while (isActive && sessionCounter.get() == sessionId) {
@@ -271,6 +275,11 @@ class TestToneGenerator(private val context: Context? = null) {
         }
 
         activeTrack = track
+        if (!isActive || sessionCounter.get() != sessionId) {
+            if (activeTrack === track) activeTrack = null
+            runCatching { track.release() }
+            return true
+        }
         try {
             track.play()
             while (isActive && sessionCounter.get() == sessionId) {

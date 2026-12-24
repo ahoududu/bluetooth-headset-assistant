@@ -389,7 +389,7 @@ class VisualizerEngineTest {
         assertEquals(VisualizerPalette.THERMAL_FIRE, inst101.palette)
         assertEquals(20, inst101.minFreqHz)
         assertEquals(20_000, inst101.maxFreqHz)
-        assertEquals(64, inst101.barCount)
+        assertEquals(96, inst101.barCount)
         assertEquals(2.2f, inst101.gainMultiplier, 0.001f)
         assertEquals(45, inst101.opacityPercent)
 
@@ -426,5 +426,36 @@ class VisualizerEngineTest {
         // 修复前由于误用 remaining-1 钳位，后半段会全被压成常数死线；修复后应呈现完整峰谷起伏
         assertTrue(distinctRange > 0.8f)
         assertTrue(samples.takeLast(24).distinct().size > 5)
+    }
+
+    @Test
+    fun computeBentoPlacements_handlesNarrowWidthsWithoutException() {
+        val result = VisualizerLayoutOps.computeBentoPlacements(
+            itemIds = listOf("a", "b", "c"),
+            colSpans = listOf(3, 6, 3),
+            itemHeightsPx = listOf(120, 120, 120),
+            totalWidthPx = 48,
+            gapPx = 36
+        )
+        assertEquals(3, result.placements.size)
+        assertTrue(result.placements.all { it.widthPx >= 1 && it.xPx in 0..47 })
+    }
+
+    @Test
+    fun extractModuleBarsInto_mapsActualHighSampleRateBounds() {
+        // 当 192kHz 1024-pt FFT 实际低频起点 ~150Hz 时，指定提取 150..600Hz 不应被错误映射回 20Hz 起算位置
+        val bars = FloatArray(128) { idx -> if (idx < 8) 0.9f else 0.05f }
+        val out = FloatArray(16)
+        AudioSpectrumMonitor.extractModuleBarsInto(
+            bars48 = bars,
+            out = out,
+            targetCount = 16,
+            minFreqHz = 150,
+            maxFreqHz = 600,
+            gainMultiplier = 1f,
+            actualMinFreqHz = 150.0,
+            actualMaxFreqHz = 20000.0
+        )
+        assertTrue(out[0] > 0.8f)
     }
 }

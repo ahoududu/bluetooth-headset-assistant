@@ -2,9 +2,11 @@ package com.bha.assistant.bluetooth
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
 import android.os.Build
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
@@ -33,6 +35,29 @@ object BluetoothReflection {
         }
         methodCache[key] = method
         return method
+    }
+
+    /**
+     * 获取当前系统路由真正的 A2DP 活跃设备（通过反射兼容 API 33+ BluetoothAdapter.getActiveDevices 与旧版 A2DP.getActiveDevice）。
+     */
+    @SuppressLint("MissingPermission", "PrivateApi", "DiscouragedPrivateApi", "NewApi")
+    fun getActiveA2dpDevice(adapter: BluetoothAdapter?, a2dp: BluetoothA2dp?): BluetoothDevice? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && adapter != null) {
+            val activeList = runCatching {
+                val method = resolveMethod(adapter.javaClass, "getActiveDevices", Int::class.javaPrimitiveType!!)
+                method.invoke(adapter, BluetoothProfile.A2DP) as? List<*>
+            }.getOrNull()
+            if (activeList != null) {
+                return activeList.filterIsInstance<BluetoothDevice>().firstOrNull()
+            }
+        }
+        if (a2dp != null) {
+            return runCatching {
+                val method = resolveMethod(a2dp.javaClass, "getActiveDevice")
+                method.invoke(a2dp) as? BluetoothDevice
+            }.getOrNull()
+        }
+        return null
     }
 
     @SuppressLint("DiscouragedPrivateApi", "NewApi")

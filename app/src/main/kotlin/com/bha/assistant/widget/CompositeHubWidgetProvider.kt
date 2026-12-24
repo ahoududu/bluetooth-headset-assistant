@@ -55,11 +55,24 @@ open class BaseCompositeHubWidgetProvider(
             template = defaultTemplate
         )
         val app = context.applicationContext as? BluetoothHeadsetAssistantApp
-        if (app != null && PermissionHelper.hasBluetoothPermission(context)) {
+        if (app != null) {
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    if (app.settingsRepository.getSettingsSnapshot().backgroundServiceEnabled) {
+                    val wsCfg = app.settingsRepository.getVisualizerConfigSnapshot()
+                    val fxCfg = app.settingsRepository.getAudioFxSettingsSnapshot()
+                    val globalCfg = app.settingsRepository.getSettingsSnapshot()
+                    CompositeHubWidgetProvider.updateProviderWidgets(
+                        context = context,
+                        manager = appWidgetManager,
+                        appWidgetIds = appWidgetIds,
+                        template = defaultTemplate,
+                        snapshotOverride = app.bluetoothRepository.snapshot.value,
+                        wsConfigOverride = wsCfg,
+                        audioFxOverride = fxCfg,
+                        globalSettingsOverride = globalCfg
+                    )
+                    if (PermissionHelper.hasBluetoothPermission(context) && globalCfg.backgroundServiceEnabled) {
                         CodecAutoSwitchService.start(context)
                     }
                 } finally {
@@ -300,11 +313,11 @@ object CompositeHubWidgetProvider {
         )
         views.setOnClickPendingIntent(R.id.hub_btn_configure, configureIntent)
 
-        // 根据尺寸自适应可见信息块数量与按钮行数，避免 2x1 或 4x1 窄高下裁切
+        // 根据尺寸自适应可见信息块数量与按钮行数，避免 2x1、4x1 或 4x2 高度下裁切
         val maxInfoSlots = when (tier) {
-            SharedWidgetSizeTier.MINI -> if (cfg.quickActions.isEmpty()) 2 else 1
+            SharedWidgetSizeTier.MINI -> if (cfg.quickActions.isEmpty()) 2 else 0
             SharedWidgetSizeTier.BAR -> if (cfg.quickActions.isEmpty()) 2 else 1
-            SharedWidgetSizeTier.STANDARD -> 4
+            SharedWidgetSizeTier.STANDARD -> if (cfg.quickActions.isEmpty()) 4 else 2
             SharedWidgetSizeTier.LARGE -> 4
         }
         val visibleInfos = cfg.infoModules.take(maxInfoSlots)
@@ -333,9 +346,9 @@ object CompositeHubWidgetProvider {
         }
 
         val maxActions = when (tier) {
-            SharedWidgetSizeTier.MINI -> if (visibleInfos.isEmpty()) 4 else 2
+            SharedWidgetSizeTier.MINI -> 2
             SharedWidgetSizeTier.BAR -> 4
-            SharedWidgetSizeTier.STANDARD -> if (visibleInfos.size > 2) 4 else 8
+            SharedWidgetSizeTier.STANDARD -> 4
             SharedWidgetSizeTier.LARGE -> 8
         }
         val visibleActions = cfg.quickActions.take(maxActions)

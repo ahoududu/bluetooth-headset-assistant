@@ -298,17 +298,18 @@ private fun BluetoothHeadsetAssistantRoot(
     var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
     var startupUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
+    var pendingShortcutPreset by remember { mutableStateOf<CodecQuickPreset?>(null) }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         if (!startupUpdateChecked) {
-            startupUpdateChecked = true
             delay(1800L)
             val app = context.applicationContext as? BluetoothHeadsetAssistantApp
             val shouldCheck = app?.settingsRepository?.getSettingsSnapshot()?.autoCheckUpdates
                 ?: settings.autoCheckUpdates
+            startupUpdateChecked = true
             if (shouldCheck) {
                 AppUpdateHelper.checkLatestRelease().onSuccess { rel ->
                     if (rel.hasNewerVersion) {
@@ -342,7 +343,7 @@ private fun BluetoothHeadsetAssistantRoot(
         isVisualizerFullscreen = false
     }
 
-    LaunchedEffect(shortcutAction, resumeTick) {
+    LaunchedEffect(shortcutAction) {
         when (shortcutAction) {
             ACTION_SHORTCUT_VISUALIZER -> {
                 currentTab = MainTab.VISUALIZER
@@ -351,22 +352,31 @@ private fun BluetoothHeadsetAssistantRoot(
             ACTION_SHORTCUT_HIRES -> {
                 isVisualizerFullscreen = false
                 currentTab = MainTab.DASHBOARD
+                onConsumeShortcutAction()
                 if (PermissionHelper.hasBluetoothPermission(context)) {
-                    viewModel.awaitBluetoothReady()
-                    viewModel.applyQuickPreset(CodecQuickPreset.HI_RES)
-                    onConsumeShortcutAction()
+                    pendingShortcutPreset = CodecQuickPreset.HI_RES
+                } else {
+                    showQuickSnackbar("请先授予蓝牙连接权限后再使用快捷预设")
                 }
             }
             ACTION_SHORTCUT_LOW_LATENCY -> {
                 isVisualizerFullscreen = false
                 currentTab = MainTab.DASHBOARD
+                onConsumeShortcutAction()
                 if (PermissionHelper.hasBluetoothPermission(context)) {
-                    viewModel.awaitBluetoothReady()
-                    viewModel.applyQuickPreset(CodecQuickPreset.LOW_LATENCY)
-                    onConsumeShortcutAction()
+                    pendingShortcutPreset = CodecQuickPreset.LOW_LATENCY
+                } else {
+                    showQuickSnackbar("请先授予蓝牙连接权限后再使用快捷预设")
                 }
             }
         }
+    }
+
+    LaunchedEffect(pendingShortcutPreset) {
+        val targetPreset = pendingShortcutPreset ?: return@LaunchedEffect
+        viewModel.awaitBluetoothReady()
+        viewModel.applyQuickPreset(targetPreset)
+        pendingShortcutPreset = null
     }
 
     LaunchedEffect(Unit) {

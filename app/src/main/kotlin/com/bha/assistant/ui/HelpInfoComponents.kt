@@ -239,7 +239,7 @@ object CodecHelpTopics {
 
     val eqAndSpatializer = HelpTopic(
         title = "AudioFX 均衡器与空间音频",
-        summary = "优先使用 Android 9+ 高精度 5 段 DynamicsProcessing（不可用时自动回退标准 Equalizer），搭配响度增强与 Android 13+ 空间音频（Spatializer）状态读取。",
+        summary = "优先使用 Android 9+ 高精度 10 段 DynamicsProcessing（不可用时自动回退标准 5 段 Equalizer），搭配响度增强与 Android 13+ 空间音频（Spatializer）状态读取。",
         bullets = listOf(
             "不同手机 ROM 对全局混音 session 0 的音效开放程度不同，如提示受限可尝试在系统音效设置中关闭冲突音效后重试。",
             "Harman 风格微抬低频与高频并保持中频清澈；人声清晰适合播客与通话类内容。"
