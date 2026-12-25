@@ -53,11 +53,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 19
+      - name: Set up JDK 21 (Corretto)
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: '19'
+          distribution: corretto
+          java-version: '21'
 
       - name: Setup Android SDK 36
         run: |
