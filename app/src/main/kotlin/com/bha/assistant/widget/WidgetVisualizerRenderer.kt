@@ -2144,6 +2144,8 @@ object WidgetVisualizerRenderer {
         val gain = cfg.gainMultiplier.coerceIn(0.4f, 2.2f)
         val phase = (System.currentTimeMillis() / 36L % 10_000L) * 0.045f
         val densityWidthScale = (9f / nozzles.toFloat()).coerceIn(0.55f, 1.35f)
+        val lineScale = (0.85f + cfg.cornerRadiusDp.coerceIn(0f, 8f) * 0.06f).coerceIn(0.8f, 1.4f)
+        val glowFactor = cfg.glowIntensity.coerceIn(0f, 1f)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2151,9 +2153,7 @@ object WidgetVisualizerRenderer {
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        val jetPath = Path()
-        val corePath = Path()
-        val curtainPath = Path()
+        val sprayPath = Path()
         val splashPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         // 1. 暗夜景观水池底部渐变
@@ -2161,117 +2161,151 @@ object WidgetVisualizerRenderer {
             0f, waterY, 0f, h.toFloat(),
             c.low, android.graphics.Color.TRANSPARENT, Shader.TileMode.CLAMP
         )
-        fillPaint.alpha = if (isLive) 68 else 38
+        fillPaint.alpha = if (isLive) 62 else 34
         canvas.drawRect(0f, waterY, w.toFloat(), h.toFloat(), fillPaint)
         fillPaint.shader = null
 
         val mid = (nozzles - 1) * 0.5f
         val histLast = history.lastOrNull() ?: bars
+        val wind = (sin((phase * 0.34f).toDouble()).toFloat() * 0.68f +
+            sin((phase * 0.83f + 1.15f).toDouble()).toFloat() * 0.32f).coerceIn(-1f, 1f)
+        val windSign = if (wind >= 0f) 1f else -1f
+        val windMag = kotlin.math.abs(wind)
 
         for (n in 0 until nozzles) {
             val u = n / (nozzles - 1f)
             val dist = kotlin.math.abs(n - nozzles / 2) / (nozzles / 2f)
             val centerScale = 1.15f - dist * 0.36f
-            val baseX = w * (0.10f + u * 0.80f)
+            val baseX = w * (0.09f + u * 0.82f)
             val fSize = histLast.size.coerceAtLeast(1)
             val bin = ((1f - dist) * (fSize - 1) * 0.36f + dist * (fSize - 1) * 0.82f).toInt().coerceIn(0, fSize - 1)
             val amp = ((bars.getOrElse(bin) { 0.1f } * 0.72f + histLast.getOrElse(bin) { 0.1f } * 0.28f) * gain).coerceIn(0.06f, 1.25f)
 
             val hPx = (waterY * (0.18f + amp * 0.68f * centerScale)).coerceIn(h * 0.10f, waterY * 0.90f)
             val d = (n - mid) / mid
-            val sweep = sin((phase * 0.55f).toDouble()).toFloat() * 0.055f - 0.012f
-            val tilt = d * sweep + sin((phase * 0.9f + kotlin.math.abs(d) * 1.4f).toDouble()).toFloat() * 0.012f * d
-            val apexX = (baseX + tilt * hPx * 1.35f).coerceIn(6f, w - 6f)
+            val sweep = sin((phase * 0.55f).toDouble()).toFloat() * 0.060f - 0.010f
+            val tilt = d * sweep + sin((phase * 0.92f + kotlin.math.abs(d) * 1.4f).toDouble()).toFloat() * 0.014f * d
+            val windLeanPx = wind * hPx * 0.15f
+            val apexX = (baseX + tilt * hPx * 1.20f + windLeanPx * 0.38f).coerceIn(6f, w - 6f)
             val apexY = (waterY - hPx).coerceAtLeast(4f)
             val col = if (palette == VisualizerPalette.RAINBOW_PRISM) sampleWidgetRainbowArgb(u) else lerpColorArgb(c.low, c.high, 1f - dist)
-            val halfBase = (2.2f + (1f - dist) * 1.0f) * densityWidthScale
-            val halfApex = (4.2f + amp * 3.8f) * densityWidthScale
-            val ctrlX = baseX + (apexX - baseX) * 0.44f
-            val ctrlY = waterY - hPx * 0.56f
 
-            // 2a. 连续高压液态水柱机身
-            jetPath.reset()
-            jetPath.moveTo(baseX - halfBase, waterY)
-            jetPath.quadTo(ctrlX - (halfBase + halfApex) * 0.42f, ctrlY, apexX - halfApex, apexY + halfApex * 0.5f)
-            jetPath.quadTo(apexX, apexY - halfApex * 0.6f, apexX + halfApex, apexY + halfApex * 0.5f)
-            jetPath.quadTo(ctrlX + (halfBase + halfApex) * 0.42f, ctrlY, baseX + halfBase, waterY)
-            jetPath.close()
-
-            fillPaint.shader = LinearGradient(
-                apexX, apexY, baseX, waterY,
-                intArrayOf(0xE0FFFFFF.toInt(), lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.38f), col, 0xEEFFFFFF.toInt()),
-                floatArrayOf(0f, 0.22f, 0.72f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            fillPaint.alpha = if (isLive) 215 else 130
-            canvas.drawPath(jetPath, fillPaint)
-            fillPaint.shader = null
-
-            // 2b. 高速水流亮芯脉络
-            corePath.reset()
-            corePath.moveTo(baseX, waterY)
-            corePath.quadTo(ctrlX, ctrlY, apexX, apexY + halfApex * 0.2f)
-            strokePaint.color = 0xFFFFFFFF.toInt()
-            strokePaint.strokeWidth = 1.6f
-            strokePaint.alpha = if (isLive) 170 else 95
-            canvas.drawPath(corePath, strokePaint)
-
-            // 2c. 对称抛落到水面落点（落地）的水幕丝带弧 + 落水浪花涟漪
-            val curtainSpread = (w * 0.042f + amp * w * 0.022f) * densityWidthScale
-            for (side in -1..1 step 2) {
-                val landX = (apexX + side * curtainSpread).coerceIn(4f, w - 4f)
-                curtainPath.reset()
-                curtainPath.moveTo(apexX, apexY + halfApex * 0.30f)
-                curtainPath.quadTo(
-                    apexX + side * curtainSpread * 0.86f,
-                    apexY + hPx * 0.28f,
-                    landX,
-                    waterY
-                )
-                strokePaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.58f)
-                strokePaint.strokeWidth = (1.45f * densityWidthScale).coerceIn(0.9f, 2.0f)
-                strokePaint.alpha = if (isLive) 180 else 95
-                canvas.drawPath(curtainPath, strokePaint)
-
-                if (cfg.showPeakHold) {
-                    // 落水点白色水花溅起 + 双环水面波纹
-                    splashPaint.color = 0xFFFFFFFF.toInt()
-                    splashPaint.alpha = if (isLive) 195 else 95
-                    canvas.drawCircle(landX, waterY - 1.5f, 1.8f, splashPaint)
-                    canvas.drawCircle((apexX + landX) * 0.5f + side * curtainSpread * 0.35f, waterY - 3.5f, 1.2f, splashPaint)
-                    strokePaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.45f)
-                    strokePaint.strokeWidth = 1.0f
-                    strokePaint.alpha = if (isLive) 140 else 65
-                    canvas.drawOval(landX - 7f, waterY - 2f, landX + 7f, waterY + 2f, strokePaint)
-                }
-            }
-
-            // 2d. 顶部蓬松水花雾冠 + 水池倒影柱
+            // 2a. 贴水面的柔和喷口微光（无垂直实心光柱/光锥）
+            val glowR = (9f + amp * 8f) * densityWidthScale
             fillPaint.shader = RadialGradient(
-                apexX, apexY, halfApex * 1.85f,
-                intArrayOf(0xAAFFFFFF.toInt(), col, android.graphics.Color.TRANSPARENT),
+                baseX, waterY + 1f, glowR,
+                intArrayOf(lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.45f), col, android.graphics.Color.TRANSPARENT),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP
             )
-            fillPaint.alpha = if (isLive) 175 else 95
-            canvas.drawCircle(apexX, apexY, halfApex * 1.85f, fillPaint)
+            fillPaint.alpha = if (isLive) (72 + (glowFactor * 64f).toInt()).coerceIn(48, 150) else 45
+            canvas.drawOval(baseX - glowR, waterY - glowR * 0.34f, baseX + glowR, waterY + glowR * 0.34f, fillPaint)
             fillPaint.shader = null
 
-            val reflH = minOf(poolDepth * 0.90f, hPx * 0.38f)
+            // 2b. 多股收束细长通透上冲水丝 + 随风偏斜摇曳水帘（忽左忽右）
+            val strandCount = 7
+            for (s in 0 until strandCount) {
+                val sf = (s - (strandCount - 1) * 0.5f) / ((strandCount - 1) * 0.5f) // -1..+1
+                val sway = sin((phase * 2.3f + n * 1.1f + s * 0.9f).toDouble()).toFloat() * (1.6f + amp * 1.8f)
+                val heightVar = (0.72f + (1f - kotlin.math.abs(sf)) * 0.28f) * hPx
+                val topX = (baseX + (apexX - baseX) * (heightVar / hPx) + sf * (2.1f + amp * 2.8f) * densityWidthScale + windLeanPx * 0.48f + sway * 0.35f)
+                    .coerceIn(4f, w - 4f)
+                val topY = (waterY - heightVar).coerceAtLeast(3f)
+                val ctrlX = baseX + (topX - baseX) * 0.42f + sway * 0.45f
+                val ctrlY = waterY - heightVar * 0.54f
+
+                sprayPath.reset()
+                sprayPath.moveTo(baseX + sf * 1.1f * densityWidthScale, waterY)
+                sprayPath.quadTo(ctrlX, ctrlY, topX, topY)
+                strokePaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), if (kotlin.math.abs(sf) < 0.35f) 0.52f else 0.36f)
+                strokePaint.strokeWidth = (1.15f * densityWidthScale * lineScale).coerceIn(0.7f, 1.8f)
+                strokePaint.alpha = if (isLive) (95 - kotlin.math.abs(sf) * 35f).toInt().coerceIn(42, 125) else 55
+                canvas.drawPath(sprayPath, strokePaint)
+            }
+
+            // 2c. 随风向单侧偏重飘落的收束水花微雾与大水珠（一边水多一边水少，完整自由落回水面）
+            val dropletCount = if (isLive) 20 else 12
+            val curtainSpread = (w * 0.036f + amp * w * 0.018f) * densityWidthScale
+            for (dIdx in 0 until dropletCount) {
+                val uDrop = ((phase * 0.26f + n * 0.31f + dIdx / dropletCount.toFloat()) % 1.0f)
+                val side = if (windMag > 0.16f && (dIdx % 4) != 0) windSign else if ((dIdx and 1) == 0) 1f else -1f
+                val sideBias = if (side == windSign) (1.05f + windMag * 0.45f) else (0.52f - windMag * 0.20f).coerceAtLeast(0.25f)
+                val flutter = sin((phase * 2.1f + dIdx * 1.7f + n).toDouble()).toFloat() * 1.8f
+                val px: Float
+                val py: Float
+                if (uDrop < 0.44f) {
+                    // 上冲分散水珠（随高度微微向顺风侧倾斜）
+                    val riseT = uDrop / 0.44f
+                    val easeRise = 1f - (1f - riseT) * (1f - riseT)
+                    px = baseX + (apexX - baseX) * easeRise + side * easeRise * curtainSpread * 0.24f * sideBias + windLeanPx * easeRise * 0.45f + flutter * 0.45f
+                    py = waterY - hPx * easeRise
+                } else {
+                    // 顶冠被风吹偏并自由落体直达水面（绝不半路截断）
+                    val fallT = (uDrop - 0.44f) / 0.56f
+                    val fallQuad = fallT * fallT
+                    px = apexX + side * curtainSpread * (0.24f + fallT * 0.85f) * sideBias + windLeanPx * (0.45f + fallT * 0.75f) + flutter
+                    py = apexY + hPx * fallQuad
+                }
+                if (px in 2f..(w - 2f) && py in 2f..waterY) {
+                    val isNearCrest = uDrop in 0.35f..0.60f
+                    val isCoalescedBead = (dIdx % 5 == 0) && uDrop in 0.34f..0.92f
+                    if (isCoalescedBead) {
+                        val dropR = (1.85f + (dIdx % 3) * 0.40f) * lineScale
+                        val hlX = px - dropR * 0.28f
+                        val hlY = py - dropR * 0.28f
+                        fillPaint.shader = RadialGradient(
+                            hlX, hlY, dropR * 1.15f,
+                            intArrayOf(lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.72f), lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.22f), col),
+                            floatArrayOf(0f, 0.55f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                        fillPaint.alpha = if (isLive) 225 else 125
+                        canvas.drawCircle(px, py, dropR, fillPaint)
+                        fillPaint.shader = null
+                        splashPaint.color = 0xFFFFFFFF.toInt()
+                        splashPaint.alpha = if (isLive) 235 else 135
+                        canvas.drawCircle(hlX, hlY, (dropR * 0.34f).coerceAtLeast(0.75f), splashPaint)
+                    } else {
+                        splashPaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), if (isNearCrest) 0.48f else 0.32f)
+                        splashPaint.alpha = if (isLive) (if (isNearCrest) 145 else 165) else 85
+                        val dr = (if (isNearCrest) 1.05f else 0.90f) * lineScale
+                        canvas.drawCircle(px, py, dr, splashPaint)
+                    }
+                }
+            }
+
+            // 2d. 飘落回水面激起的碎水花与涟漪 + 水面以下轻晃碎波倒影
+            if (cfg.showPeakHold) {
+                for (side in -1..1 step 2) {
+                    val landX = (apexX + side * curtainSpread).coerceIn(4f, w - 4f)
+                    splashPaint.color = 0xFFFFFFFF.toInt()
+                    splashPaint.alpha = if (isLive) 140 else 70
+                    canvas.drawCircle(landX, waterY - 1.5f, 1.3f * lineScale, splashPaint)
+                    strokePaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.45f)
+                    strokePaint.strokeWidth = 0.9f
+                    strokePaint.alpha = if (isLive) 115 else 55
+                    canvas.drawOval(landX - 6f, waterY - 1.8f, landX + 6f, waterY + 1.8f, strokePaint)
+                }
+            }
+
+            val maxRefl = minOf(poolDepth * 0.85f, hPx * 0.24f)
             val waveShift = sin((phase * 2.8f + n * 1.1f).toDouble()).toFloat() * 3.0f
-            fillPaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.40f)
-            fillPaint.alpha = if (isLive) 95 else 50
-            canvas.drawLine(baseX, waterY, baseX + waveShift, waterY + reflH, strokePaint.apply {
-                color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.40f)
-                strokeWidth = halfBase * 2.2f
-                alpha = if (isLive) 95 else 50
-            })
+            for (rStep in 1..3) {
+                val rf = rStep / 3f
+                val ry = waterY + maxRefl * rf
+                val rx = baseX + waveShift * rf
+                val halfSpan = (3.5f + amp * 2.2f) * (1.05f - rf * 0.45f) * densityWidthScale
+                strokePaint.color = lerpColorArgb(col, 0xFFFFFFFF.toInt(), 0.35f)
+                strokePaint.strokeWidth = 1.2f
+                strokePaint.alpha = if (isLive) (68 * (1f - rf * 0.65f)).toInt().coerceIn(14, 68) else 25
+                canvas.drawLine(rx - halfSpan, ry, rx + halfSpan, ry, strokePaint)
+            }
         }
 
         // 3. 池面基准高光线
         strokePaint.color = c.trace
-        strokePaint.strokeWidth = 1.3f
-        strokePaint.alpha = 165
+        strokePaint.strokeWidth = 1.2f
+        strokePaint.alpha = 155
         canvas.drawLine(0f, waterY, w.toFloat(), waterY, strokePaint)
     }
 

@@ -104,7 +104,12 @@
 
 ## 版本记录
 
-- **`v1.3.7`（当前）**：三模音频采集引擎彻底攻克外放空间音效无频谱问题（`versionCode = 15`）——
+- **`v1.3.8`（当前）**：重构「霓虹音乐喷泉」全粒子物理水景（`versionCode = 16`）——
+  - **去实心光柱，纯水丝与飘散微雾**：移除原本生硬的实体多边形水柱与硬边光锥，改用受真实重力/空气阻力驱动的多股细水丝喷射与水面贴水柔光/碎波倒影（App 工作台 `MusicFountainCanvas` 与桌面小组件 `drawMusicFountain` 同步升级）。
+  - **顶部凝聚晶莹大水珠 + 自由落体不半路消失**：扩大粒子槽位至 `6400` 且禁止覆盖空中活跃水滴，喷顶失速区凝聚出带偏心高光的晶莹大水珠并顺速度拉长下坠，完整落回水面激起水花弹跳与双环涟漪。
+  - **动态风场左右摆动 + 收束水束**：引入缓慢左右摆动的阵风场 `windBias`，呈现「往一侧歪、一边水多一边水少、忽左忽右」的自然风吹效果，同时收窄散射角使每股喷泉股股分明。
+  - 已在三星平板 `SM-T510` 实机部署验收，全部单元测试、`lintDebug` 与正式签名 `assembleRelease` 验证通过。
+- **`v1.3.7`**：三模音频采集引擎彻底攻克外放空间音效无频谱问题（`versionCode = 15`）——
   - **无弹窗音轨直连 `Visualizer(activeSessionId)`（推荐主力）**：新增 `AudioFlingerProbe.queryActiveAudibleSessions()` 扫描全部活跃输出线程（优先 `SPATIALIZER` / `OFFLOAD` / `DEEP_BUFFER`），当全局 `Visualizer(0)` 持续静音时自动直连正在发声的音轨 `sessionId`（零授权弹窗、零「屏幕共享中」胶囊，工作台与桌面小组件同步支持，切歌/停播自动重探与回退）。已在小米 15（HyperOS `OS4.0` / Android 17）实测挂载 `SPATIALIZER` 线程 `miSpatializer` 前置效果链并满血跳动。
   - **内录真立体声采集 `AudioPlaybackCapture`（高画质 / 兜底）**：新增独立 `PlaybackCaptureService`（`mediaProjection` 前台服务）与纯 Kotlin Hann 窗 FFT 立体声引擎；Android 14+ 默认选择整个屏幕（`MediaProjectionConfig.createConfigForDefaultDisplay()`），开启时李萨如相位图升级为真实 `TRUE L/R` 立体声 XY。
   - **空间音效 / Offload 异常诊断横幅**：结合 `Spatializer` 状态与 `AudioFlinger` 输出线程诊断，播放持续无信号时自动提示原因并提供一键切换内录、直达声音设置或开启演示信号。

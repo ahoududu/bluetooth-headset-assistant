@@ -4147,11 +4147,10 @@ fun MusicFountainCanvas(
     val maxNozzles = 19
     val nozzleCount = (config.barCount / 6).coerceIn(5, maxNozzles)
     val jetLevel = remember { FloatArray(maxNozzles) { 0.14f } }
-    val crestXCache = remember { FloatArray(maxNozzles) }
-    val crestYCache = remember { FloatArray(maxNozzles) }
 
-    // 瀑布水帘丝线 & 抛落水束（物理按真实 dt 发射节流并存储生成瞬间的规范化色调，确保 120 FPS 不被覆盖、改变段位不越界、每条水束必坠落回池面）
-    val veilCap = 1800
+    // 全粒子飘洒水柱系统（上冲细水丝 + 空中微风飘散微雾 + 重力弧线回落池面，彻底无实心光柱）
+    // vKind: 0 = 喷口上冲细水丝，1 = 飘散水雾微珠，2 = 弧线抛落水帘，3 = 顶部凝聚大水珠
+    val veilCap = 6400
     val vX = remember { FloatArray(veilCap) { -1f } }
     val vY = remember { FloatArray(veilCap) { 2f } }
     val vVx = remember { FloatArray(veilCap) }
@@ -4160,10 +4159,12 @@ fun MusicFountainCanvas(
     val vHueU = remember { FloatArray(veilCap) }
     val vCenterFactor = remember { FloatArray(veilCap) }
     val vFoam = remember { FloatArray(veilCap) }
+    val vPhase = remember { FloatArray(veilCap) }
+    val vKind = remember { IntArray(veilCap) }
     val veilCursor = remember { intArrayOf(0) }
 
-    // 落地回弹溅起水珠（水束撞击水面后向上弹跳再落回水池）
-    val bounceCap = 240
+    // 落地回弹溅起水珠（水滴撞击池面后轻微弹跳落回）
+    val bounceCap = 260
     val bX = remember { FloatArray(bounceCap) { -1f } }
     val bY = remember { FloatArray(bounceCap) { 2f } }
     val bVx = remember { FloatArray(bounceCap) }
@@ -4172,8 +4173,8 @@ fun MusicFountainCanvas(
     val bHueU = remember { FloatArray(bounceCap) }
     val bounceCursor = remember { intArrayOf(0) }
 
-    // 池面落水涟漪与底座浪花环
-    val splashCap = 96
+    // 池面落水涟漪环
+    val splashCap = 108
     val spX = remember { FloatArray(splashCap) }
     val spLife = remember { FloatArray(splashCap) }
     val spHueU = remember { FloatArray(splashCap) }
@@ -4183,20 +4184,56 @@ fun MusicFountainCanvas(
     val phaseRef = remember { floatArrayOf(0f) }
     val emitAccumSec = remember { floatArrayOf(0f) }
     val seeded = remember { booleanArrayOf(false) }
-    val beamPath = remember { Path() }
-    val jetPath = remember { Path() }
-    val corePath = remember { Path() }
-    val cascadePath = remember { Path() }
-    val reflPath = remember { Path() }
     var lastTick by remember { mutableLongStateOf(-1L) }
     var lastNs by remember { mutableLongStateOf(0L) }
 
     fun nozzleRestTilt(n: Int, phase: Float): Float {
         val mid = (nozzleCount - 1) * 0.5f
         val d = (n - mid) / mid // -1 .. +1
-        // 交响编排摇摆：外侧喷口随音乐优雅对称内合/外展，形成音乐喷泉水舞弧线
-        val sweep = sin((phase * 0.55f).toDouble()).toFloat() * 0.055f - 0.012f
-        return d * sweep + sin((phase * 0.9f + kotlin.math.abs(d) * 1.4f).toDouble()).toFloat() * 0.012f * d
+        // 外侧喷口随音乐优雅对称摇曳，形成水舞扇形
+        val sweep = sin((phase * 0.55f).toDouble()).toFloat() * 0.060f - 0.010f
+        return d * sweep + sin((phase * 0.92f + kotlin.math.abs(d) * 1.4f).toDouble()).toFloat() * 0.014f * d
+    }
+
+    fun windBias(phase: Float): Float {
+        // 忽左忽右的阵风场（-1.0 .. +1.0）：主周期缓慢左右摆动 + 次级阵风波，让水帘随风歪向一侧且一边水多一边水少
+        return (sin((phase * 0.34f).toDouble()).toFloat() * 0.68f +
+            sin((phase * 0.83f + 1.15f).toDouble()).toFloat() * 0.32f).coerceIn(-1f, 1f)
+    }
+
+    fun emitFountainParticle(
+        x: Float,
+        y: Float,
+        vx: Float,
+        vy: Float,
+        hueU: Float,
+        centerFactor: Float,
+        foam: Float,
+        kind: Int,
+        seedPhase: Float
+    ) {
+        // 绝不覆盖还在空中飘落的活跃粒子！扫描空槽位保证每颗水滴完整自由落回水面，绝不半路消失
+        var slot = -1
+        val start = veilCursor[0] % veilCap
+        for (probe in 0 until 128) {
+            val idx = (start + probe) % veilCap
+            if (vLife[idx] <= 0f) {
+                slot = idx
+                veilCursor[0] = (idx + 1) % veilCap
+                break
+            }
+        }
+        if (slot < 0) return
+        vX[slot] = x.coerceIn(-0.08f, 1.08f)
+        vY[slot] = y.coerceIn(-0.12f, 0.819f)
+        vVx[slot] = vx
+        vVy[slot] = vy
+        vLife[slot] = 1f
+        vHueU[slot] = hueU.coerceIn(0f, 1f)
+        vCenterFactor[slot] = centerFactor.coerceIn(0f, 1f)
+        vFoam[slot] = foam.coerceIn(0f, 1f)
+        vKind[slot] = kind
+        vPhase[slot] = seedPhase
     }
 
     fun spawnWaterVeil(
@@ -4207,81 +4244,193 @@ fun MusicFountainCanvas(
     ) {
         val waterYNorm = 0.82f
         val maxColSpan = 0.68f
+        val gravity = 1.12f * speedScale * speedScale
+        val jetBurstCount = if (nozzleCount <= 11) 5 else 4
+        val wind = windBias(phase)
+        val windSign = if (wind >= 0f) 1f else -1f
+        val windMag = kotlin.math.abs(wind)
+
         for (n in 0 until nozzleCount) {
             val u = n / (nozzleCount - 1f)
             val distFromCenter = kotlin.math.abs(n - nozzleCount / 2) / (nozzleCount / 2f)
+            val centerFactor = (1f - distFromCenter).coerceIn(0f, 1f)
             val amp = levels[n].coerceIn(0.05f, 1.25f)
             val centerScale = 1.15f - distFromCenter * 0.36f
             val hNorm = (0.12f + (amp / 1.25f).pow(0.85f) * maxColSpan * centerScale).coerceIn(0.10f, 0.74f)
-            val baseXNorm = 0.10f + u * 0.80f
+            val baseXNorm = 0.09f + u * 0.82f
             val tilt = nozzleRestTilt(n, phase)
-            val apexXNorm = (baseXNorm + tilt * hNorm * 1.35f).coerceIn(0.04f, 0.96f)
-            val apexYNorm = (waterYNorm - hNorm).coerceIn(0.06f, waterYNorm - 0.08f)
-            crestXCache[n] = apexXNorm
-            crestYCache[n] = apexYNorm
+            val heightSpreadBoost = 0.72f + hNorm * 0.55f
 
-            // 1. 从主水柱顶部水冠边缘严格左右对称溢流，生成完整抛落到地（水面）的水帘粒子
-            val drops = if (nozzleCount <= 11 && amp > 0.45f) 4 else 2
-            for (k in 0 until drops) {
-                val slot = veilCursor[0] % veilCap
-                veilCursor[0]++
-                val side = if ((k and 1) == 0) 1f else -1f
-                val jitter = ((slot * 29 + n * 17 + seedStep * 7 + k * 5) % 19) / 19f // 0..1
-                vX[slot] = (apexXNorm + side * (0.0025f + jitter * 0.006f)).coerceIn(0.02f, 0.98f)
-                vY[slot] = (apexYNorm + jitter * 0.022f).coerceIn(0.05f, waterYNorm - 0.02f)
-                vVx[slot] = (tilt * 0.085f + side * (0.028f + jitter * 0.032f + amp * 0.016f)) * speedScale
-                vVy[slot] = (-0.08f - jitter * 0.06f * amp) * speedScale
-                vLife[slot] = 1f
-                vHueU[slot] = u.coerceIn(0f, 1f)
-                vCenterFactor[slot] = (1f - distFromCenter).coerceIn(0f, 1f)
-                vFoam[slot] = jitter
+            // A. 从水面喷口向上喷射收束紧致的细碎高速水丝（以物理初速度 v0 = sqrt(2*g*h) 决定高度）
+            for (k in 0 until jetBurstCount) {
+                val hSeed = ((n * 37 + seedStep * 13 + k * 19) % 31) / 31f
+                val hSeed2 = ((n * 53 + seedStep * 29 + k * 11) % 37) / 37f
+                val side = if (windMag > 0.24f && ((k + seedStep) % 3) != 0) windSign else if (((k + seedStep) and 1) == 0) 1f else -1f
+                val liftFrac = if (k < 2) hSeed * 0.14f else 0.12f + hSeed * 0.44f
+                val targetHeight = hNorm * (0.76f + hSeed2 * 0.28f)
+                val remainingRise = (targetHeight * (1f - liftFrac)).coerceAtLeast(0.03f)
+                val upSpeed = kotlin.math.sqrt((2f * gravity * remainingRise).toDouble()).toFloat()
+                val startX = baseXNorm + tilt * (targetHeight * liftFrac) * 1.15f + side * (0.0008f + hSeed2 * 0.0028f)
+                val startY = (waterYNorm - targetHeight * liftFrac).coerceAtLeast(0.04f)
+                val fanSpread = (0.0030f + hSeed * 0.0105f + amp * 0.0055f) * heightSpreadBoost
+                val spreadVx = (tilt * 0.12f + side * fanSpread + wind * 0.011f) * speedScale
+                emitFountainParticle(
+                    x = startX,
+                    y = startY,
+                    vx = spreadVx,
+                    vy = -upSpeed,
+                    hueU = u,
+                    centerFactor = centerFactor,
+                    foam = hSeed2,
+                    kind = 0,
+                    seedPhase = (n * 1.3f + k * 2.1f + hSeed * 6.28f)
+                )
+            }
+
+            // B. 上段空中收束飘散水花微珠 & 随风偏斜的非对称水帘（顺风侧水多、逆风侧水少）
+            val apexXNorm = (baseXNorm + tilt * hNorm * 1.20f + wind * hNorm * 0.055f).coerceIn(0.04f, 0.96f)
+            val mistDrops = if (nozzleCount <= 11 && amp > 0.32f) 4 else 3
+            for (k in 0 until mistDrops) {
+                val j1 = ((n * 17 + seedStep * 23 + k * 13) % 29) / 29f
+                val j2 = ((n * 41 + seedStep * 11 + k * 17) % 23) / 23f
+                val downwindRoll = ((k * 7 + seedStep + n * 3) % 5)
+                val side = if (windMag > 0.16f) {
+                    if (downwindRoll != 0) windSign else -windSign
+                } else {
+                    if ((k and 1) == 0) 1f else -1f
+                }
+                val isMist = (k % 3) == 0
+                val spawnFrac = if (isMist) (0.58f + j1 * 0.40f) else (0.78f + j1 * 0.22f)
+                val sx = baseXNorm + (apexXNorm - baseXNorm) * spawnFrac + side * (0.0025f + j2 * 0.0085f) * heightSpreadBoost
+                val sy = waterYNorm - hNorm * spawnFrac + j1 * 0.014f
+                val sideBiasSpeed = if (side == windSign) (1.02f + windMag * 0.48f) else (0.52f - windMag * 0.22f).coerceAtLeast(0.24f)
+                val svx = if (isMist) {
+                    (tilt * 0.07f + side * (0.010f + j2 * 0.020f + amp * 0.009f) * heightSpreadBoost * sideBiasSpeed + wind * 0.024f) * speedScale
+                } else {
+                    (tilt * 0.06f + side * (0.012f + j2 * 0.022f + amp * 0.010f) * heightSpreadBoost * sideBiasSpeed + wind * 0.019f) * speedScale
+                }
+                val svy = if (isMist) {
+                    (-0.07f - j1 * 0.09f * amp) * speedScale
+                } else {
+                    (-0.025f - j1 * 0.050f * amp) * speedScale
+                }
+                emitFountainParticle(
+                    x = sx,
+                    y = sy,
+                    vx = svx,
+                    vy = svy,
+                    hueU = u,
+                    centerFactor = centerFactor,
+                    foam = j2,
+                    kind = if (isMist) 1 else 2,
+                    seedPhase = (j1 * 6.28f + n * 0.9f)
+                )
+            }
+
+            // C. 顶部失速汇聚的晶莹大水珠（kind = 3）：同样收束围绕主水柱顺风下坠
+            val beadChance = ((seedStep + n * 7) % 3) == 0 || amp > 0.52f
+            if (beadChance) {
+                val beadCount = if (nozzleCount <= 11 && amp > 0.58f) 2 else 1
+                for (bIdx in 0 until beadCount) {
+                    val b1 = ((n * 31 + seedStep * 19 + bIdx * 11) % 29) / 29f
+                    val b2 = ((n * 47 + seedStep * 17 + bIdx * 23) % 31) / 31f
+                    val side = if (windMag > 0.18f && ((bIdx + seedStep + n) % 4) != 0) {
+                        windSign
+                    } else {
+                        if (((bIdx + seedStep + n) and 1) == 0) 1f else -1f
+                    }
+                    val crestFrac = 0.88f + b1 * 0.12f
+                    val bx = baseXNorm + (apexXNorm - baseXNorm) * crestFrac + side * (0.0025f + b2 * 0.0080f) * heightSpreadBoost
+                    val by = waterYNorm - hNorm * crestFrac + (b1 - 0.5f) * 0.012f
+                    val bvx = (tilt * 0.05f + side * (0.006f + b2 * 0.015f) * heightSpreadBoost + wind * 0.016f) * speedScale
+                    val bvy = (-0.015f - b1 * 0.036f * amp) * speedScale
+                    emitFountainParticle(
+                        x = bx,
+                        y = by,
+                        vx = bvx,
+                        vy = bvy,
+                        hueU = u,
+                        centerFactor = centerFactor,
+                        foam = 0.45f + b2 * 0.55f,
+                        kind = 3,
+                        seedPhase = (b2 * 6.28f + n * 1.1f)
+                    )
+                }
             }
         }
     }
 
-    fun stepWaterVeil(dt: Float, speedScale: Float) {
+    fun stepWaterVeil(dt: Float, speedScale: Float, phase: Float) {
         val waterYNorm = 0.82f
-        val gravity = 1.08f * speedScale * speedScale
-        val airDragX = (1f - dt * 0.72f).coerceIn(0.90f, 0.996f)
+        val gravity = 1.12f * speedScale * speedScale
+        val jetAirDragX = (1f - dt * 0.42f).coerceIn(0.92f, 0.997f)
+        val mistAirDragX = (1f - dt * 0.95f).coerceIn(0.88f, 0.995f)
+        val wind = windBias(phase)
 
         for (i in 0 until veilCap) {
             val life = vLife[i]
             if (life <= 0f) continue
-            vVx[i] *= airDragX
-            vVy[i] += gravity * dt
+            val kind = vKind[i]
+            val swayWave = sin((phase * 2.2f + vPhase[i] + vY[i] * 6.5f).toDouble()).toFloat()
+            val altFactor = ((waterYNorm - vY[i]) / 0.72f).coerceIn(0.08f, 1.15f)
+
+            // 收束型整体风场推力（保持风向偏斜与一侧水多，但减少无序大范围散开）
+            val dragX = if (kind == 1) mistAirDragX else jetAirDragX
+            val windStrength = when (kind) {
+                1 -> 0.14f
+                2 -> 0.095f
+                3 -> 0.068f
+                else -> 0.055f
+            }
+            val breezeScale = when (kind) {
+                1 -> 0.032f
+                3 -> 0.009f
+                else -> 0.014f
+            }
+            val windAccel = wind * windStrength * altFactor * speedScale
+            val turbAccel = swayWave * breezeScale * speedScale
+            vVx[i] = vVx[i] * dragX + (windAccel + turbAccel) * dt
+
+            // 细微雾滴下落受空气浮力拖慢（0.82g），大水珠（kind=3）略重（1.06g）更具坠落感
+            val gravScale = when {
+                kind == 1 && vVy[i] > 0f -> 0.82f
+                kind == 3 -> 1.06f
+                else -> 1.0f
+            }
+            vVy[i] += gravity * gravScale * dt
             vX[i] += vVx[i] * dt
             vY[i] += vVy[i] * dt
 
-            // 空中不提前消失！完整坠落到水面（落地）才消失并激起浪花涟漪与反弹水珠
+            // 空中不提前消失！完整自由落体直达水面（vY >= waterYNorm）才激起涟漪与反弹水珠
             if (vY[i] >= waterYNorm && vVy[i] > 0f) {
                 val hitX = vX[i].coerceIn(0.02f, 0.98f)
                 val hueU = vHueU[i].coerceIn(0f, 1f)
-                if ((i and 1) == 0) {
+                if (kind == 3 || (i % 3) == 0) {
                     val sSlot = splashCursor[0] % splashCap
                     splashCursor[0]++
                     spX[sSlot] = hitX
                     spLife[sSlot] = 1f
                     spHueU[sSlot] = hueU
-                    spWidth[sSlot] = 0.75f + vFoam[i] * 0.65f
+                    spWidth[sSlot] = if (kind == 3) (1.15f + vFoam[i] * 0.65f) else (0.70f + vFoam[i] * 0.65f)
                 }
-                if ((i % 3) == 0) {
+                if (kind == 3 || (i % 4) == 0) {
                     val bSlot = bounceCursor[0] % bounceCap
                     bounceCursor[0]++
                     val bDir = if (vVx[i] >= 0f) 1f else -1f
                     bX[bSlot] = hitX
                     bY[bSlot] = waterYNorm - 0.004f
-                    bVx[bSlot] = vVx[i] * 0.55f + bDir * 0.022f * speedScale
-                    bVy[bSlot] = -(0.14f + vFoam[i] * 0.16f) * speedScale
+                    bVx[bSlot] = vVx[i] * 0.35f + bDir * 0.012f * speedScale
+                    bVy[bSlot] = -(if (kind == 3) 0.16f + vFoam[i] * 0.16f else 0.12f + vFoam[i] * 0.14f) * speedScale
                     bLife[bSlot] = 1f
                     bHueU[bSlot] = hueU
                 }
                 vLife[i] = 0f
-            } else if (vX[i] !in -0.02f..1.02f || vY[i] < 0.02f) {
+            } else if (vX[i] !in -0.14f..1.14f || vY[i] < -0.25f) {
                 vLife[i] = 0f
             }
         }
 
-        // 更新落地反弹水珠（飞溅起一小段弧线后再度落回池面）
+        // 更新落地反弹水珠
         val bounceGrav = 1.15f * speedScale * speedScale
         val bounceFade = dt * 2.2f * speedScale
         for (b in 0 until bounceCap) {
@@ -4342,14 +4491,14 @@ fun MusicFountainCanvas(
 
             if (config.showGrid) {
                 val gs = 0.7.dp.toPx()
-                val gc = colors.grid.copy(alpha = 0.26f)
+                val gc = colors.grid.copy(alpha = 0.24f)
                 for (g in 1..3) {
                     val y = waterY * (g / 4f)
                     drawLine(gc, Offset(0f, y), Offset(size.width, y), strokeWidth = gs)
                 }
             }
 
-            val emitIntervalSec = (nozzleCount / (300f * speedScale.coerceIn(0.55f, 1.45f))).coerceIn(0.024f, 0.055f)
+            val emitIntervalSec = (nozzleCount / (360f * speedScale.coerceIn(0.55f, 1.55f))).coerceIn(0.020f, 0.048f)
 
             if (!seeded[0]) {
                 seeded[0] = true
@@ -4357,9 +4506,9 @@ fun MusicFountainCanvas(
                     val dist = kotlin.math.abs(n - nozzleCount / 2) / (nozzleCount / 2f)
                     0.26f + (1f - dist) * 0.34f
                 }
-                repeat(32) { step ->
+                repeat(34) { step ->
                     spawnWaterVeil(initLevels, speedScale, phase, seedStep = step)
-                    stepWaterVeil(emitIntervalSec, speedScale)
+                    stepWaterVeil(emitIntervalSec, speedScale, phase)
                 }
             }
 
@@ -4369,11 +4518,10 @@ fun MusicFountainCanvas(
                     val binIdx = ((1f - distFromCenter) * (count - 1) * 0.36f + distFromCenter * (count - 1) * 0.82f)
                         .toInt().coerceIn(0, count - 1)
                     val e = (barsScratch[binIdx] * gain).coerceIn(0.05f, 1.25f)
-                    // 主水柱平滑爬升，回落自然柔顺（拒绝抽搐感）
-                    val lerpRate = if (e > jetLevel[n]) 0.42f else 0.16f
+                    val lerpRate = if (e > jetLevel[n]) 0.46f else 0.18f
                     jetLevel[n] = jetLevel[n] * (1f - lerpRate) + e * lerpRate
                 }
-                stepWaterVeil(dt, speedScale)
+                stepWaterVeil(dt, speedScale, phase)
                 emitAccumSec[0] += dt
                 var subSteps = 0
                 while (emitAccumSec[0] >= emitIntervalSec && subSteps < 2) {
@@ -4381,25 +4529,13 @@ fun MusicFountainCanvas(
                     spawnWaterVeil(jetLevel, speedScale, phase, seedStep = (tick % 1000L).toInt())
                     subSteps++
                 }
-            } else {
-                // 即便不步进也更新坐标缓存确保几何一致
-                for (n in 0 until nozzleCount) {
-                    val u = n / (nozzleCount - 1f)
-                    val distFromCenter = kotlin.math.abs(n - nozzleCount / 2) / (nozzleCount / 2f)
-                    val amp = jetLevel[n].coerceIn(0.05f, 1.25f)
-                    val centerScale = 1.15f - distFromCenter * 0.36f
-                    val hNorm = (0.12f + (amp / 1.25f).pow(0.85f) * 0.68f * centerScale).coerceIn(0.10f, 0.74f)
-                    val tilt = nozzleRestTilt(n, phase)
-                    crestXCache[n] = (0.10f + u * 0.80f + tilt * hNorm * 1.35f).coerceIn(0.04f, 0.96f)
-                    crestYCache[n] = (waterYNorm - hNorm).coerceIn(0.06f, waterYNorm - 0.08f)
-                }
             }
 
             // 1. 暗夜景观水池背景（底部水色渐变）
             drawRect(
                 brush = Brush.verticalGradient(
-                    0f to colors.low.copy(alpha = 0.22f),
-                    0.55f to colors.grid.copy(alpha = 0.28f),
+                    0f to colors.low.copy(alpha = 0.20f),
+                    0.55f to colors.grid.copy(alpha = 0.24f),
                     1f to Color.Transparent,
                     startY = waterY,
                     endY = size.height
@@ -4408,222 +4544,192 @@ fun MusicFountainCanvas(
                 size = Size(size.width, poolDepth)
             )
 
-            // 2. 逐喷口绘制：水下照明柔光锥 + 实心连续高压水柱锥体 + 水柱内流动高光水脉 + 池面摇曳倒影
-            val jetStrokeW = ((2.2f + config.cornerRadiusDp.coerceIn(0f, 8f) * 0.16f) * lineScale).dp.toPx()
+            // 2. 仅在水面喷口位置保留柔和的水底微光与碎波倒影（不画实心垂直光柱与硬边光锥）
             val densityWidthScale = (9f / nozzleCount.toFloat()).coerceIn(0.55f, 1.35f)
             for (n in 0 until nozzleCount) {
                 val u = n / (nozzleCount - 1f)
                 val distFromCenter = kotlin.math.abs(n - nozzleCount / 2) / (nozzleCount / 2f)
                 val amp = jetLevel[n].coerceIn(0.05f, 1.25f)
-                val baseX = size.width * (0.10f + u * 0.80f)
-                val apexX = crestXCache[n] * size.width
-                val apexY = crestYCache[n] * size.height
-                val colH = (waterY - apexY).coerceAtLeast(12f)
+                val baseX = size.width * (0.09f + u * 0.82f)
                 val col = if (useRainbow) sampleRainbowLut(u) else lerp(colors.low, colors.high, 1f - distFromCenter)
 
-                // 2a. 水下射灯散射环境光束（柔和大扇面底光）
-                val coneTopSpread = (18f + amp * 28f).dp.toPx() * densityWidthScale
-                val coneBaseSpread = 6.dp.toPx() * densityWidthScale
-                beamPath.reset()
-                beamPath.moveTo(baseX - coneBaseSpread, waterY)
-                beamPath.lineTo(apexX - coneTopSpread, (apexY - 12.dp.toPx()).coerceAtLeast(0f))
-                beamPath.lineTo(apexX + coneTopSpread, (apexY - 12.dp.toPx()).coerceAtLeast(0f))
-                beamPath.lineTo(baseX + coneBaseSpread, waterY)
-                beamPath.close()
-                drawPath(
-                    path = beamPath,
-                    brush = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.72f to col.copy(alpha = (0.04f + amp * 0.08f + glowFactor * 0.04f).coerceIn(0.02f, 0.18f)),
-                        1f to col.copy(alpha = (0.18f + amp * 0.22f).coerceIn(0.08f, 0.42f)),
-                        startY = (apexY - 12.dp.toPx()).coerceAtLeast(0f),
-                        endY = waterY
-                    )
-                )
-
-                // 2b. 连续实体高压水柱机身（底紧窄高水压 -> 向上自然散开呈蓬松水花圆顶）
-                val halfBaseW = (2.4f + (1f - distFromCenter) * 1.1f).dp.toPx() * densityWidthScale
-                val halfApexW = (5.0f + amp * 4.5f).dp.toPx() * densityWidthScale
-                val midCtrlY = waterY - colH * 0.56f
-                val midCtrlX = baseX + (apexX - baseX) * 0.44f
-                jetPath.reset()
-                jetPath.moveTo(baseX - halfBaseW, waterY)
-                jetPath.quadraticTo(
-                    midCtrlX - (halfBaseW + halfApexW) * 0.42f,
-                    midCtrlY,
-                    apexX - halfApexW,
-                    apexY + halfApexW * 0.55f
-                )
-                jetPath.quadraticTo(apexX, apexY - halfApexW * 0.65f, apexX + halfApexW, apexY + halfApexW * 0.55f)
-                jetPath.quadraticTo(
-                    midCtrlX + (halfBaseW + halfApexW) * 0.42f,
-                    midCtrlY,
-                    baseX + halfBaseW,
-                    waterY
-                )
-                jetPath.close()
-
-                // 柔和外水膜衣 + 实体水色渐变
-                drawPath(
-                    path = jetPath,
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.78f),
-                        0.18f to lerp(col, Color.White, 0.46f).copy(alpha = 0.74f),
-                        0.68f to col.copy(alpha = 0.62f),
-                        0.92f to lerp(col, Color.White, 0.62f).copy(alpha = 0.85f),
-                        1f to Color.White.copy(alpha = 0.92f),
-                        startY = apexY,
-                        endY = waterY
-                    )
-                )
-
-                // 2c. 水柱内部流体高压主芯 + 上冲流水条纹（表现奔涌的流体感，而非静止灯管）
-                corePath.reset()
-                corePath.moveTo(baseX, waterY)
-                corePath.quadraticTo(midCtrlX, midCtrlY, apexX, apexY + halfApexW * 0.25f)
-                drawPath(
-                    path = corePath,
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.12f),
-                        0.45f to lerp(col, Color.White, 0.70f).copy(alpha = 0.55f),
-                        1f to Color.White.copy(alpha = 0.88f),
-                        startY = apexY,
-                        endY = waterY
-                    ),
-                    style = Stroke(width = jetStrokeW, cap = StrokeCap.Round)
-                )
-
-                // 水柱顶端的蓬松洁白水雾冠（柔晕叠加，形成真实喷泉“白沫顶”）
-                val crownR = halfApexW * 1.45f
-                drawCircle(
+                // 贴近水面的柔和水下射灯晕（无向上拉伸的硬光锥）
+                val glowR = (9f + amp * 9f).dp.toPx() * densityWidthScale
+                drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.56f),
-                            lerp(col, Color.White, 0.55f).copy(alpha = 0.28f),
+                            lerp(col, Color.White, 0.50f).copy(alpha = (0.28f + glowFactor * 0.24f + amp * 0.14f).coerceIn(0.14f, 0.65f)),
+                            col.copy(alpha = 0.12f),
                             Color.Transparent
                         ),
-                        center = Offset(apexX, apexY + halfApexW * 0.15f),
-                        radius = crownR * 1.4f
+                        center = Offset(baseX, waterY + 1.dp.toPx()),
+                        radius = glowR
                     ),
-                    radius = crownR * 1.4f,
-                    center = Offset(apexX, apexY + halfApexW * 0.15f)
+                    topLeft = Offset(baseX - glowR, waterY - glowR * 0.34f),
+                    size = Size(glowR * 2f, glowR * 0.68f)
                 )
 
-                // 2c-extra. 连贯对称抛落回水面的水幕弧翼（水柱到达顶点后向外呈抛物线倾泻直落池面，直观体现“水喷出来再落地”）
-                val cascadeSpread = size.width * (0.040f + amp * 0.024f)
-                for (side in -1..1 step 2) {
-                    val landX = (apexX + side * cascadeSpread).coerceIn(4f, size.width - 4f)
-                    cascadePath.reset()
-                    cascadePath.moveTo(apexX, apexY + halfApexW * 0.28f)
-                    cascadePath.quadraticTo(
-                        apexX + side * cascadeSpread * 0.88f,
-                        apexY + colH * 0.26f,
-                        landX,
-                        waterY
-                    )
-                    drawPath(
-                        path = cascadePath,
-                        brush = Brush.verticalGradient(
-                            0f to lerp(col, Color.White, 0.65f).copy(alpha = 0.34f),
-                            0.55f to col.copy(alpha = 0.20f),
-                            1f to Color.White.copy(alpha = 0.42f),
-                            startY = apexY,
-                            endY = waterY
-                        ),
-                        style = Stroke(width = (1.8f + amp * 1.0f).dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    // 落水点白色水花浪冠
-                    drawOval(
-                        color = lerp(col, Color.White, 0.70f).copy(alpha = 0.55f),
-                        topLeft = Offset(landX - 4.5.dp.toPx(), waterY - 1.8.dp.toPx()),
-                        size = Size(9.dp.toPx(), 3.6.dp.toPx())
+                // 喷口水面涌水白沫小环
+                val mouthW = (4.5f + amp * 3.0f).dp.toPx() * densityWidthScale
+                drawOval(
+                    color = lerp(col, Color.White, 0.68f).copy(alpha = (0.38f + amp * 0.26f).coerceIn(0.20f, 0.72f)),
+                    topLeft = Offset(baseX - mouthW, waterY - 1.4.dp.toPx()),
+                    size = Size(mouthW * 2f, 2.8.dp.toPx())
+                )
+
+                // 水下碎波闪烁倒影（横向轻晃短波纹，而非实心矩形柱）
+                val maxRefl = minOf(poolDepth * 0.88f, size.height * (0.07f + amp * 0.10f))
+                val waveShift = sin((phase * 2.8f + n * 1.1f).toDouble()).toFloat() * 3.2.dp.toPx()
+                for (rStep in 1..4) {
+                    val rf = rStep / 4f
+                    val ry = waterY + maxRefl * rf
+                    val rx = baseX + waveShift * rf + sin((phase * 3.5f + rStep * 1.7f + n).toDouble()).toFloat() * 1.8.dp.toPx()
+                    val halfSpan = (mouthW * (1.05f - rf * 0.45f)).coerceAtLeast(2.dp.toPx())
+                    drawLine(
+                        color = lerp(col, Color.White, 0.38f).copy(alpha = (0.26f * (1f - rf * 0.72f)).coerceIn(0.03f, 0.28f)),
+                        start = Offset(rx - halfSpan, ry),
+                        end = Offset(rx + halfSpan, ry),
+                        strokeWidth = 1.3.dp.toPx(),
+                        cap = StrokeCap.Round
                     )
                 }
-
-                // 2d. 池面摇曳垂直水柱倒影 + 水下 LED 喷口灯圈
-                val reflBottom = (waterY + minOf(poolDepth * 0.92f, colH * 0.42f)).coerceAtMost(size.height)
-                val waveShift = sin((phase * 2.8f + n * 1.1f).toDouble()).toFloat() * 3.5.dp.toPx()
-                reflPath.reset()
-                reflPath.moveTo(baseX - halfBaseW * 1.5f, waterY)
-                reflPath.lineTo(baseX + waveShift - halfApexW * 0.95f, reflBottom)
-                reflPath.lineTo(baseX + waveShift + halfApexW * 0.95f, reflBottom)
-                reflPath.lineTo(baseX + halfBaseW * 1.5f, waterY)
-                reflPath.close()
-                drawPath(
-                    path = reflPath,
-                    brush = Brush.verticalGradient(
-                        0f to lerp(col, Color.White, 0.45f).copy(alpha = 0.52f),
-                        0.55f to col.copy(alpha = 0.22f),
-                        1f to Color.Transparent,
-                        startY = waterY,
-                        endY = reflBottom
-                    )
-                )
-
-                // 水下喷口发光圈 + 浪花白领
-                drawOval(
-                    color = lerp(col, Color.White, 0.65f).copy(alpha = 0.85f),
-                    topLeft = Offset(baseX - halfBaseW * 2.3f, waterY - 2.4.dp.toPx()),
-                    size = Size(halfBaseW * 4.6f, 4.8.dp.toPx())
-                )
             }
 
-            // 3. 绘制从主水柱顶冠对称翻涌垂落的瀑布水帘丝线 & 轻盈水雾（100% 物理落回水面，拒绝空中消失）
-            val veilDt = 0.026f / speedScale.coerceAtLeast(0.5f)
-            val filamentW = 1.45.dp.toPx()
-            val mistSoftR = 3.2.dp.toPx()
+            // 3. 统一绘制轻盈飘洒的水丝、极淡柔雾晕与细碎亮水珠（无平涂气泡感）
+            val trailDt = 0.024f / speedScale.coerceAtLeast(0.5f)
+            val baseFilamentW = (1.05f + config.cornerRadiusDp.coerceIn(0f, 8f) * 0.05f).dp.toPx() * lineScale
+            val mistHaloR = (4.2f + glowFactor * 2.8f).dp.toPx() * lineScale
 
             for (i in 0 until veilCap) {
                 val life = vLife[i]
                 if (life <= 0.04f) continue
                 val x = vX[i] * size.width
                 val y = vY[i] * size.height
-                if (x !in -8f..(size.width + 8f) || y !in -8f..waterY) continue
+                if (x !in -16f..(size.width + 16f) || y !in -24f..waterY) continue
 
                 val vx = vVx[i]
                 val vy = vVy[i]
+                val kind = vKind[i]
                 val hueU = vHueU[i].coerceIn(0f, 1f)
                 val centerFactor = vCenterFactor[i].coerceIn(0f, 1f)
                 val baseCol = if (useRainbow) sampleRainbowLut(hueU) else lerp(colors.low, colors.high, centerFactor)
+                val nearApex = kotlin.math.abs(vy) < 0.16f * speedScale
+                val heightRatio = ((waterY - y) / waterY).coerceIn(0f, 1f) // 0=贴水面, 1=高空
+                val isCoalescedBead = kind == 3 || (kind == 0 && nearApex && vFoam[i] > 0.80f)
 
-                val isCrestMist = kotlin.math.abs(vy) < 0.14f * speedScale
-                val dropColor = lerp(baseCol, Color.White, if (isCrestMist) 0.78f else 0.58f)
-                val fallFactor = ((y / waterY).coerceIn(0.25f, 1f))
-                val alpha = (if (isCrestMist) 0.34f else (0.50f + fallFactor * 0.36f)).coerceIn(0.08f, 0.88f)
-
-                if (isCrestMist) {
-                    if (config.showPeakHold) {
-                        // 顶点翻转处用半透明柔软雾晕模拟飞溅水雾
+                if (isCoalescedBead) {
+                    // 顶部失速凝聚 & 下坠中的晶莹大水珠：微弱水彩光晕 + 饱满水滴主体 + 偏心高光反射点
+                    val dropR = (1.75f + vFoam[i] * 1.45f).dp.toPx() * lineScale
+                    if (glowFactor > 0.05f) {
+                        val haloR = dropR * 2.15f
                         drawCircle(
-                            color = Color.White.copy(alpha = alpha * 0.50f),
-                            radius = mistSoftR * (0.75f + vFoam[i] * 0.85f),
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    baseCol.copy(alpha = (0.20f + glowFactor * 0.18f).coerceIn(0.10f, 0.42f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(x, y),
+                                radius = haloR
+                            ),
+                            radius = haloR,
                             center = Offset(x, y)
                         )
                     }
+                    // 下坠加速时沿运动方向略拉长呈水滴垂坠尾迹
+                    if (vy > 0.14f * speedScale) {
+                        val tailX = (vX[i] - vx * trailDt * 0.55f) * size.width
+                        val tailY = ((vY[i] - vy * trailDt * 0.55f) * size.height).coerceAtLeast(0f)
+                        drawLine(
+                            color = lerp(baseCol, Color.White, 0.32f).copy(alpha = 0.50f),
+                            start = Offset(tailX, tailY),
+                            end = Offset(x, y),
+                            strokeWidth = dropR * 1.35f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    val hlOffset = Offset(x - dropR * 0.28f, y - dropR * 0.28f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                lerp(baseCol, Color.White, 0.72f).copy(alpha = 0.90f),
+                                lerp(baseCol, Color.White, 0.22f).copy(alpha = 0.78f),
+                                baseCol.copy(alpha = 0.58f)
+                            ),
+                            center = hlOffset,
+                            radius = dropR * 1.15f
+                        ),
+                        radius = dropR,
+                        center = Offset(x, y)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.94f),
+                        radius = (dropR * 0.34f).coerceAtLeast(0.75.dp.toPx()),
+                        center = hlOffset
+                    )
+                } else if (kind == 1 || nearApex) {
+                    // 仅用少量极淡径向渐变柔晕模拟水雾（边界彻底虚化，绝不画实心灰圆气泡）
+                    if (config.showPeakHold && (i % 5) == 0) {
+                        val haloR = mistHaloR * (0.70f + vFoam[i] * 0.65f)
+                        val mistTint = lerp(baseCol, Color.White, 0.38f)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    mistTint.copy(alpha = (0.11f + glowFactor * 0.09f).coerceIn(0.06f, 0.22f)),
+                                    Color.Transparent
+                                ),
+                                center = Offset(x, y),
+                                radius = haloR
+                            ),
+                            radius = haloR,
+                            center = Offset(x, y)
+                        )
+                    }
+                    // 细碎晶莹水珠（微小高光点 + 短促偏折水丝，突出彩色灯光穿透水雾的通透感）
+                    val dropletCol = lerp(baseCol, Color.White, if ((i % 3) == 0) 0.52f else 0.24f)
+                    val dropAlpha = (0.36f + vFoam[i] * 0.38f).coerceIn(0.24f, 0.78f)
+                    drawCircle(
+                        color = dropletCol.copy(alpha = dropAlpha),
+                        radius = (0.72f + vFoam[i] * 0.58f).dp.toPx() * lineScale,
+                        center = Offset(x, y)
+                    )
                 } else {
-                    // 垂直抛落水帘丝（一直完整坠落接触水面）
-                    val prevX = (vX[i] - vx * veilDt) * size.width
-                    val prevY = ((vY[i] - vy * veilDt) * size.height).coerceAtLeast(0f)
+                    // 喷涌上冲 & 弧线飘落的通透细水丝（饱和水色与白亮高光丝交错）
+                    val isRising = vy < 0f
+                    val streakScale = if (isRising) 0.85f else 1.05f
+                    val prevX = (vX[i] - vx * trailDt * streakScale) * size.width
+                    val prevY = ((vY[i] - vy * trailDt * streakScale) * size.height).coerceAtLeast(0f)
+                    val whiteMix = if (isRising) {
+                        (0.20f + (1f - heightRatio) * 0.24f).coerceIn(0.18f, 0.45f)
+                    } else {
+                        if ((i and 1) == 0) 0.34f else 0.16f
+                    }
+                    val dropColor = lerp(baseCol, Color.White, whiteMix)
+                    val fallFactor = (y / waterY).coerceIn(0.20f, 1f)
+                    val alpha = if (isRising) {
+                        (0.26f + (1f - heightRatio) * 0.26f + glowFactor * 0.10f).coerceIn(0.16f, 0.58f)
+                    } else {
+                        (0.34f + fallFactor * 0.38f).coerceIn(0.20f, 0.74f)
+                    }
                     drawLine(
                         color = dropColor.copy(alpha = alpha),
                         start = Offset(prevX, prevY),
                         end = Offset(x, y),
-                        strokeWidth = filamentW * lineScale * (0.75f + vFoam[i] * 0.50f),
+                        strokeWidth = baseFilamentW * (0.60f + vFoam[i] * 0.42f),
                         cap = StrokeCap.Round
                     )
-                    if (config.showPeakHold && (i and 3) == 0) {
+                    if (config.showPeakHold && (i % 5) == 0) {
                         drawCircle(
-                            color = Color.White.copy(alpha = alpha * 0.75f),
-                            radius = 1.25.dp.toPx(),
+                            color = lerp(baseCol, Color.White, 0.68f).copy(alpha = (alpha * 1.1f).coerceAtMost(0.78f)),
+                            radius = 0.85.dp.toPx() * lineScale,
                             center = Offset(x, y)
                         )
                     }
                 }
             }
 
-            // 3b. 落水撞击水面后反弹跳起的白沫水珠
+            // 3b. 落水撞击水面后反弹跳起的晶莹水珠
             if (config.showPeakHold) {
-                val bounceR = 1.35.dp.toPx()
+                val bounceR = 1.20.dp.toPx() * lineScale
                 for (b in 0 until bounceCap) {
                     val bl = bLife[b]
                     if (bl <= 0.05f) continue
@@ -4632,14 +4738,14 @@ fun MusicFountainCanvas(
                     if (bx !in 0f..size.width || by > waterY) continue
                     val bCol = if (useRainbow) sampleRainbowLut(bHueU[b].coerceIn(0f, 1f)) else colors.peakCap
                     drawCircle(
-                        color = lerp(bCol, Color.White, 0.65f).copy(alpha = (bl * 0.88f).coerceIn(0f, 0.92f)),
-                        radius = bounceR * (0.65f + bl * 0.55f),
+                        color = lerp(bCol, Color.White, 0.65f).copy(alpha = (bl * 0.80f).coerceIn(0f, 0.86f)),
+                        radius = bounceR * (0.60f + bl * 0.50f),
                         center = Offset(bx, by)
                     )
                 }
             }
 
-            // 4. 水平池面微光纹线 + 落水激起的双层水面涟漪椭圆
+            // 4. 水平池面微光纹线 + 落水激起的水面涟漪椭圆
             for (wRow in 1..3) {
                 val ry = waterY + poolDepth * (wRow / 4f)
                 drawLine(
@@ -4650,23 +4756,23 @@ fun MusicFountainCanvas(
                 )
             }
             drawLine(
-                color = colors.trace.copy(alpha = 0.62f),
+                color = colors.trace.copy(alpha = 0.60f),
                 start = Offset(0f, waterY),
                 end = Offset(size.width, waterY),
-                strokeWidth = 1.3.dp.toPx()
+                strokeWidth = 1.2.dp.toPx()
             )
             for (s in 0 until splashCap) {
                 val sl = spLife[s]
                 if (sl <= 0.05f) continue
                 val sx = spX[s] * size.width
-                val rw = ((1f - sl) * 24.dp.toPx() + 6.dp.toPx()) * spWidth[s]
+                val rw = ((1f - sl) * 22.dp.toPx() + 5.dp.toPx()) * spWidth[s]
                 val rh = rw * 0.24f
                 val col = if (useRainbow) sampleRainbowLut(spHueU[s].coerceIn(0f, 1f)) else colors.peakCap
                 drawOval(
-                    color = lerp(col, Color.White, 0.35f).copy(alpha = (sl * 0.60f).coerceIn(0f, 0.72f)),
+                    color = lerp(col, Color.White, 0.35f).copy(alpha = (sl * 0.56f).coerceIn(0f, 0.68f)),
                     topLeft = Offset(sx - rw, waterY - rh),
                     size = Size(rw * 2f, rh * 2f),
-                    style = Stroke(width = 1.1.dp.toPx())
+                    style = Stroke(width = 1.05.dp.toPx())
                 )
             }
         }
