@@ -9,16 +9,21 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.bha.assistant.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 
 data class AppReleaseInfo(
     val tagName: String,
@@ -64,28 +69,42 @@ object AppUpdateHelper {
 
     private const val REPO_LATEST_URL =
         "https://api.github.com/repos/ahoududu/bluetooth-headset-assistant/releases/latest"
+    private const val DEFAULT_MIN_APK_BYTES = 100_000L
+    private const val MAX_CONTINUATION_ATTEMPTS = 10
+    private val DEFAULT_RETRY_DELAYS_MS = listOf(800L, 1_600L, 3_000L, 5_000L)
 
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
     }
 
+    private class NonRetryableHttpException(val code: Int, message: String) : IOException(message)
+    private class RetryableHttpException(val code: Int, message: String) : IOException(message)
+    private class RangeNotSatisfiableException(val totalBytes: Long?) : IOException("HTTP 416")
+
     suspend fun checkLatestRelease(
         currentVersionName: String = BuildConfig.VERSION_NAME,
         preferDebugApk: Boolean = BuildConfig.DEBUG
     ): Result<AppReleaseInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val body = openConnectionFollowingRedirects(
-                urlStr = REPO_LATEST_URL,
-                accept = "application/vnd.github+json",
-                userAgent = "BluetoothHeadsetAssistant-Android/$currentVersionName",
-                readTimeoutMs = 15_000
-            ) { conn ->
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    error("GitHub API HTTP $code")
+            val body = executeWithMetadataRetries(maxAttempts = 2) {
+                openConnectionFollowingRedirects(
+                    urlStr = REPO_LATEST_URL,
+                    accept = "application/vnd.github+json",
+                    userAgent = "BluetoothHeadsetAssistant-Android/$currentVersionName",
+                    readTimeoutMs = 15_000
+                ) { conn ->
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        val errMsg = "GitHub API HTTP $code"
+                        if (isRetryableHttpCode(code)) {
+                            throw RetryableHttpException(code, errMsg)
+                        } else {
+                            throw NonRetryableHttpException(code, errMsg)
+                        }
+                    }
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 }
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             }
 
             val dto = json.decodeFromString<GitHubReleaseDto>(body)
@@ -144,55 +163,39 @@ object AppUpdateHelper {
         runCatching { context.startActivity(intent) }
     }
 
+    fun getSavedResumeBytes(
+        context: Context,
+        downloadUrl: String,
+        expectedSizeBytes: Long = 0L
+    ): Long = runCatching {
+        val updDir = File(context.cacheDir, "updates")
+        val tmpFile = File(updDir, "bha-update.apk.tmp")
+        val metaFile = File(updDir, "bha-update.apk.meta")
+        if (!tmpFile.isFile || !metaFile.isFile) return@runCatching 0L
+        val expectedMeta = "$downloadUrl|$expectedSizeBytes"
+        if (metaFile.readText(Charsets.UTF_8) != expectedMeta) return@runCatching 0L
+        tmpFile.length()
+    }.getOrDefault(0L)
+
     suspend fun downloadAndInstallApk(
         context: Context,
         downloadUrl: String,
+        expectedSizeBytes: Long = 0L,
+        onStatus: ((String) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): Result<ApkDownloadOutcome> = withContext(Dispatchers.IO) {
         runCatching {
             val updDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(updDir, "bha-update.apk")
-            val tmpFile = File(updDir, "bha-update.apk.tmp")
 
-            try {
-                openConnectionFollowingRedirects(
-                    urlStr = downloadUrl,
-                    accept = "application/octet-stream",
-                    userAgent = "BluetoothHeadsetAssistant-Android/${BuildConfig.VERSION_NAME}",
-                    readTimeoutMs = 60_000
-                ) { conn ->
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        error("下载失败 HTTP $code")
-                    }
-                    val total = conn.contentLengthLong
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tmpFile).use { output ->
-                            val buf = ByteArray(16 * 1024)
-                            var copied = 0L
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                output.write(buf, 0, n)
-                                copied += n
-                                if (total > 0L) {
-                                    onProgress((copied.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                                }
-                            }
-                        }
-                    }
-                }
-                if (tmpFile.length() < 100_000L) {
-                    error("安装包大小异常，下载可能未完成")
-                }
-                if (!tmpFile.renameTo(apkFile)) {
-                    tmpFile.copyTo(apkFile, overwrite = true)
-                    tmpFile.delete()
-                }
-            } catch (t: Throwable) {
-                tmpFile.delete()
-                throw t
-            }
+            downloadWithResumeAndRetry(
+                downloadUrl = downloadUrl,
+                targetFile = apkFile,
+                expectedSizeBytes = expectedSizeBytes,
+                userAgent = "BluetoothHeadsetAssistant-Android/${BuildConfig.VERSION_NAME}",
+                onProgress = onProgress,
+                onStatus = onStatus
+            )
 
             onProgress(1f)
             val installedDigests = getInstalledSigningDigests(context)
@@ -215,6 +218,303 @@ object AppUpdateHelper {
                 ApkDownloadOutcome.ReadyToInstall(apkFile, launched)
             }
         }
+    }
+
+    internal suspend fun downloadWithResumeAndRetry(
+        downloadUrl: String,
+        targetFile: File,
+        expectedSizeBytes: Long = 0L,
+        userAgent: String = "BluetoothHeadsetAssistant-Android/${BuildConfig.VERSION_NAME}",
+        retryDelaysMs: List<Long> = DEFAULT_RETRY_DELAYS_MS,
+        maxContinuationAttempts: Int = MAX_CONTINUATION_ATTEMPTS,
+        minValidBytes: Long = DEFAULT_MIN_APK_BYTES,
+        requireZipMagic: Boolean = true,
+        onProgress: (Float) -> Unit = {},
+        onStatus: ((String) -> Unit)? = null
+    ): File {
+        val parentDir = targetFile.parentFile ?: File(".")
+        parentDir.mkdirs()
+        val tmpFile = File(parentDir, "${targetFile.name}.tmp")
+        val metaFile = File(parentDir, "${targetFile.name}.meta")
+
+        // 若目标 URL 或已知总大小发生变化，清理旧版本残余切片以免拼串
+        val metaKey = "$downloadUrl|$expectedSizeBytes"
+        val prevMeta = if (metaFile.isFile) runCatching { metaFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        if (prevMeta != metaKey) {
+            tmpFile.delete()
+            metaFile.writeText(metaKey, Charsets.UTF_8)
+        } else if (!tmpFile.exists()) {
+            metaFile.writeText(metaKey, Charsets.UTF_8)
+        }
+
+        var knownTotalBytes = expectedSizeBytes.takeIf { it > 0L } ?: -1L
+        var consecutiveZeroProgressFailures = 0
+        var totalAttempts = 0
+        var lastError: Throwable? = null
+
+        while (totalAttempts < maxContinuationAttempts) {
+            coroutineContext.ensureActive()
+            totalAttempts++
+            val beforeBytes = if (tmpFile.isFile) tmpFile.length() else 0L
+            if (knownTotalBytes > 0L && beforeBytes > knownTotalBytes) {
+                tmpFile.delete()
+            }
+            val resumeOffset = if (tmpFile.isFile) tmpFile.length() else 0L
+            if (resumeOffset > 0L) {
+                val mbText = String.format(java.util.Locale.ROOT, "%.2f", resumeOffset / (1024f * 1024f))
+                onStatus?.invoke("从已下载 $mbText MB 处断点续传...")
+                if (knownTotalBytes > 0L) {
+                    onProgress((resumeOffset.toFloat() / knownTotalBytes.toFloat()).coerceIn(0f, 0.999f))
+                }
+            }
+
+            try {
+                if (knownTotalBytes > 0L && resumeOffset == knownTotalBytes && resumeOffset >= minValidBytes) {
+                    break
+                }
+                val chunkResult = executeSingleRangeTransfer(
+                    downloadUrl = downloadUrl,
+                    tmpFile = tmpFile,
+                    resumeOffset = resumeOffset,
+                    knownTotalBytes = knownTotalBytes,
+                    userAgent = userAgent,
+                    onProgress = onProgress
+                )
+                if (chunkResult.totalBytes > 0L) {
+                    knownTotalBytes = chunkResult.totalBytes
+                }
+                val finalLen = if (tmpFile.isFile) tmpFile.length() else 0L
+                if (finalLen < minValidBytes) {
+                    tmpFile.delete()
+                    error("安装包大小异常（$finalLen 字节），下载可能未完成")
+                }
+                if (knownTotalBytes > 0L && finalLen < knownTotalBytes) {
+                    throw IOException("下载提前结束（$finalLen / $knownTotalBytes 字节）")
+                }
+                if (requireZipMagic && !hasZipHeader(tmpFile)) {
+                    tmpFile.delete()
+                    error("下载文件不是有效的 APK 安装包")
+                }
+
+                if (targetFile.exists()) targetFile.delete()
+                if (!tmpFile.renameTo(targetFile)) {
+                    tmpFile.copyTo(targetFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                metaFile.delete()
+                onProgress(1f)
+                return targetFile
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (r416: RangeNotSatisfiableException) {
+                val len = if (tmpFile.isFile) tmpFile.length() else 0L
+                val totalFromServer = r416.totalBytes ?: knownTotalBytes.takeIf { it > 0L }
+                if (totalFromServer != null && totalFromServer > 0L && len == totalFromServer && len >= minValidBytes) {
+                    if (!requireZipMagic || hasZipHeader(tmpFile)) {
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!tmpFile.renameTo(targetFile)) {
+                            tmpFile.copyTo(targetFile, overwrite = true)
+                            tmpFile.delete()
+                        }
+                        metaFile.delete()
+                        onProgress(1f)
+                        return targetFile
+                    }
+                }
+                // 服务器拒绝该起始位置，清空切片从头重下
+                tmpFile.delete()
+                lastError = r416
+                consecutiveZeroProgressFailures++
+            } catch (nonRetryable: NonRetryableHttpException) {
+                throw nonRetryable
+            } catch (t: Throwable) {
+                lastError = t
+                val afterBytes = if (tmpFile.isFile) tmpFile.length() else 0L
+                if (afterBytes > resumeOffset) {
+                    // 只要本轮有真实进度推进，重置连续零进度计数，直接快速续传
+                    consecutiveZeroProgressFailures = 0
+                    val savedMb = String.format(java.util.Locale.ROOT, "%.2f", afterBytes / (1024f * 1024f))
+                    onStatus?.invoke("连接中断，正从 $savedMb MB 处自动断点续传...")
+                    delay(400L)
+                    continue
+                } else {
+                    consecutiveZeroProgressFailures++
+                }
+            }
+
+            if (consecutiveZeroProgressFailures > retryDelaysMs.size || totalAttempts >= maxContinuationAttempts) {
+                break
+            }
+            val delayMs = retryDelaysMs.getOrElse(consecutiveZeroProgressFailures - 1) { retryDelaysMs.last() }
+            val secText = String.format(java.util.Locale.ROOT, "%.1f", delayMs / 1000f)
+            val savedBytes = if (tmpFile.isFile) tmpFile.length() else 0L
+            val savedHint = if (savedBytes > 0L) {
+                val savedMb = String.format(java.util.Locale.ROOT, "%.2f", savedBytes / (1024f * 1024f))
+                "（已缓存 $savedMb MB）"
+            } else {
+                ""
+            }
+            onStatus?.invoke("网络波动，${secText}s 后自动第 $consecutiveZeroProgressFailures 次重试$savedHint...")
+            delay(delayMs)
+        }
+
+        throw (lastError ?: IOException("下载失败，已达最大重试次数"))
+    }
+
+    private data class RangeTransferResult(val totalBytes: Long)
+
+    private suspend fun executeSingleRangeTransfer(
+        downloadUrl: String,
+        tmpFile: File,
+        resumeOffset: Long,
+        knownTotalBytes: Long,
+        userAgent: String,
+        onProgress: (Float) -> Unit
+    ): RangeTransferResult {
+        val extraHeaders = if (resumeOffset > 0L) {
+            mapOf("Range" to "bytes=$resumeOffset-")
+        } else {
+            emptyMap()
+        }
+        return openConnectionFollowingRedirects(
+            urlStr = downloadUrl,
+            accept = "application/octet-stream",
+            userAgent = userAgent,
+            readTimeoutMs = 30_000,
+            extraHeaders = extraHeaders
+        ) { conn ->
+            val code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_PARTIAL) {
+                val contentRange = conn.getHeaderField("Content-Range")
+                val parsedRange = parseContentRange(contentRange)
+                if (parsedRange != null && parsedRange.start != resumeOffset) {
+                    throw IOException("断点偏移不匹配：期望 $resumeOffset，实际 ${parsedRange.start}")
+                }
+                val contentLen = conn.contentLengthLong
+                val totalBytes = parsedRange?.total
+                    ?: knownTotalBytes.takeIf { it > 0L }
+                    ?: if (contentLen > 0L) resumeOffset + contentLen else -1L
+                copyStreamToFile(
+                    conn = conn,
+                    tmpFile = tmpFile,
+                    append = true,
+                    baseOffset = resumeOffset,
+                    totalBytes = totalBytes,
+                    onProgress = onProgress
+                )
+                RangeTransferResult(totalBytes)
+            } else if (code in 200..299) {
+                // 服务器不支持 Range 或从 0 下载，必须覆盖写入避免重复拼接
+                val contentLen = conn.contentLengthLong
+                val totalBytes = if (contentLen > 0L) contentLen else knownTotalBytes
+                copyStreamToFile(
+                    conn = conn,
+                    tmpFile = tmpFile,
+                    append = false,
+                    baseOffset = 0L,
+                    totalBytes = totalBytes,
+                    onProgress = onProgress
+                )
+                RangeTransferResult(totalBytes)
+            } else if (code == 416) {
+                val parsed416Total = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                throw RangeNotSatisfiableException(parsed416Total)
+            } else {
+                val msg = "下载失败 HTTP $code"
+                if (isRetryableHttpCode(code)) {
+                    throw RetryableHttpException(code, msg)
+                } else {
+                    throw NonRetryableHttpException(code, msg)
+                }
+            }
+        }
+    }
+
+    private suspend fun copyStreamToFile(
+        conn: HttpURLConnection,
+        tmpFile: File,
+        append: Boolean,
+        baseOffset: Long,
+        totalBytes: Long,
+        onProgress: (Float) -> Unit
+    ) {
+        conn.inputStream.use { input ->
+            FileOutputStream(tmpFile, append).use { output ->
+                val buf = ByteArray(16 * 1024)
+                var copied = baseOffset
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    output.write(buf, 0, n)
+                    copied += n
+                    if (totalBytes > 0L) {
+                        onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.999f))
+                    }
+                }
+                output.flush()
+                if (totalBytes > 0L && copied < totalBytes) {
+                    throw IOException("流提前中断（$copied / $totalBytes 字节）")
+                }
+            }
+        }
+    }
+
+    internal data class ParsedContentRange(val start: Long, val end: Long, val total: Long?)
+
+    internal fun parseContentRange(header: String?): ParsedContentRange? {
+        if (header.isNullOrBlank()) return null
+        val match = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+            .find(header.trim()) ?: return null
+        val start = match.groupValues[1].toLongOrNull() ?: return null
+        val end = match.groupValues[2].toLongOrNull() ?: return null
+        val totalStr = match.groupValues[3]
+        val total = if (totalStr == "*") null else totalStr.toLongOrNull()
+        return ParsedContentRange(start, end, total)
+    }
+
+    internal fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val match = Regex("""bytes\s+(?:\d+-\d+|\*)/(\d+)""", RegexOption.IGNORE_CASE)
+            .find(header.trim()) ?: return null
+        return match.groupValues[1].toLongOrNull()
+    }
+
+    private fun hasZipHeader(file: File): Boolean = runCatching {
+        if (!file.isFile || file.length() < 4L) return@runCatching false
+        file.inputStream().use { ins ->
+            val magic = ByteArray(2)
+            ins.read(magic) == 2 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte()
+        }
+    }.getOrDefault(false)
+
+    private fun isRetryableHttpCode(code: Int): Boolean =
+        code == 408 || code == 429 || code in 500..599
+
+    private suspend fun <T> executeWithMetadataRetries(
+        maxAttempts: Int,
+        block: () -> T
+    ): T {
+        var attempt = 0
+        var lastErr: Throwable? = null
+        while (attempt < maxAttempts) {
+            coroutineContext.ensureActive()
+            attempt++
+            try {
+                return block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (nr: NonRetryableHttpException) {
+                throw nr
+            } catch (t: Throwable) {
+                lastErr = t
+                if (attempt < maxAttempts) {
+                    delay(600L * attempt)
+                }
+            }
+        }
+        throw (lastErr ?: IOException("请求失败"))
     }
 
     private fun getInstalledSigningDigests(context: Context): Set<String> = runCatching {
@@ -273,6 +573,7 @@ object AppUpdateHelper {
         accept: String,
         userAgent: String,
         readTimeoutMs: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
         block: (HttpURLConnection) -> T
     ): T {
         var currentUrl = urlStr
@@ -284,6 +585,7 @@ object AppUpdateHelper {
                 requestMethod = "GET"
                 setRequestProperty("Accept", accept)
                 setRequestProperty("User-Agent", userAgent)
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {

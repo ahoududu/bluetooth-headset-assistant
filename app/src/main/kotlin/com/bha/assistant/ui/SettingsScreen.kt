@@ -785,7 +785,12 @@ private fun AppAutoUpdateCard(
                                 needInstallPermission = false
                                 statusMsg = "正在下载 ${rel.apkName}..."
                                 scope.launch {
-                                    AppUpdateHelper.downloadAndInstallApk(context, rel.apkDownloadUrl) { p ->
+                                    AppUpdateHelper.downloadAndInstallApk(
+                                        context = context,
+                                        downloadUrl = rel.apkDownloadUrl,
+                                        expectedSizeBytes = rel.apkSizeBytes,
+                                        onStatus = { msg -> scope.launch { statusMsg = msg } }
+                                    ) { p ->
                                         progress = p
                                     }.onSuccess { outcome ->
                                         when (outcome) {
@@ -816,7 +821,11 @@ private fun AppAutoUpdateCard(
                                         }
                                     }.onFailure { err ->
                                         isErrorMsg = true
-                                        statusMsg = "下载/安装失败：${err.localizedMessage ?: "未知错误"}"
+                                        val savedMb = AppUpdateHelper.getSavedResumeBytes(context, rel.apkDownloadUrl, rel.apkSizeBytes)
+                                            .takeIf { it > 0L }
+                                            ?.let { String.format(Locale.ROOT, "%.2f", it / (1024f * 1024f)) }
+                                        val resumeHint = if (savedMb != null) "（已保存 $savedMb MB 断点，再次点击可继续）" else ""
+                                        statusMsg = "下载/安装失败$resumeHint：${err.localizedMessage ?: "未知错误"}"
                                     }
                                     downloading = false
                                 }
@@ -956,7 +965,12 @@ fun StartupUpdateDialog(
                         progress = 0f
                         statusText = "正在下载安装包..."
                         scope.launch {
-                            AppUpdateHelper.downloadAndInstallApk(context, release.apkDownloadUrl) { p ->
+                            AppUpdateHelper.downloadAndInstallApk(
+                                context = context,
+                                downloadUrl = release.apkDownloadUrl,
+                                expectedSizeBytes = release.apkSizeBytes,
+                                onStatus = { msg -> scope.launch { statusText = msg } }
+                            ) { p ->
                                 progress = p
                             }.onSuccess { outcome ->
                                 when (outcome) {
@@ -981,7 +995,11 @@ fun StartupUpdateDialog(
                                     }
                                 }
                             }.onFailure { err ->
-                                statusText = "下载失败：${err.localizedMessage ?: "网络异常"}"
+                                val savedMb = AppUpdateHelper.getSavedResumeBytes(context, release.apkDownloadUrl, release.apkSizeBytes)
+                                    .takeIf { it > 0L }
+                                    ?.let { String.format(Locale.ROOT, "%.2f", it / (1024f * 1024f)) }
+                                val resumeHint = if (savedMb != null) "（已保存 $savedMb MB 断点，点击立即下载可继续）" else ""
+                                statusText = "下载失败$resumeHint：${err.localizedMessage ?: "网络异常"}"
                             }
                             downloading = false
                         }
