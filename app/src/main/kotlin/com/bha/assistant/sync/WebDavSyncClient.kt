@@ -38,19 +38,10 @@ object WebDavSyncClient {
             val targetUrl = resolveTargetUrl(baseUrl, remotePath)
             val auth = buildAuthHeader(username, password)
 
-            // 尝试确保父级目录存在（部分 WebDAV 需要先 MKCOL；忽略已存在/不支持的状态码）
+            // 尝试确保父级目录存在（Android HttpURLConnection 拒绝 MKCOL，优先通过 http 原生 Socket 发送 MKCOL）
             val parentUrl = targetUrl.substringBeforeLast('/', "")
             if (parentUrl.length > baseUrl.trim().trimEnd('/').length) {
-                runCatching {
-                    val mk = (URL("$parentUrl/").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8_000
-                        readTimeout = 8_000
-                        requestMethod = "MKCOL"
-                        if (auth != null) setRequestProperty("Authorization", auth)
-                    }
-                    mk.responseCode
-                    mk.disconnect()
-                }
+                runCatching { createWebDavCollectionIfHttp("$parentUrl/", auth) }
             }
 
             val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
@@ -99,6 +90,35 @@ object WebDavSyncClient {
             } finally {
                 conn.disconnect()
             }
+        }
+    }
+
+    private fun createWebDavCollectionIfHttp(dirUrl: String, authHeader: String?) {
+        val u = URL(dirUrl)
+        val rawSocket = if (u.protocol.equals("https", ignoreCase = true)) {
+            val port = if (u.port > 0) u.port else 443
+            javax.net.ssl.SSLSocketFactory.getDefault().createSocket(u.host, port)
+        } else {
+            val port = if (u.port > 0) u.port else 80
+            java.net.Socket(u.host, port)
+        }
+        rawSocket.use { sock ->
+            sock.soTimeout = 6_000
+            val reqPath = (u.toURI().rawPath ?: u.path).ifBlank { "/" }
+            val hostHeader = if (u.port > 0) "${u.host}:${u.port}" else u.host
+            val req = buildString {
+                append("MKCOL ").append(reqPath).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader).append("\r\n")
+                if (!authHeader.isNullOrBlank()) {
+                    append("Authorization: ").append(authHeader).append("\r\n")
+                }
+                append("Content-Length: 0\r\n")
+                append("Connection: close\r\n\r\n")
+            }.toByteArray(Charsets.US_ASCII)
+            val out = sock.getOutputStream()
+            out.write(req)
+            out.flush()
+            sock.getInputStream().read()
         }
     }
 }

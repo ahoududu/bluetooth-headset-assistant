@@ -68,14 +68,18 @@ object LanAudioStreamEngine {
 
     const val STREAM_PORT = 49189
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val streamDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val json = Json { ignoreUnknownKeys = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + streamDispatcher)
 
     private var sendSocket: DatagramSocket? = null
     private var receiveSocket: DatagramSocket? = null
     private var receiveJob: Job? = null
     private var seqCounter = 0L
     private var lastSendMs = 0L
+    private var lastRxSender = ""
+    private var lastRxSeq = -1L
 
     private val _isReceiving = MutableStateFlow(false)
     val isReceiving: StateFlow<Boolean> = _isReceiving.asStateFlow()
@@ -119,33 +123,33 @@ object LanAudioStreamEngine {
         targetHostsOverride: List<String> = explicitTargetHosts
     ) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastSendMs < 24L) return // 最高 ~41 FPS，节流避免拥塞局域网
-        lastSendMs = now
-
-        val dto = LanStreamPacketDto(
-            seq = ++seqCounter,
-            senderName = senderName,
-            sampleRateHz = frame.activeSampleRateHz,
-            rms = frame.rmsLevel,
-            peak = frame.peakLevel,
-            peakDbfs = frame.peakDbfs,
-            beatPulse = beat.beatPulse,
-            bassPunch = beat.bassPunch,
-            beatCount = beat.beatCount,
-            bars48Hex = encodeBars48ToHex(frame.fftBars48),
-            title = nowPlaying.title,
-            artist = nowPlaying.artist,
-            durationMs = nowPlaying.durationMs,
-            positionMs = nowPlaying.estimatedPositionMs(now),
-            paletteLowArgb = nowPlaying.albumPalette?.lowArgb ?: 0,
-            paletteMidArgb = nowPlaying.albumPalette?.midArgb ?: 0,
-            paletteHighArgb = nowPlaying.albumPalette?.highArgb ?: 0
-        )
-
+        val palette = nowPlaying.albumPalette
         scope.launch {
+            if (now - lastSendMs < 24L) return@launch
+            lastSendMs = now
+            val dto = LanStreamPacketDto(
+                seq = ++seqCounter,
+                senderName = senderName,
+                sampleRateHz = frame.activeSampleRateHz,
+                rms = frame.rmsLevel,
+                peak = frame.peakLevel,
+                peakDbfs = frame.peakDbfs,
+                beatPulse = beat.beatPulse,
+                bassPunch = beat.bassPunch,
+                beatCount = beat.beatCount,
+                bars48Hex = encodeBars48ToHex(frame.fftBars48),
+                title = nowPlaying.title,
+                artist = nowPlaying.artist,
+                durationMs = nowPlaying.durationMs,
+                positionMs = nowPlaying.estimatedPositionMs(now),
+                paletteLowArgb = palette?.lowArgb ?: 0,
+                paletteMidArgb = palette?.midArgb ?: 0,
+                paletteHighArgb = palette?.highArgb ?: 0
+            )
             runCatching {
                 val payload = json.encodeToString(dto).toByteArray(Charsets.UTF_8)
-                val sock = sendSocket ?: DatagramSocket().apply { broadcast = true }.also { sendSocket = it }
+                val sock = sendSocket?.takeIf { !it.isClosed }
+                    ?: DatagramSocket().apply { broadcast = true }.also { sendSocket = it }
                 val targets = if (targetHostsOverride.isNotEmpty()) {
                     targetHostsOverride.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }
                 } else {
@@ -160,94 +164,112 @@ object LanAudioStreamEngine {
     }
 
     fun startReceiving() {
-        if (receiveJob?.isActive == true) return
-        _isReceiving.value = true
-        receiveJob = scope.launch {
-            var sock: DatagramSocket? = null
-            try {
-                sock = DatagramSocket(STREAM_PORT).apply {
-                    reuseAddress = true
-                    soTimeout = 1500
-                }
-                receiveSocket = sock
-                val buf = ByteArray(4096)
-                while (isActive) {
-                    val pkt = DatagramPacket(buf, buf.size)
-                    val gotPacket = try {
-                        sock.receive(pkt)
-                        true
-                    } catch (_: java.net.SocketTimeoutException) {
-                        false
+        scope.launch {
+            if (receiveJob?.isActive == true) return@launch
+            receiveJob?.join()
+            _isReceiving.value = true
+            lastRxSender = ""
+            lastRxSeq = -1L
+            receiveJob = scope.launch {
+                var sock: DatagramSocket? = null
+                try {
+                    sock = DatagramSocket(STREAM_PORT).apply {
+                        reuseAddress = true
+                        soTimeout = 1500
                     }
-                    if (!gotPacket) continue
-                    val raw = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                    val dto = runCatching { json.decodeFromString<LanStreamPacketDto>(raw) }.getOrNull() ?: continue
-                    if (dto.magic != "BHAF1") continue
+                    receiveSocket = sock
+                    val buf = ByteArray(4096)
+                    while (isActive) {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        val gotPacket = try {
+                            sock.receive(pkt)
+                            true
+                        } catch (_: java.net.SocketTimeoutException) {
+                            false
+                        }
+                        if (!gotPacket) continue
+                        val raw = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        val dto = runCatching { json.decodeFromString<LanStreamPacketDto>(raw) }.getOrNull() ?: continue
+                        if (dto.magic != "BHAF1") continue
 
-                    val bars48 = decodeBars48FromHex(dto.bars48Hex)
-                    val bars128 = AudioSpectrumMonitor.resampleBars(bars48, AudioSpectrumMonitor.SPECTRUM_BINS)
-                    val wave = List(192) { idx ->
-                        val band = bars48[(idx * 48) / 192]
-                        val phase = idx * 0.25f + dto.seq * 0.45f
-                        (kotlin.math.sin(phase.toDouble()).toFloat() * (0.15f + band * 0.72f)).coerceIn(-1f, 1f)
-                    }
-                    val pal = if (dto.paletteLowArgb != 0 && dto.paletteMidArgb != 0) {
-                        AlbumColorPalette(
-                            backgroundArgb = 0xFF0A101B.toInt(),
-                            gridArgb = 0xFF1D2C45.toInt(),
-                            lowArgb = dto.paletteLowArgb,
-                            midArgb = dto.paletteMidArgb,
-                            highArgb = if (dto.paletteHighArgb != 0) dto.paletteHighArgb else dto.paletteMidArgb,
-                            peakCapArgb = 0xFFF8FAFC.toInt(),
-                            traceArgb = dto.paletteMidArgb
+                        val senderKey = "${pkt.address?.hostAddress.orEmpty()}|${dto.senderName}"
+                        if (senderKey == lastRxSender && dto.seq <= lastRxSeq && (lastRxSeq - dto.seq) < 50L) {
+                            continue
+                        }
+                        lastRxSender = senderKey
+                        lastRxSeq = dto.seq
+
+                        val bars48 = decodeBars48FromHex(dto.bars48Hex)
+                        val bars128 = AudioSpectrumMonitor.resampleBars(bars48, AudioSpectrumMonitor.SPECTRUM_BINS)
+                        val wave = List(192) { idx ->
+                            val band = bars48[(idx * 48) / 192]
+                            val phase = idx * 0.25f + dto.seq * 0.45f
+                            (kotlin.math.sin(phase.toDouble()).toFloat() * (0.15f + band * 0.72f)).coerceIn(-1f, 1f)
+                        }
+                        val pal = if (dto.paletteLowArgb != 0 && dto.paletteMidArgb != 0) {
+                            AlbumColorPalette(
+                                backgroundArgb = 0xFF0A101B.toInt(),
+                                gridArgb = 0xFF1D2C45.toInt(),
+                                lowArgb = dto.paletteLowArgb,
+                                midArgb = dto.paletteMidArgb,
+                                highArgb = if (dto.paletteHighArgb != 0) dto.paletteHighArgb else dto.paletteMidArgb,
+                                peakCapArgb = 0xFFF8FAFC.toInt(),
+                                traceArgb = dto.paletteMidArgb
+                            )
+                        } else null
+
+                        _latestReceived.value = ReceivedLanAudioFrame(
+                            senderName = dto.senderName.ifBlank { pkt.address?.hostAddress ?: "局域网设备" },
+                            frame = AudioVisualFrame(
+                                fftBars48 = bars48,
+                                waveform = wave,
+                                rmsLevel = dto.rms.coerceIn(0f, 1f),
+                                peakLevel = dto.peak.coerceIn(0f, 1.25f),
+                                peakDbfs = dto.peakDbfs,
+                                isSilent = dto.rms < 0.012f && bars48.max() < 0.04f,
+                                fftBars128 = bars128,
+                                activeSampleRateHz = dto.sampleRateHz.coerceIn(16_000, 384_000),
+                                captureSource = AudioCaptureSource.LAN_MIRROR
+                            ),
+                            beatPulse = dto.beatPulse.coerceIn(0f, 1f),
+                            bassPunch = dto.bassPunch.coerceIn(0f, 1.25f),
+                            beatCount = dto.beatCount,
+                            title = dto.title,
+                            artist = dto.artist,
+                            durationMs = dto.durationMs,
+                            positionMs = dto.positionMs,
+                            albumPalette = pal,
+                            receivedElapsedMs = android.os.SystemClock.elapsedRealtime()
                         )
-                    } else null
-
-                    _latestReceived.value = ReceivedLanAudioFrame(
-                        senderName = dto.senderName.ifBlank { pkt.address?.hostAddress ?: "局域网设备" },
-                        frame = AudioVisualFrame(
-                            fftBars48 = bars48,
-                            waveform = wave,
-                            rmsLevel = dto.rms.coerceIn(0f, 1f),
-                            peakLevel = dto.peak.coerceIn(0f, 1.25f),
-                            peakDbfs = dto.peakDbfs,
-                            isSilent = dto.rms < 0.012f && bars48.max() < 0.04f,
-                            fftBars128 = bars128,
-                            activeSampleRateHz = dto.sampleRateHz.coerceIn(16_000, 384_000),
-                            captureSource = AudioCaptureSource.LAN_MIRROR
-                        ),
-                        beatPulse = dto.beatPulse.coerceIn(0f, 1f),
-                        bassPunch = dto.bassPunch.coerceIn(0f, 1.25f),
-                        beatCount = dto.beatCount,
-                        title = dto.title,
-                        artist = dto.artist,
-                        durationMs = dto.durationMs,
-                        positionMs = dto.positionMs,
-                        albumPalette = pal,
-                        receivedElapsedMs = android.os.SystemClock.elapsedRealtime()
-                    )
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { sock?.close() }
+                    if (receiveSocket === sock) {
+                        receiveSocket = null
+                        _isReceiving.value = false
+                    }
                 }
-            } catch (_: Throwable) {
-            } finally {
-                runCatching { sock?.close() }
-                if (receiveSocket === sock) receiveSocket = null
-                _isReceiving.value = false
             }
         }
     }
 
     fun stopReceiving() {
         receiveJob?.cancel()
-        receiveJob = null
         runCatching { receiveSocket?.close() }
-        receiveSocket = null
-        _isReceiving.value = false
-        _latestReceived.value = null
+        scope.launch {
+            receiveJob = null
+            receiveSocket = null
+            _isReceiving.value = false
+            _latestReceived.value = null
+        }
     }
 
     fun stopSending() {
-        runCatching { sendSocket?.close() }
-        sendSocket = null
+        scope.launch {
+            runCatching { sendSocket?.close() }
+            sendSocket = null
+        }
     }
 
     private fun resolveBroadcastAddresses(): List<InetAddress> {

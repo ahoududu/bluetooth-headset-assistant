@@ -334,7 +334,31 @@ object PeqEngine {
     }
 
     /**
-     * 计算指定 PEQ 曲线 + 可选单声道耳道补偿 + 可选 ISO 226 动态等响度补偿在各 Post-EQ 频段中心点处的总增益数组（dB）。
+     * 计算 Headphone Crossfeed（耳机声场交叉馈送）自然音箱频响轮廓补偿（dB）：
+     * 模拟音箱低频耦合温暖度与减少耳道 2.5~4kHz 压迫感，缓解头中效应。
+     */
+    fun evaluateCrossfeedContourAt(
+        freqHz: Double,
+        level: Float = 0.45f,
+        cutoffHz: Int = 700
+    ): Float {
+        val lvl = level.coerceIn(0.1f, 0.9f)
+        val fc = cutoffHz.toDouble().coerceIn(400.0, 1200.0)
+        val f = freqHz.coerceIn(20.0, 20_000.0)
+        val lowWarmth = if (f < fc) {
+            val u = ((ln(fc / f)) / ln(fc / 60.0)).toFloat().coerceIn(0f, 1f)
+            2.6f * lvl * u
+        } else 0f
+        // 对耳道 3kHz 压迫谷微幅舒缓、同时补足 10kHz+ 远场空间空气感
+        val presenceEase = -1.8f * lvl * kotlin.math.exp(-((ln(f / 3200.0)) * (ln(f / 3200.0))) / 0.25).toFloat()
+        val airLift = if (f > 7500.0) {
+            1.4f * lvl * ((ln(f / 7500.0)) / ln(16_000.0 / 7500.0)).toFloat().coerceIn(0f, 1f)
+        } else 0f
+        return (lowWarmth + presenceEase + airLift).coerceIn(-4f, 4f)
+    }
+
+    /**
+     * 计算指定 PEQ 曲线 + 可选单声道耳道补偿 + 可选 ISO 226 动态等响度 + 可选 Crossfeed 轮廓在各 Post-EQ 频段中心点处的总增益数组（dB）。
      */
     fun evaluateChannelPostEqGains(
         peqBands: List<PeqBand>,
@@ -342,7 +366,10 @@ object PeqEngine {
         cutoffs: FloatArray = POST_EQ_24_CUTOFFS_HZ,
         adaptiveLoudnessEnabled: Boolean = false,
         mediaVolumePercent: Int = 80,
-        adaptiveLoudnessIntensity: Float = 0.65f
+        adaptiveLoudnessIntensity: Float = 0.65f,
+        crossfeedEnabled: Boolean = false,
+        crossfeedLevel: Float = 0.45f,
+        crossfeedCutoffHz: Int = 700
     ): FloatArray {
         val out = FloatArray(cutoffs.size)
         for (i in cutoffs.indices) {
@@ -358,6 +385,9 @@ object PeqEngine {
             }
             if (adaptiveLoudnessEnabled) {
                 sumDb += evaluateAdaptiveLoudnessAt(centerHz, mediaVolumePercent, adaptiveLoudnessIntensity).toDouble()
+            }
+            if (crossfeedEnabled) {
+                sumDb += evaluateCrossfeedContourAt(centerHz, crossfeedLevel, crossfeedCutoffHz).toDouble()
             }
             out[i] = sumDb.toFloat().coerceIn(-15f, 15f)
         }
@@ -434,6 +464,9 @@ object PeqEngine {
             }
             if (clean.adaptiveLoudnessEnabled) {
                 base += evaluateAdaptiveLoudnessAt(f, mediaVolumePercent, clean.adaptiveLoudnessIntensity).toDouble()
+            }
+            if (clean.crossfeedEnabled) {
+                base += evaluateCrossfeedContourAt(f, clean.crossfeedLevel, clean.crossfeedCutoffHz).toDouble()
             }
             val earLeft = if (clean.earCalibration.enabled) {
                 interpolateEarOffsetsDb(f.toFloat(), clean.earCalibration.leftOffsetsDb).toDouble()

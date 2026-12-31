@@ -161,7 +161,10 @@ data class AudioFxSettings(
     val savedPeqProfiles: List<PeqProfile> = emptyList(),
     val earCalibration: EarCalibrationConfig = EarCalibrationConfig(),
     val adaptiveLoudnessEnabled: Boolean = false,
-    val adaptiveLoudnessIntensity: Float = 0.65f
+    val adaptiveLoudnessIntensity: Float = 0.65f,
+    val crossfeedEnabled: Boolean = false,
+    val crossfeedLevel: Float = 0.45f,
+    val crossfeedCutoffHz: Int = 700
 ) {
     fun sanitized(): AudioFxSettings {
         val safeBands = List(5) { idx ->
@@ -188,7 +191,9 @@ data class AudioFxSettings(
             activeSavedProfileId = safeActiveId,
             savedPeqProfiles = safePeqProfiles,
             earCalibration = earCalibration.sanitized(),
-            adaptiveLoudnessIntensity = adaptiveLoudnessIntensity.coerceIn(0.1f, 1.0f)
+            adaptiveLoudnessIntensity = adaptiveLoudnessIntensity.coerceIn(0.1f, 1.0f),
+            crossfeedLevel = crossfeedLevel.coerceIn(0.1f, 0.9f),
+            crossfeedCutoffHz = crossfeedCutoffHz.coerceIn(400, 1200)
         )
     }
 }
@@ -213,7 +218,10 @@ data class DeviceAutoRule(
     val twoStepSwitch: Boolean = false,
     val eqPreset: EqPreset? = null,
     val loudnessEnabled: Boolean? = null,
-    val peqProfileId: String? = null
+    val peqProfileId: String? = null,
+    val targetVisualizerPresetKey: String? = null,
+    val autoStartFloatingOverlay: Boolean? = null,
+    val crossfeedEnabled: Boolean? = null
 ) {
     fun sanitized(): DeviceAutoRule = copy(
         mac = mac.trim(),
@@ -273,6 +281,50 @@ data class FullSyncPayload(
 )
 
 /**
+ * 每日 85dB 听力健康累计暴露计量记录。
+ */
+@Serializable
+data class DailyHearingDoseRecord(
+    val dateKey: String = "",
+    val safeMinutes: Float = 0f,
+    val elevatedMinutes: Float = 0f,
+    val highMinutes: Float = 0f,
+    val cumulativeDosePercent: Float = 0f,
+    val peakEstimatedDb: Float = 0f,
+    val lastWarningShownAtMs: Long = 0L
+)
+
+/**
+ * 分耳机近 30 天连接质量统计档案。
+ */
+@Serializable
+data class DeviceQualityHistory(
+    val mac: String,
+    val deviceName: String = "",
+    val totalConnectedMinutes: Int = 0,
+    val lastCodecName: String = "",
+    val avgSampleRateHz: Int = 48_000,
+    val minRssiDbm: Int? = null,
+    val rssiSamplesCount: Int = 0,
+    val avgRssiDbm: Float? = null,
+    val downgradeCount: Int = 0,
+    val lastConnectedAtMs: Long = 0L
+)
+
+/**
+ * 预置方案与调音二维码/局域网分享载体（单码承载自建工作台布局 + 可选 PEQ/Crossfeed 参数）。
+ */
+@Serializable
+data class PresetSharePayload(
+    val format: String = "bha_preset_share_v1",
+    val name: String = "我的频谱组合",
+    val description: String = "",
+    val modules: List<VisualizerModuleConfig> = emptyList(),
+    val peqProfile: PeqProfile? = null,
+    val crossfeedEnabled: Boolean? = null
+)
+
+/**
  * 应用全局行为与兼容策略设置。
  */
 @Serializable
@@ -286,6 +338,7 @@ data class GlobalSettings(
     val appAutoSwitchEnabled: Boolean = false,
     val earProtectionEnabled: Boolean = false,
     val earProtectionMaxVolumePercent: Int = 55,
+    val soundDoseReminderEnabled: Boolean = true,
     val externalControlEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val latencyBaselineMs: Int = 0,
@@ -297,15 +350,28 @@ data class GlobalSettings(
     val wifiContextAutoSwitchEnabled: Boolean = false,
     val nightProfileEnabled: Boolean = false,
     val lastDisconnectRecord: LastDisconnectRecord? = null,
+    val dailyHearingDose: DailyHearingDoseRecord? = null,
+    val deviceQualityHistories: List<DeviceQualityHistory> = emptyList(),
     val webDavUrl: String = "",
     val webDavUsername: String = "",
     val webDavPassword: String = "",
-    val webDavRemotePath: String = "/bha/bha_full_backup.json"
+    val webDavRemotePath: String = "/bha/bha_full_backup.json",
+    val uiScale: Float = 1.0f
 ) {
+    companion object {
+        const val MIN_UI_SCALE = 0.55f
+        const val MAX_UI_SCALE = 1.35f
+
+        fun normalizeUiScale(scale: Float): Float =
+            (if (scale.isFinite()) scale else 1.0f).coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
+    }
+
     fun sanitized(): GlobalSettings = copy(
         earProtectionMaxVolumePercent = earProtectionMaxVolumePercent.coerceIn(15, 95),
         latencyBaselineMs = latencyBaselineMs.coerceIn(0, 150),
         latencyBenchmarks = latencyBenchmarks.take(16),
-        webDavRemotePath = webDavRemotePath.ifBlank { "/bha/bha_full_backup.json" }
+        deviceQualityHistories = deviceQualityHistories.take(24),
+        webDavRemotePath = webDavRemotePath.ifBlank { "/bha/bha_full_backup.json" },
+        uiScale = normalizeUiScale(uiScale)
     )
 }

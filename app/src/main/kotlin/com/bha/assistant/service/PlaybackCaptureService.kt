@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 专用于 AudioPlaybackCapture（内录播放音轨 + 真立体声频谱）的 mediaProjection 前台服务。
@@ -45,6 +46,7 @@ class PlaybackCaptureService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
     private var audioRecord: AudioRecord? = null
+    private val tearingDown = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -144,11 +146,14 @@ class PlaybackCaptureService : Service() {
             teardownAndStop("创建 AudioPlaybackCapture 录音器失败，请确认设备支持内录")
             return
         }
+        tearingDown.set(false)
         audioRecord = record
 
         try {
             record.startRecording()
         } catch (t: Throwable) {
+            runCatching { record.release() }
+            audioRecord = null
             teardownAndStop("启动内录音频流失败：${t.localizedMessage ?: t.javaClass.simpleName}")
             return
         }
@@ -164,8 +169,9 @@ class PlaybackCaptureService : Service() {
             var lastPublishMs = 0L
 
             try {
-                while (isActive) {
+                while (isActive && !tearingDown.get()) {
                     val readShorts = record.read(readBuf, 0, readBuf.size, AudioRecord.READ_BLOCKING)
+                    if (!isActive || tearingDown.get()) break
                     if (readShorts < 0) {
                         if (readShorts == AudioRecord.ERROR_INVALID_OPERATION ||
                             readShorts == AudioRecord.ERROR_DEAD_OBJECT
@@ -215,8 +221,18 @@ class PlaybackCaptureService : Service() {
                     }
                 }
             } catch (_: Throwable) {
-                if (isActive) {
+                if (isActive && !tearingDown.get()) {
                     teardownAndStop("内录读取异常，已停止")
+                }
+            } finally {
+                runCatching {
+                    if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        record.stop()
+                    }
+                }
+                runCatching { record.release() }
+                if (audioRecord === record) {
+                    audioRecord = null
                 }
             }
         }
@@ -300,8 +316,10 @@ class PlaybackCaptureService : Service() {
     }
 
     private fun releaseCaptureResources() {
-        captureJob?.cancel()
+        tearingDown.set(true)
+        val runningJob = captureJob
         captureJob = null
+        runningJob?.cancel()
 
         val record = audioRecord
         audioRecord = null
@@ -311,7 +329,9 @@ class PlaybackCaptureService : Service() {
                     record.stop()
                 }
             }
-            runCatching { record.release() }
+            if (runningJob == null || runningJob.isCompleted) {
+                runCatching { record.release() }
+            }
         }
 
         val proj = mediaProjection
@@ -327,11 +347,14 @@ class PlaybackCaptureService : Service() {
     }
 
     private fun teardownAndStop(errorMessage: String?) {
+        val wasAlreadyTearing = tearingDown.getAndSet(true)
         releaseCaptureResources()
-        if (errorMessage != null) {
-            PlaybackCaptureEngine.markError(errorMessage)
-        } else {
-            PlaybackCaptureEngine.markIdle()
+        if (!wasAlreadyTearing || errorMessage == null) {
+            if (errorMessage != null) {
+                PlaybackCaptureEngine.markError(errorMessage)
+            } else {
+                PlaybackCaptureEngine.markIdle()
+            }
         }
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()

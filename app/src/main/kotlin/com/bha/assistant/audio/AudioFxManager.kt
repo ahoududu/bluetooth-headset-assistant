@@ -78,7 +78,8 @@ class AudioFxManager(private val context: Context) {
         val hasAdaptiveLoudness = cleanSettings.adaptiveLoudnessEnabled && mediaVolPct < 80
         val hasPeqOrEarTweaks = (cleanSettings.peqEnabled && activePeq != null && activePeq.bands.any { it.enabled && abs(it.gainDb) >= 0.05f }) ||
             (cleanSettings.earCalibration.enabled && (cleanSettings.earCalibration.leftOffsetsDb.any { abs(it) >= 0.05f } || cleanSettings.earCalibration.rightOffsetsDb.any { abs(it) >= 0.05f })) ||
-            hasAdaptiveLoudness
+            hasAdaptiveLoudness ||
+            cleanSettings.crossfeedEnabled
 
         val hasDpTweaks = cleanSettings.eqEnabled ||
             hasPeqOrEarTweaks ||
@@ -102,6 +103,7 @@ class AudioFxManager(private val context: Context) {
                         if (cleanSettings.peqEnabled && activePeq != null) add("PEQ")
                         if (cleanSettings.earCalibration.enabled) add("偏音补偿")
                         if (hasAdaptiveLoudness) add("等响度")
+                        if (cleanSettings.crossfeedEnabled) add("Crossfeed")
                         if (cleanSettings.dynamicMode != DynamicContourMode.OFF) add("MBC")
                         if (cleanSettings.limiterEnabled) add("限幅")
                         if (abs(cleanSettings.channelBalanceDb) >= 0.05f) add("L/R平衡")
@@ -236,7 +238,10 @@ class AudioFxManager(private val context: Context) {
                 cutoffs = postCutoffs,
                 adaptiveLoudnessEnabled = settings.adaptiveLoudnessEnabled,
                 mediaVolumePercent = mediaVolumePercent,
-                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity
+                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity,
+                crossfeedEnabled = settings.crossfeedEnabled,
+                crossfeedLevel = settings.crossfeedLevel,
+                crossfeedCutoffHz = settings.crossfeedCutoffHz
             )
             val rightPostGains = PeqEngine.evaluateChannelPostEqGains(
                 peqBands = peqBands,
@@ -244,7 +249,10 @@ class AudioFxManager(private val context: Context) {
                 cutoffs = postCutoffs,
                 adaptiveLoudnessEnabled = settings.adaptiveLoudnessEnabled,
                 mediaVolumePercent = mediaVolumePercent,
-                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity
+                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity,
+                crossfeedEnabled = settings.crossfeedEnabled,
+                crossfeedLevel = settings.crossfeedLevel,
+                crossfeedCutoffHz = settings.crossfeedCutoffHz
             )
 
             val leftStage = DynamicsProcessing.Eq(true, true, postCutoffs.size)

@@ -84,22 +84,27 @@ class VisualizerDreamService : DreamService() {
         }
 
         lyricsJob = scope.launch {
-            var demoT = 0f
             while (isActive) {
+                val lan = LanAudioStreamEngine.latestReceived.value
+                    ?.takeIf { (android.os.SystemClock.elapsedRealtime() - it.receivedElapsedMs) <= 2000L }
                 val np = MediaSessionRepository.state.value
-                if (np.isActive && np.title.isNotBlank() && np.title != cachedLrcTitle) {
-                    cachedLrcTitle = np.title
+                val qTitle = lan?.title?.takeIf { it.isNotBlank() } ?: np.title
+                val qArtist = if (lan?.title?.isNotBlank() == true) lan.artist else np.artist
+                val qAlbum = if (lan?.title?.isNotBlank() == true) "" else np.album
+                val qDur = if (lan?.title?.isNotBlank() == true) lan.durationMs else np.durationMs
+
+                if (qTitle.isNotBlank() && qTitle != cachedLrcTitle) {
+                    cachedLrcTitle = qTitle
                     cachedLrcLines = LyricsEngine.fetchSyncedLyrics(
-                        title = np.title,
-                        artist = np.artist,
-                        album = np.album,
-                        durationMs = np.durationMs
+                        title = qTitle,
+                        artist = qArtist,
+                        album = qAlbum,
+                        durationMs = qDur
                     )
-                } else if (!np.isActive) {
+                } else if (qTitle.isBlank()) {
                     cachedLrcTitle = ""
                     cachedLrcLines = emptyList()
                 }
-                demoT += 0.5f
                 delay(500L)
             }
         }
@@ -230,7 +235,7 @@ class VisualizerDreamService : DreamService() {
                 peakLevel = frame.peakLevel,
                 peakDbfs = frame.peakDbfs,
                 snapshot = snap,
-                isLive = true,
+                isLive = liveFrame != null || lanFresh,
                 widthPx = renderW,
                 heightPx = renderH,
                 bgOpacityPercent = 100,
@@ -286,8 +291,13 @@ class VisualizerDreamService : DreamService() {
             if (curTitle.isNotBlank()) {
                 val leftX = pad + shiftX
                 val lrc = cachedLrcLines
+                val mediaPosMs = if (lanFresh && freshLan?.title?.isNotBlank() == true) {
+                    freshLan.positionMs + (nowElapsed - freshLan.receivedElapsedMs).coerceAtLeast(0L)
+                } else {
+                    np.estimatedPositionMs()
+                }
                 val lrcIdx = if (lrc.isNotEmpty()) {
-                    LyricsEngine.findActiveLineIndex(lrc, np.estimatedPositionMs())
+                    LyricsEngine.findActiveLineIndex(lrc, mediaPosMs)
                 } else -1
                 if (lrcIdx in lrc.indices) {
                     val line1 = lrc[lrcIdx].text

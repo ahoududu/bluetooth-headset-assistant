@@ -100,7 +100,12 @@ object AppUpdateHelper {
                     userAgent = "BluetoothHeadsetAssistant-Android/$currentVersionName",
                     readTimeoutMs = 15_000
                 ) { conn ->
-                    val code = conn.responseCode
+                    val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                conn.disconnect()
+                throw t
+            }
                     if (code !in 200..299) {
                         val errMsg = "GitHub API HTTP $code"
                         if (isRetryableHttpCode(code)) {
@@ -451,7 +456,12 @@ object AppUpdateHelper {
             readTimeoutMs = 30_000,
             extraHeaders = extraHeaders
         ) { conn ->
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                conn.disconnect()
+                throw t
+            }
             if (code == HttpURLConnection.HTTP_PARTIAL) {
                 val contentRange = conn.getHeaderField("Content-Range")
                 val parsedRange = parseContentRange(contentRange)
@@ -655,7 +665,12 @@ object AppUpdateHelper {
                 setRequestProperty("User-Agent", userAgent)
                 extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
-            val code = conn.responseCode
+            val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                conn.disconnect()
+                throw t
+            }
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val location = conn.getHeaderField("Location")
                 conn.disconnect()

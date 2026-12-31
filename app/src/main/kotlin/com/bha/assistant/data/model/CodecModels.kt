@@ -71,6 +71,15 @@ data class LeAudioDetailInfo(
 )
 
 /**
+ * Android 14/15+ LE Audio Broadcast (Auracast) 广播音频探测状态。
+ */
+data class AuracastStatusInfo(
+    val isHardwareSupported: Boolean = false,
+    val activeBroadcastCount: Int = 0,
+    val summary: String = "系统未开放或未检测到 Auracast 广播"
+)
+
+/**
  * LDAC / LHDC 信号稳定性与意外降档统计。
  */
 data class CodecStabilityStats(
@@ -207,6 +216,7 @@ data class BluetoothAudioSnapshot(
     val leAudioState: LeAudioState = LeAudioState.UNSUPPORTED,
     val leAudioDeviceName: String? = null,
     val leAudioDetail: LeAudioDetailInfo? = null,
+    val auracastStatus: AuracastStatusInfo? = null,
     val usbDacInfo: UsbDacInfo? = null,
     val currentRssiDbm: Int? = null,
     val rssiHistoryDbm: List<Int> = emptyList(),

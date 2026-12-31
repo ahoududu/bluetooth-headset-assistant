@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
  */
 class BluetoothHeadsetAssistantApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     lateinit var settingsRepository: SettingsRepository
         private set

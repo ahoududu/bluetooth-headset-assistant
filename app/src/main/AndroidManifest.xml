@@ -12,6 +12,10 @@
 
     <!-- Android 12+ 蓝牙设备及 A2DP 状态读写权限 -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
 
     <!-- GitHub Releases 在线检查更新与安装包安装授权、局域网多端同步与遥控 -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -25,6 +29,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -127,7 +132,12 @@
         <service
             android:name=".service.FloatingOverlayService"
             android:enabled="true"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="floating_lyrics_and_spectrum_overlay" />
+        </service>
 
         <receiver
             android:name=".receiver.BootCompletedReceiver"
@@ -159,10 +169,46 @@
             android:exported="false" />
 
         <service
+            android:name=".service.VisualizerWallpaperService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="蓝牙耳机助手 · 实时频谱壁纸"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/visualizer_wallpaper" />
+        </service>
+
+        <service
             android:name=".service.CodecQuickTileService"
             android:exported="true"
             android:icon="@android:drawable/stat_sys_data_bluetooth"
             android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.FloatingOverlayTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_media_play"
+            android:label="@string/qs_tile_overlay_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.AbBypassQuickTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_lock_silent_mode_off"
+            android:label="@string/qs_tile_ab_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

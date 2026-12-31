@@ -186,6 +186,7 @@ import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -221,6 +222,15 @@ fun VisualizerStudioScreen(
     onToggleNowPlayingOverlay: () -> Unit = {},
     onToggleLyricsOverlay: () -> Unit = {},
     onToggleScreensaverClock: () -> Unit = {},
+    onToggleFullscreenCarousel: () -> Unit = {},
+    onCycleCarouselInterval: () -> Unit = {},
+    onToggleTrackSwitchEffect: () -> Unit = {},
+    discoveredLanPeers: List<com.bha.assistant.sync.LanPeerInfo> = emptyList(),
+    lanLocalEndpoint: String? = null,
+    onBuildPresetShareJson: suspend () -> String = { "" },
+    onImportPresetShareJson: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
+    onPushPresetShareToPeer: suspend (String, Int) -> Result<String> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+    onShowMessage: (String) -> Unit = {},
     lanStreamSenderEnabled: Boolean = false,
     lanStreamReceiverEnabled: Boolean = false,
     onToggleCompactMultiColumn: () -> Unit = {},
@@ -307,6 +317,8 @@ fun VisualizerStudioScreen(
     var showAddModuleSheet by remember { mutableStateOf(false) }
     var showPresetCenterSheet by remember { mutableStateOf(false) }
     var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showPresetShareQrDialog by remember { mutableStateOf(false) }
+    var showVideoExportDialog by remember { mutableStateOf(false) }
     var showDesktopSyncDialog by remember { mutableStateOf(false) }
     var showSamplingDialog by remember { mutableStateOf(false) }
     var editingModuleId by remember { mutableStateOf<String?>(null) }
@@ -319,6 +331,45 @@ fun VisualizerStudioScreen(
     val soloModule = if (isFullscreen && soloModuleId != null) {
         workspaceConfig.modules.firstOrNull { it.id == soloModuleId }
     } else null
+
+    // 全屏特效定时幻灯片轮播
+    LaunchedEffect(
+        isFullscreen,
+        workspaceConfig.fullscreenCarouselEnabled,
+        workspaceConfig.fullscreenCarouselIntervalSec,
+        workspaceConfig.modules
+    ) {
+        if (isFullscreen && workspaceConfig.fullscreenCarouselEnabled && workspaceConfig.modules.size > 1) {
+            if (soloModuleId == null) {
+                soloModuleId = workspaceConfig.modules.first().id
+            }
+            val waitMs = (workspaceConfig.fullscreenCarouselIntervalSec.coerceIn(10, 300) * 1000L)
+            while (isActive) {
+                delay(waitMs)
+                val mods = workspaceConfig.modules
+                if (mods.size > 1) {
+                    val curIdx = soloModuleId?.let { id -> mods.indexOfFirst { it.id == id } } ?: -1
+                    soloModuleId = mods[(curIdx + 1).coerceAtLeast(0) % mods.size].id
+                }
+            }
+        }
+    }
+
+    // 切歌自动换效：歌名切换且开启此项时自动跃迁至下一款特效
+    var lastObservedTrackKey by remember { mutableStateOf("") }
+    LaunchedEffect(isFullscreen, workspaceConfig.fullscreenChangeOnTrackSwitch, effectiveNowPlaying.title) {
+        val curKey = "${effectiveNowPlaying.title}|${effectiveNowPlaying.artist}"
+        if (isFullscreen && workspaceConfig.fullscreenChangeOnTrackSwitch && effectiveNowPlaying.title.isNotBlank()) {
+            if (lastObservedTrackKey.isNotBlank() && lastObservedTrackKey != curKey) {
+                val mods = workspaceConfig.modules
+                if (mods.size > 1) {
+                    val curIdx = soloModuleId?.let { id -> mods.indexOfFirst { it.id == id } } ?: -1
+                    soloModuleId = mods[(curIdx + 1).coerceAtLeast(0) % mods.size].id
+                }
+            }
+        }
+        lastObservedTrackKey = curKey
+    }
 
     LaunchedEffect(isFullscreen, soloModule?.id, soloModule?.title, demoPreview) {
         onStudioLiveStateChange(
@@ -1203,6 +1254,44 @@ fun VisualizerStudioScreen(
                                             )
                                         }
                                     )
+                                    FilterChip(
+                                        selected = workspaceConfig.fullscreenCarouselEnabled,
+                                        onClick = onToggleFullscreenCarousel,
+                                        label = {
+                                            Text(
+                                                if (workspaceConfig.fullscreenCarouselEnabled) {
+                                                    "轮播 ${workspaceConfig.fullscreenCarouselIntervalSec}s"
+                                                } else "轮播",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                    if (workspaceConfig.fullscreenCarouselEnabled) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = onCycleCarouselInterval,
+                                            label = { Text("切间隔", maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                    FilterChip(
+                                        selected = workspaceConfig.fullscreenChangeOnTrackSwitch,
+                                        onClick = onToggleTrackSwitchEffect,
+                                        label = {
+                                            Text(
+                                                if (workspaceConfig.fullscreenChangeOnTrackSwitch) "切歌换效开" else "切歌换效",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                    if (workspaceConfig.modules.isNotEmpty()) {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { showVideoExportDialog = true },
+                                            label = { Text("录MP4", maxLines = 1, softWrap = false) }
+                                        )
+                                    }
                                     FilledTonalButton(
                                         onClick = {
                                             soloModuleId = null
@@ -1320,12 +1409,49 @@ fun VisualizerStudioScreen(
                     showPresetCenterSheet = false
                     showSavePresetDialog = true
                 },
+                onOpenShareQr = {
+                    showPresetCenterSheet = false
+                    showPresetShareQrDialog = true
+                },
+                onOpenExportVideo = {
+                    showPresetCenterSheet = false
+                    showVideoExportDialog = true
+                },
                 onOverwriteCustom = { custom ->
                     onSaveCustomPreset(custom.name, custom.description, custom.id)
                 },
                 onDeleteCustom = onDeleteCustomPreset,
                 onClose = { showPresetCenterSheet = false }
             )
+        }
+    }
+
+    if (showPresetShareQrDialog) {
+        PresetShareAndImportDialog(
+            discoveredPeers = discoveredLanPeers,
+            lanLocalEndpoint = lanLocalEndpoint,
+            onBuildShareJson = onBuildPresetShareJson,
+            onImportShareJson = onImportPresetShareJson,
+            onPushToPeer = onPushPresetShareToPeer,
+            onShowMessage = onShowMessage,
+            onDismiss = { showPresetShareQrDialog = false }
+        )
+    }
+
+    if (showVideoExportDialog) {
+        val targetMod = soloModule ?: workspaceConfig.modules.firstOrNull()
+        if (targetMod != null) {
+            VisualizerVideoExportDialog(
+                module = targetMod,
+                snapshot = snapshot,
+                nowPlaying = effectiveNowPlaying,
+                lrcLines = lrcLines,
+                useDemoSignal = demoPreview,
+                onShowMessage = onShowMessage,
+                onDismiss = { showVideoExportDialog = false }
+            )
+        } else {
+            showVideoExportDialog = false
         }
     }
 
@@ -2592,10 +2718,13 @@ private fun PresetCenterSheetContent(
     onApplyCustom: (String) -> Unit,
     onRestoreDraft: () -> Unit,
     onOpenSaveCurrent: () -> Unit,
+    onOpenShareQr: () -> Unit,
+    onOpenExportVideo: () -> Unit,
     onOverwriteCustom: (CustomVisualizerPreset) -> Unit,
     onDeleteCustom: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val ctx = LocalContext.current
     var selectedFilter by rememberSaveable { mutableStateOf(PresetSheetFilter.ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim().lowercase(Locale.ROOT)
@@ -2663,6 +2792,32 @@ private fun PresetCenterSheetContent(
                 Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("保存当前组合")
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenShareQr,
+                enabled = workspaceConfig.modules.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("二维码/局域网秒传组合", maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                onClick = onOpenExportVideo,
+                enabled = workspaceConfig.modules.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("导出纯特效 MP4", maxLines = 1, softWrap = false)
+            }
+            OutlinedButton(
+                onClick = { com.bha.assistant.service.VisualizerWallpaperService.openLiveWallpaperPicker(ctx) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text("设为系统动态壁纸", maxLines = 1, softWrap = false)
             }
         }
 
@@ -3309,7 +3464,10 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
             config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
             config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
-            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD ||
+            config.type == VisualizerWidgetType.CHLADNI_RESONANCE ||
+            config.type == VisualizerWidgetType.SPHERE_LAT_LON_GLOBE ||
+            config.type == VisualizerWidgetType.INK_WASH_DIFFUSION
         ) {
             Text("频段柱数 / 密度（最高 128 段）", style = MaterialTheme.typography.labelMedium)
             FlowRow(
@@ -3360,7 +3518,10 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
             config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
             config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
-            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD ||
+            config.type == VisualizerWidgetType.CHLADNI_RESONANCE ||
+            config.type == VisualizerWidgetType.SPHERE_LAT_LON_GLOBE ||
+            config.type == VisualizerWidgetType.INK_WASH_DIFFUSION
         ) {
             Text("专注频段范围", style = MaterialTheme.typography.labelMedium)
             FlowRow(
@@ -3435,7 +3596,10 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
             config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
             config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
-            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD ||
+            config.type == VisualizerWidgetType.CHLADNI_RESONANCE ||
+            config.type == VisualizerWidgetType.SPHERE_LAT_LON_GLOBE ||
+            config.type == VisualizerWidgetType.INK_WASH_DIFFUSION
         ) {
             Text(
                 text = String.format(Locale.ROOT, "时间阻尼平滑度：%.0f%%（越大越稳）", smoothing * 100f),
@@ -3461,7 +3625,10 @@ private fun EditVisualizerModuleSheetContent(
                 config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
                 config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
                 config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
-                config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+                config.type == VisualizerWidgetType.PLASMA_ARC_FIELD ||
+                config.type == VisualizerWidgetType.CHLADNI_RESONANCE ||
+                config.type == VisualizerWidgetType.SPHERE_LAT_LON_GLOBE ||
+                config.type == VisualizerWidgetType.INK_WASH_DIFFUSION
             ) {
                 Text(
                     text = String.format(
@@ -3476,7 +3643,10 @@ private fun EditVisualizerModuleSheetContent(
                             VisualizerWidgetType.DNA_HELIX_WAVE,
                             VisualizerWidgetType.GALAXY_VORTEX,
                             VisualizerWidgetType.AURORA_CURTAIN,
-                            VisualizerWidgetType.CYBER_LASER_TUNNEL -> "流光动画速率倍率：%.2fx"
+                            VisualizerWidgetType.CYBER_LASER_TUNNEL,
+                            VisualizerWidgetType.CHLADNI_RESONANCE,
+                            VisualizerWidgetType.SPHERE_LAT_LON_GLOBE,
+                            VisualizerWidgetType.INK_WASH_DIFFUSION -> "流光动画速率倍率：%.2fx"
                             else -> "峰值帽下落速度：%.2fx"
                         },
                         peakDecay
@@ -3573,7 +3743,8 @@ private fun EditVisualizerModuleSheetContent(
             config.type == VisualizerWidgetType.MUSIC_FOUNTAIN ||
             config.type == VisualizerWidgetType.BEAT_FIREWORKS ||
             config.type == VisualizerWidgetType.WATER_RIPPLE_POOL ||
-            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD
+            config.type == VisualizerWidgetType.PLASMA_ARC_FIELD ||
+            config.type == VisualizerWidgetType.SPHERE_LAT_LON_GLOBE
         ) {
             Text(
                 text = String.format(Locale.ROOT, "线条 / 光束 / 水柱粗细：%.1f dp", lineWidth),
@@ -4175,4 +4346,234 @@ private fun FullscreenAmbientOverlay(
         }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetShareAndImportDialog(
+    discoveredPeers: List<com.bha.assistant.sync.LanPeerInfo>,
+    lanLocalEndpoint: String?,
+    onBuildShareJson: suspend () -> String,
+    onImportShareJson: suspend (String) -> Result<String>,
+    onPushToPeer: suspend (String, Int) -> Result<String>,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var shareJson by remember { mutableStateOf("") }
+    var importInput by remember { mutableStateOf("") }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        shareJson = onBuildShareJson()
+    }
+
+    val qrTarget = remember(lanLocalEndpoint, shareJson) {
+        when {
+            !lanLocalEndpoint.isNullOrBlank() -> "http://$lanLocalEndpoint/api/preset/share/latest"
+            shareJson.isNotBlank() && com.bha.assistant.util.QrCodeGenerator.canEncode(shareJson) -> shareJson
+            else -> null
+        }
+    }
+    val qrBmp = remember(qrTarget) {
+        qrTarget?.let { txt ->
+            runCatching { com.bha.assistant.util.QrCodeGenerator.renderBitmap(txt, sizePx = 360) }.getOrNull()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("分享 / 导入频谱与 PEQ 组合") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (qrBmp != null && qrTarget != null) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = qrBmp.asImageBitmap(),
+                            contentDescription = "Preset Share QR",
+                            modifier = Modifier.size(190.dp)
+                        )
+                    }
+                    if (!lanLocalEndpoint.isNullOrBlank()) {
+                        Text(
+                            "局域网秒拉链接（<78 字节标准 QR）：$qrTarget",
+                            style = MonoMetricStyle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    Text(
+                        "完整组合 JSON 为 ${shareJson.length} 字符（超单块二维码容量）；请在设置开启局域网接收即可生成短链接二维码，或直接使用下方一键复制 / 局域网秒传。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    "本组合编码文本 (${shareJson.length} 字符，含模块排版与当前 PEQ/Crossfeed)：",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = shareJson.isNotBlank(),
+                        onClick = {
+                            val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("bha_preset_share", shareJson))
+                            statusText = "已复制组合分享文本"
+                            onShowMessage("已复制组合分享文本")
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("复制分享码")
+                    }
+                }
+
+                if (discoveredPeers.isNotEmpty()) {
+                    Text("局域网一键秒传到另一台设备", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        discoveredPeers.forEach { peer ->
+                            FilledTonalButton(onClick = {
+                                scope.launch {
+                                    onPushToPeer(peer.host, peer.port)
+                                        .onSuccess { msg -> statusText = msg; onShowMessage(msg) }
+                                        .onFailure { err -> statusText = "推送失败：${err.localizedMessage}" }
+                                }
+                            }) {
+                                Text("秒传至 ${peer.deviceName}")
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+                Text("粘贴接收别人的组合分享文本或局域网链接", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = importInput,
+                    onValueChange = { importInput = it },
+                    placeholder = { Text("粘贴 http://.../api/preset/share/latest 或 JSON 文本") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = importInput.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onImportShareJson(importInput)
+                                .onSuccess { msg -> statusText = msg; onShowMessage(msg); onDismiss() }
+                                .onFailure { err -> statusText = "导入失败：${err.localizedMessage}" }
+                        }
+                    }
+                ) {
+                    Text("导入并立即应用")
+                }
+
+                statusText?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VisualizerVideoExportDialog(
+    module: VisualizerModuleConfig,
+    snapshot: BluetoothAudioSnapshot,
+    nowPlaying: NowPlayingState,
+    lrcLines: List<LrcLine>,
+    useDemoSignal: Boolean,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var durationSec by remember { mutableIntStateOf(8) }
+    var exporting by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var resultText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!exporting) onDismiss() },
+        title = { Text("导出无弹窗纯特效 MP4 短视频") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "将「${module.title}」按 H.264 1280×720 离屏渲染为纯视频（自动叠显当前歌名与 LRC 歌词，无需整机录屏权限，保存至 Movies/BluetoothHeadsetAssistant）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text("片段时长", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(5, 8, 12, 15).forEach { sec ->
+                        FilterChip(
+                            selected = durationSec == sec,
+                            enabled = !exporting,
+                            onClick = { durationSec = sec },
+                            label = { Text("${sec} 秒") }
+                        )
+                    }
+                }
+                if (exporting) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "渲染编码中：${(progress * 100).roundToInt()}%",
+                        style = MonoMetricStyle,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                resultText?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !exporting,
+                onClick = {
+                    exporting = true
+                    progress = 0f
+                    resultText = null
+                    scope.launch {
+                        com.bha.assistant.audio.VisualizerVideoExporter.exportMp4Clip(
+                            context = ctx,
+                            module = module,
+                            snapshot = snapshot,
+                            nowPlaying = nowPlaying,
+                            lrcLines = lrcLines,
+                            useDemoSignal = useDemoSignal,
+                            durationSec = durationSec,
+                            onProgress = { p -> progress = p }
+                        ).onSuccess { res ->
+                            val kb = res.bytesSize / 1024L
+                            resultText = "已保存至系统相册：${res.displayName} (${res.durationSec}s · ${kb} KB)"
+                            onShowMessage("已导出 MP4：${res.displayName}")
+                        }.onFailure { err ->
+                            resultText = "导出失败：${err.localizedMessage ?: "未知错误"}"
+                        }
+                        exporting = false
+                    }
+                }
+            ) {
+                Text(if (exporting) "正在渲染…" else "开始渲染导出")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !exporting, onClick = onDismiss) { Text("关闭") }
+        }
+    )
 }

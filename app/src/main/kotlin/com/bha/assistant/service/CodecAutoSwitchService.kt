@@ -131,6 +131,10 @@ class CodecAutoSwitchService : LifecycleService() {
                 }
                 if (tick % 4 == 0) {
                     repo.evaluateSmartContextScenes(settings)
+                    repo.recordPeriodicListeningMetrics(
+                        isMusicActive = audioManager?.isMusicActive == true,
+                        elapsedSec = 6.0f
+                    )
                 }
 
                 if (isScreenOn &&

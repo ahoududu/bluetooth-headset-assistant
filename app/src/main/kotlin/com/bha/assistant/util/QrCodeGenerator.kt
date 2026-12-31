@@ -44,13 +44,19 @@ object QrCodeGenerator {
     private fun gfMul(a: Int, b: Int): Int =
         if (a == 0 || b == 0) 0 else GF_EXP[GF_LOG[a] + GF_LOG[b]]
 
+    const val MAX_BYTE_LENGTH = 78
+
+    fun canEncode(text: String): Boolean =
+        text.toByteArray(Charsets.UTF_8).size <= MAX_BYTE_LENGTH
+
     fun encodeMatrix(text: String): Array<BooleanArray> {
         val bytes = text.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_BYTE_LENGTH) {
+            "二维码容量超限（${bytes.size} > $MAX_BYTE_LENGTH 字节）"
+        }
         val spec = VERSION_SPECS.firstOrNull { bytes.size + 2 <= it.dataCodewords }
             ?: VERSION_SPECS.last()
-        val payloadBytes = if (bytes.size + 2 > spec.dataCodewords) {
-            bytes.copyOf(spec.dataCodewords - 2)
-        } else bytes
+        val payloadBytes = bytes
 
         val bitBuf = ArrayList<Int>(spec.dataCodewords * 8)
         fun pushBits(value: Int, width: Int) {
@@ -258,8 +264,8 @@ object QrCodeGenerator {
         setFmtBit(mod, 7, 8, ((bits ushr 8) and 1) == 1)
         for (i in 9..14) setFmtBit(mod, 14 - i, 8, ((bits ushr i) and 1) == 1)
 
-        for (i in 0..7) setFmtBit(mod, n - 1 - i, 8, ((bits ushr i) and 1) == 1)
-        for (i in 8..14) setFmtBit(mod, 8, n - 15 + i, ((bits ushr i) and 1) == 1)
+        for (i in 0..6) setFmtBit(mod, n - 1 - i, 8, ((bits ushr i) and 1) == 1)
+        for (i in 7..14) setFmtBit(mod, 8, n - 15 + i, ((bits ushr i) and 1) == 1)
         mod[n - 8][8] = true
     }
 

@@ -17,12 +17,14 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,8 +34,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -378,9 +383,15 @@ private fun BluetoothHeadsetAssistantRoot(
     var startupUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
     var pendingShortcutPreset by remember { mutableStateOf<CodecQuickPreset?>(null) }
+    var showUiScaleDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val baseDensity = LocalDensity.current
+    val uiScale = com.bha.assistant.data.model.GlobalSettings.normalizeUiScale(settings.uiScale)
+    val scaledDensity = remember(baseDensity, uiScale) {
+        Density(density = baseDensity.density * uiScale, fontScale = baseDensity.fontScale)
+    }
 
     val lanServerRunning by viewModel.lanServerRunning.collectAsStateWithLifecycle()
     val lanLocalEndpoint by viewModel.lanLocalEndpoint.collectAsStateWithLifecycle()
@@ -499,12 +510,39 @@ private fun BluetoothHeadsetAssistantRoot(
         }
     }
 
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    if (showUiScaleDialog) {
+        AlertDialog(
+            onDismissRequest = { showUiScaleDialog = false },
+            title = { Text("界面缩放与信息密度") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    com.bha.assistant.ui.UiScaleControlContent(
+                        uiScale = settings.uiScale,
+                        onUpdateUiScale = { viewModel.updateUiScale(it) }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showUiScaleDialog = false }) {
+                    Text("完成")
+                }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             if (!(currentTab == MainTab.VISUALIZER && isVisualizerFullscreen)) {
                 TopAppBar(
                     title = { Text(stringResource(R.string.app_name)) },
                     actions = {
+                        IconButton(onClick = { showUiScaleDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.AspectRatio,
+                                contentDescription = "调整界面缩放比例"
+                            )
+                        }
                         IconButton(onClick = { viewModel.refreshNow() }) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -671,6 +709,23 @@ private fun BluetoothHeadsetAssistantRoot(
                     onToggleNowPlayingOverlay = { viewModel.toggleNowPlayingOverlay() },
                     onToggleLyricsOverlay = { viewModel.toggleLyricsOverlay() },
                     onToggleScreensaverClock = { viewModel.toggleScreensaverClock() },
+                    onToggleFullscreenCarousel = { viewModel.toggleFullscreenCarousel() },
+                    onCycleCarouselInterval = {
+                        val nextSec = when (visualizerConfig.fullscreenCarouselIntervalSec) {
+                            15 -> 30
+                            30 -> 60
+                            60 -> 120
+                            else -> 15
+                        }
+                        viewModel.toggleFullscreenCarousel(enabled = true, intervalSec = nextSec)
+                    },
+                    onToggleTrackSwitchEffect = { viewModel.toggleFullscreenChangeOnTrackSwitch() },
+                    discoveredLanPeers = discoveredLanPeers,
+                    lanLocalEndpoint = lanLocalEndpoint,
+                    onBuildPresetShareJson = { viewModel.buildPresetShareJson() },
+                    onImportPresetShareJson = { viewModel.importPresetShareJson(it) },
+                    onPushPresetShareToPeer = { host, port -> viewModel.pushCurrentPresetShareToPeer(host, port) },
+                    onShowMessage = { showQuickSnackbar(it) },
                     lanStreamSenderEnabled = settings.lanStreamSenderEnabled,
                     lanStreamReceiverEnabled = settings.lanStreamReceiverEnabled,
                     onToggleCompactMultiColumn = { viewModel.toggleCompactMultiColumn() },
@@ -811,6 +866,10 @@ private fun BluetoothHeadsetAssistantRoot(
                         onUpdateVisualizerRefresh = { desktopMode, studioMode, desktopMinimal, desktopOpacity ->
                             viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode, desktopMinimal, desktopOpacity)
                         },
+                        onUpdateWallpaperConfig = { style, palette, dim ->
+                            viewModel.updateWallpaperConfig(style, palette, dim)
+                        },
+                        onResetHearingDoseToday = { viewModel.resetHearingDoseToday() },
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                         onOpenUsageAccessSettings = onOpenUsageAccessSettings,
@@ -821,5 +880,6 @@ private fun BluetoothHeadsetAssistantRoot(
                 }
             }
         }
+    }
     }
 }

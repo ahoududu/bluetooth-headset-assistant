@@ -51,16 +51,21 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             val styles = WidgetVisualizerStyle.entries
                             if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
                                 var nextStyle = WidgetVisualizerStyle.SPECTRUM_PEAK
+                                var nextIdx = 0
                                 val updatedCfg = app.settingsRepository.updateVisualizerConfig { cur ->
                                     val baseInst = cur.visualizerInstanceOrDefault(widgetId)
-                                    val nextIdx = (styles.indexOf(baseInst.style) + 1) % styles.size
+                                    nextIdx = (styles.indexOf(baseInst.style) + 1) % styles.size
                                     nextStyle = styles[nextIdx]
                                     val nextInst = baseInst.copy(style = nextStyle)
                                     cur.copy(
                                         widgetVisualizerInstances = cur.widgetVisualizerInstances + (widgetId.toString() to nextInst)
                                     )
                                 }
-                                Toast.makeText(context, "样式：${nextStyle.label}", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "样式 (${nextIdx + 1}/${styles.size})：${nextStyle.label}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                                 AudioVisualizerWidgetProvider.extendPureHudIfExpanded(context, widgetId)
                                 AudioVisualizerWidgetProvider.refreshSingleWidget(context, widgetId, updatedCfg)
                             } else {

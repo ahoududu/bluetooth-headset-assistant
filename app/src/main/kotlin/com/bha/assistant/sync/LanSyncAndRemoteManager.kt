@@ -69,6 +69,8 @@ class LanSyncAndRemoteManager(
     private val exportFullConfig: suspend () -> String,
     private val importFullConfig: suspend (String) -> Result<String>,
     private val onRemoteAutoEq: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
+    private val exportPresetShare: suspend () -> String = { "" },
+    private val onRemotePresetShare: suspend (String) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     private val onRemoteCommand: suspend (LanRemoteCommand) -> LanCommandResult
 ) {
     companion object {
@@ -91,6 +93,11 @@ class LanSyncAndRemoteManager(
         const val CMD_TOGGLE_AB = "TOGGLE_AB"
         const val CMD_VOL_UP = "VOL_UP"
         const val CMD_VOL_DOWN = "VOL_DOWN"
+        const val CMD_MEDIA_PREV = "MEDIA_PREV"
+        const val CMD_MEDIA_PLAY_PAUSE = "MEDIA_PLAY_PAUSE"
+        const val CMD_MEDIA_NEXT = "MEDIA_NEXT"
+        const val CMD_TOGGLE_CAROUSEL = "TOGGLE_CAROUSEL"
+        const val CMD_APPLY_PRESET = "APPLY_PRESET"
 
         internal fun resolveLocalLanIp(): String {
             return runCatching {
@@ -124,6 +131,8 @@ class LanSyncAndRemoteManager(
     private var discListener: NsdManager.DiscoveryListener? = null
     private var registeredServiceName: String? = null
     private val discoveredMap = ConcurrentHashMap<String, LanPeerInfo>()
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    private var isResolvingNsd = false
 
     private val _isServerRunning = MutableStateFlow(false)
     val isServerRunning: StateFlow<Boolean> = _isServerRunning.asStateFlow()
@@ -255,16 +264,38 @@ class LanSyncAndRemoteManager(
     }
 
     private fun resolvePeerService(service: NsdServiceInfo) {
-        val mgr = nsdManager ?: return
+        synchronized(resolveQueue) {
+            resolveQueue.addLast(service)
+            if (!isResolvingNsd) {
+                drainNextResolveLocked()
+            }
+        }
+    }
+
+    private fun drainNextResolveLocked() {
+        val mgr = nsdManager ?: run {
+            resolveQueue.clear()
+            isResolvingNsd = false
+            return
+        }
+        val next = resolveQueue.removeFirstOrNull() ?: run {
+            isResolvingNsd = false
+            return
+        }
+        isResolvingNsd = true
         @Suppress("DEPRECATION")
-        runCatching {
-            mgr.resolveService(service, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+        val ok = runCatching {
+            mgr.resolveService(next, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    synchronized(resolveQueue) { drainNextResolveLocked() }
+                }
+
                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                     @Suppress("DEPRECATION")
-                    val host = serviceInfo.host?.hostAddress ?: return
+                    val host = serviceInfo.host?.hostAddress
                     val port = serviceInfo.port
-                    if (port <= 0) return
+                    synchronized(resolveQueue) { drainNextResolveLocked() }
+                    if (host.isNullOrBlank() || port <= 0) return
                     scope.launch {
                         val queried = queryPeerInfo(host, port).getOrNull()
                         val peer = queried?.copy(host = host, port = port) ?: LanPeerInfo(
@@ -279,6 +310,9 @@ class LanSyncAndRemoteManager(
                     }
                 }
             })
+        }.isSuccess
+        if (!ok) {
+            drainNextResolveLocked()
         }
     }
 
@@ -331,12 +365,55 @@ class LanSyncAndRemoteManager(
             try {
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
-                val resp = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) throw IOException("HTTP $code: $resp")
                 "已推送本机配置到 $host:$port（$resp）"
             } finally {
                 conn.disconnect()
             }
+        }
+    }
+
+    suspend fun pushPresetShareToPeer(host: String, port: Int, shareJson: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL("http://$host:$port/api/preset/share").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 8_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            try {
+                conn.outputStream.use { it.write(shareJson.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) throw IOException("HTTP $code: $resp")
+                "已秒传到 $host:$port（$resp）"
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun pullPresetShareFromUrl(urlStr: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL(urlStr.trim()).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 8_000
+                requestMethod = "GET"
+            }
+            val raw = try {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) throw IOException("HTTP $code: $txt")
+                txt
+            } finally {
+                conn.disconnect()
+            }
+            onRemotePresetShare(raw).getOrThrow()
         }
     }
 
@@ -357,8 +434,9 @@ class LanSyncAndRemoteManager(
             try {
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
-                val resp = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                if (code !in 200..299) throw IOException("HTTP $code")
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val resp = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) throw IOException("HTTP $code: $resp")
                 json.decodeFromString<LanCommandResult>(resp)
             } finally {
                 conn.disconnect()
@@ -391,6 +469,19 @@ class LanSyncAndRemoteManager(
                 val reqLine = lines.firstOrNull().orEmpty().split(' ')
                 val method = reqLine.getOrNull(0).orEmpty()
                 val path = reqLine.getOrNull(1).orEmpty().substringBefore('?')
+                val hostHeader = lines.drop(1)
+                    .firstOrNull { it.startsWith("Host:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.trim()
+                    .orEmpty()
+                val originHeader = lines.drop(1)
+                    .firstOrNull { it.startsWith("Origin:", ignoreCase = true) }
+                    ?.substringAfter(':')
+                    ?.trim()
+                val originOk = originHeader == null || run {
+                    val originHost = runCatching { URL(originHeader).let { if (it.port > 0) "${it.host}:${it.port}" else it.host } }.getOrNull()
+                    originHost != null && (originHost == hostHeader || originHost.substringBefore(':') == resolveLocalLanIp() || originHost.startsWith("127.0.0.1") || originHost.startsWith("localhost"))
+                }
                 val contentLength = lines.drop(1)
                     .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
                     ?.substringAfter(':')
@@ -408,6 +499,9 @@ class LanSyncAndRemoteManager(
                 val bodyText = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
 
                 val (statusLine, contentType, respBody) = when {
+                    method == "POST" && !originOk -> {
+                        Triple("403 Forbidden", "text/plain; charset=utf-8", "Cross-origin request rejected")
+                    }
                     method == "GET" && (path == "/" || path == "/index.html") -> {
                         val info = statusProvider()
                         Triple(
@@ -423,6 +517,14 @@ class LanSyncAndRemoteManager(
                     }
                     method == "GET" && path == "/api/sync/export" -> {
                         Triple("200 OK", "application/json; charset=utf-8", exportFullConfig())
+                    }
+                    method == "GET" && path == "/api/preset/share/latest" -> {
+                        val share = exportPresetShare()
+                        if (share.isNotBlank()) {
+                            Triple("200 OK", "application/json; charset=utf-8", share)
+                        } else {
+                            Triple("404 Not Found", "text/plain; charset=utf-8", "暂无可分享组合")
+                        }
                     }
                     method == "POST" && path == "/api/sync/import" -> {
                         val res = importFullConfig(bodyText)
@@ -442,6 +544,16 @@ class LanSyncAndRemoteManager(
                             Triple("200 OK", "text/plain; charset=utf-8", msg)
                         } else {
                             Triple("400 Bad Request", "text/plain; charset=utf-8", res.exceptionOrNull()?.localizedMessage ?: "AutoEQ 解析失败")
+                        }
+                    }
+                    method == "POST" && path == "/api/preset/share" -> {
+                        val res = onRemotePresetShare(bodyText)
+                        if (res.isSuccess) {
+                            val msg = res.getOrDefault("已接收并应用分享组合")
+                            _syncEvents.tryEmit(msg)
+                            Triple("200 OK", "text/plain; charset=utf-8", msg)
+                        } else {
+                            Triple("400 Bad Request", "text/plain; charset=utf-8", res.exceptionOrNull()?.localizedMessage ?: "组合解析失败")
                         }
                     }
                     method == "POST" && path == "/api/remote/command" -> {

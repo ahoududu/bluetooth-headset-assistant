@@ -3,6 +3,9 @@
     <string name="service_channel_name">蓝牙耳机助手后台服务</string>
     <string name="service_alert_channel_name">服务恢复提醒</string>
     <string name="qs_tile_label">蓝牙编码助手</string>
+    <string name="qs_tile_overlay_label">悬浮歌词频谱</string>
+    <string name="qs_tile_ab_label">A/B 原声盲听</string>
+    <string name="wallpaper_desc">60 FPS 实时音频频谱、音乐喷泉与 AGSL 极光动态壁纸</string>
 
     <string name="widget_headset_status_name">耳机状态（全尺寸自适应）</string>
     <string name="widget_headset_status_desc">自适应 2×1 / 4×1 / 4×2 / 4×3+ 桌面大小，展示电量、编码、采样/档位/音量及常用预设快切</string>

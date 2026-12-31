@@ -540,7 +540,16 @@ private fun RuleCard(
                 rule.targetVolumePercent?.let { add("音量 $it%") }
                 if (rule.twoStepSwitch) add("两步切换")
                 rule.eqPreset?.let { add("EQ: ${it.label}") }
+                if (!rule.peqProfileId.isNullOrBlank()) add("绑定PEQ")
+                if (rule.crossfeedEnabled == true) add("音箱声场")
                 if (rule.loudnessEnabled == true) add("响度增强")
+                if (rule.autoStartFloatingOverlay != null) {
+                    add(if (rule.autoStartFloatingOverlay) "开悬浮歌词" else "关悬浮歌词")
+                }
+                rule.targetVisualizerPresetKey?.let { key ->
+                    val name = com.bha.assistant.data.model.VisualizerPresets.specByKey(key)?.name ?: key
+                    add("工作台: $name")
+                }
             }.joinToString("  |  ")
             Text(
                 text = extras,
@@ -674,6 +683,9 @@ private fun EditAutoRuleDialog(
     var twoStep by remember { mutableStateOf(rule.twoStepSwitch) }
     var selectedEqPreset by remember { mutableStateOf(rule.eqPreset) }
     var loudnessMode by remember { mutableStateOf(rule.loudnessEnabled) }
+    var crossfeedMode by remember { mutableStateOf(rule.crossfeedEnabled) }
+    var overlayMode by remember { mutableStateOf(rule.autoStartFloatingOverlay) }
+    var selectedPresetKey by remember { mutableStateOf(rule.targetVisualizerPresetKey) }
 
     val cap = if (isSameConnectedDevice) {
         snapshot.deviceSupportedCodecs.firstOrNull { it.codecType == selectedCodecType }
@@ -876,6 +888,44 @@ private fun EditAutoRuleDialog(
                         )
                     }
                 }
+
+                Text("Headphone Crossfeed（自然音箱声场）", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "保持全局", true to "连接即开", false to "强制关闭").forEach { (state, label) ->
+                        FilterChip(
+                            selected = crossfeedMode == state,
+                            onClick = { crossfeedMode = state },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Text("联动悬浮歌词频谱胶囊", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "不改动", true to "连上开启", false to "连上关闭").forEach { (state, label) ->
+                        FilterChip(
+                            selected = overlayMode == state,
+                            onClick = { overlayMode = state },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Text("联动工作台频谱预置", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedPresetKey == null,
+                        onClick = { selectedPresetKey = null },
+                        label = { Text("保持当前工作台") }
+                    )
+                    com.bha.assistant.data.model.VisualizerPresets.ALL_PRESETS.take(8).forEach { spec ->
+                        FilterChip(
+                            selected = selectedPresetKey == spec.key,
+                            onClick = { selectedPresetKey = spec.key },
+                            label = { Text(spec.name) }
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -900,7 +950,10 @@ private fun EditAutoRuleDialog(
                             targetVolumePercent = if (controlVolume) volumePercent.roundToInt() else null,
                             twoStepSwitch = twoStep,
                             eqPreset = selectedEqPreset,
-                            loudnessEnabled = loudnessMode
+                            loudnessEnabled = loudnessMode,
+                            crossfeedEnabled = crossfeedMode,
+                            autoStartFloatingOverlay = overlayMode,
+                            targetVisualizerPresetKey = selectedPresetKey
                         )
                     )
                 }

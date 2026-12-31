@@ -5,13 +5,29 @@ package com.bha.assistant.sync
  */
 object WebRemoteHtmlBuilder {
 
-    fun buildHtml(deviceName: String, appVersion: String): String = """
+    private fun escapeHtml(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    fun buildHtml(deviceName: String, appVersion: String): String {
+        val safeName = escapeHtml(deviceName)
+        val safeVersion = escapeHtml(appVersion)
+        return """
 <!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
-<title>蓝牙耳机助手 · Web 遥控台 ($deviceName)</title>
+<title>蓝牙耳机助手 · Web 遥控台 ($safeName)</title>
 <style>
   :root { color-scheme: dark; --bg:#070b12; --card:#101826; --pill:#1b2638; --accent:#38bdf8; --accent2:#22c55e; --text:#f1f5f9; --muted:#94a3b8; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:16px; }
@@ -34,8 +50,8 @@ object WebRemoteHtmlBuilder {
 <div class="wrap">
   <div class="card">
     <div class="h1">
-      <span>🎧 $deviceName</span>
-      <span class="badge" id="ver">v$appVersion</span>
+      <span>🎧 $safeName</span>
+      <span class="badge" id="ver">v$safeVersion</span>
     </div>
     <div class="sub" id="status">正在连接设备实时状态…</div>
   </div>
@@ -52,6 +68,20 @@ object WebRemoteHtmlBuilder {
       <button onclick="sendCmd('TOGGLE_NOW_PLAYING')">♪ 歌名进度</button>
       <button onclick="sendCmd('TOGGLE_MINIMAL')">✨ 简洁模式</button>
       <button onclick="sendCmd('TOGGLE_DEMO')">〰 演示信号</button>
+      <button class="primary" onclick="sendCmd('TOGGLE_CAROUSEL')">🔄 幻灯轮播</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <p class="title">播放器切歌与工作台预置快切</p>
+    <div class="grid">
+      <button class="ok" onclick="sendCmd('MEDIA_PREV')">⏮ 上一首</button>
+      <button class="ok" onclick="sendCmd('MEDIA_PLAY_PAUSE')">⏯ 播放/暂停</button>
+      <button class="ok" onclick="sendCmd('MEDIA_NEXT')">⏭ 下一首</button>
+      <button onclick="sendCmd('APPLY_PRESET','rainbow_showcase')">🌈 彩虹特效</button>
+      <button onclick="sendCmd('APPLY_PRESET','fountain_fireworks')">⛲ 音乐喷泉</button>
+      <button onclick="sendCmd('APPLY_PRESET','chladni_ink_art')">❄ 克拉尼水墨</button>
+      <button onclick="sendCmd('APPLY_PRESET','agsl_liquid_art')">💠 AGSL 极光</button>
     </div>
   </div>
 
@@ -89,13 +119,13 @@ async function refreshInfo(){
       (j.isFullscreen ? '（全屏中）' : '');
   }catch(e){}
 }
-async function sendCmd(action){
+async function sendCmd(action, arg=''){
   const el = document.getElementById('msg');
   try{
     const r = await fetch('/api/remote/command', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action, arg:''})
+      body: JSON.stringify({action, arg})
     });
     const j = await r.json();
     el.textContent = (j.ok ? '✓ ' : '✗ ') + (j.message || action);
@@ -121,4 +151,5 @@ setInterval(refreshInfo, 2500);
 </body>
 </html>
 """.trimIndent()
+    }
 }

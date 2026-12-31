@@ -33,6 +33,7 @@ import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.HfpCallState
 import com.bha.assistant.data.model.LastDisconnectRecord
 import com.bha.assistant.data.model.LeAudioState
+import com.bha.assistant.data.model.TriBatteryInfo
 import com.bha.assistant.data.model.UsbDacInfo
 import com.bha.assistant.data.store.SettingsRepository
 import com.bha.assistant.service.SmartScenePolicy
@@ -120,6 +121,10 @@ class BluetoothCodecRepository(
     private var preNightEqEnabled: Boolean = false
     private var preNightPreset: com.bha.assistant.data.model.EqPreset = com.bha.assistant.data.model.EqPreset.FLAT
     private var preNightDynMode: com.bha.assistant.data.model.DynamicContourMode = com.bha.assistant.data.model.DynamicContourMode.OFF
+    private val bleTriBatteryCache = HashMap<String, TriBatteryInfo>()
+    private var lastBleTriScanAtMs: Long = 0L
+    private var lastMinuteHistoryAtMs: Long = 0L
+    private var lastRecordedDowngrades: Int = 0
 
     private val auditLogs = ArrayDeque<CodecAuditRecord>()
     private val historyEvents = ArrayDeque<String>()
@@ -1329,8 +1334,8 @@ class BluetoothCodecRepository(
         if (safeVolume != null) {
             setMediaVolumeSmoothly(safeVolume)
         }
-        // 若规则绑定了默认 EQ、PEQ 或响度开关，随规则一并下发并生效
-        if (rule.eqPreset != null || rule.loudnessEnabled != null || rule.peqProfileId != null) {
+        // 若规则绑定了默认 EQ、PEQ、Crossfeed 或响度开关，随规则一并下发并生效
+        if (rule.eqPreset != null || rule.loudnessEnabled != null || rule.peqProfileId != null || rule.crossfeedEnabled != null) {
             scope.launch(Dispatchers.IO) {
                 val updatedFx = settingsRepository.updateAudioFxSettings { cur ->
                     val nextEq = rule.eqPreset ?: cur.eqPreset
@@ -1340,6 +1345,7 @@ class BluetoothCodecRepository(
                         loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
                         peqEnabled = if (rule.peqProfileId != null) true else cur.peqEnabled,
                         activePeqProfileId = rule.peqProfileId ?: cur.activePeqProfileId,
+                        crossfeedEnabled = rule.crossfeedEnabled ?: cur.crossfeedEnabled,
                         abBypassPreview = false,
                         activeSavedProfileId = null
                     )
@@ -1347,6 +1353,29 @@ class BluetoothCodecRepository(
                 audioFxManager?.applySettings(updatedFx)
                 scope.launch(Dispatchers.Main.immediate) {
                     syncAudioFxAndSpatializerState()
+                }
+            }
+        }
+        if (!rule.targetVisualizerPresetKey.isNullOrBlank()) {
+            val targetKey = rule.targetVisualizerPresetKey
+            scope.launch(Dispatchers.IO) {
+                settingsRepository.updateVisualizerConfig { cur ->
+                    com.bha.assistant.data.model.VisualizerPresets.applyByKey(cur, targetKey)
+                }
+            }
+        }
+        if (rule.autoStartFloatingOverlay != null) {
+            val wantOverlay = rule.autoStartFloatingOverlay
+            scope.launch(Dispatchers.IO) {
+                settingsRepository.updateGlobalSettings { cur ->
+                    cur.copy(floatingOverlayEnabled = wantOverlay)
+                }
+                scope.launch(Dispatchers.Main.immediate) {
+                    if (wantOverlay && com.bha.assistant.service.FloatingOverlayService.canDrawOverlays(context)) {
+                        com.bha.assistant.service.FloatingOverlayService.start(context)
+                    } else if (!wantOverlay) {
+                        com.bha.assistant.service.FloatingOverlayService.stop(context)
+                    }
                 }
             }
         }
@@ -1678,6 +1707,7 @@ class BluetoothCodecRepository(
             spatializerStatus = updatedSpatial,
             audioFxEngineName = updatedFx,
             usbDacInfo = probeConnectedUsbDac(),
+            auracastStatus = BleAdvertisementBatteryParser.probeAuracastStatus(bluetoothAdapter),
             stabilityStats = stabilityStats,
             negotiationAuditLogs = auditLogs.toList(),
             connectionHistory = historyEvents.toList(),
@@ -1721,7 +1751,12 @@ class BluetoothCodecRepository(
 
     @SuppressLint("MissingPermission")
     private fun buildDeviceSummary(device: BluetoothDevice): BluetoothDeviceSummary {
-        val tri = BluetoothReflection.getTriBatteryInfo(device)
+        val rawTri = BluetoothReflection.getTriBatteryInfo(device)
+        val macKey = (device.address ?: "").uppercase(Locale.ROOT)
+        val tri = if (rawTri.hasTriDetail) rawTri else bleTriBatteryCache[macKey] ?: rawTri
+        if (!rawTri.hasTriDetail && macKey.isNotBlank()) {
+            triggerBleTriBatteryFallback(device, macKey)
+        }
         val mainBat = BluetoothReflection.getBatteryLevel(device).takeIf { it in 0..100 }
             ?: tri.mainPercent
             ?: -1
@@ -1734,6 +1769,93 @@ class BluetoothCodecRepository(
             isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(true),
             triBattery = tri
         )
+    }
+
+    private fun triggerBleTriBatteryFallback(device: BluetoothDevice, macKey: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBleTriScanAtMs < 120_000L) return
+        lastBleTriScanAtMs = now
+        scope.launch(Dispatchers.IO) {
+            val scanned = BleAdvertisementBatteryParser.scanNearbyForTriBattery(context, bluetoothAdapter, macKey)
+            if (scanned != null && scanned.hasTriDetail) {
+                bleTriBatteryCache[macKey] = scanned
+                val cur = _snapshot.value
+                val curDev = cur.device
+                if (curDev != null && curDev.address.equals(macKey, ignoreCase = true)) {
+                    withContext(Dispatchers.Main.immediate) {
+                        _snapshot.value = _snapshot.value.copy(
+                            device = curDev.copy(triBattery = scanned),
+                            lastUpdatedAtMs = System.currentTimeMillis()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * 累计日常 85dB 听力健康暴露剂量，并按分钟写入分耳机 30 天连接质量历史档案。
+     */
+    fun recordPeriodicListeningMetrics(isMusicActive: Boolean, elapsedSec: Float) {
+        val snap = _snapshot.value
+        val dev = snap.device ?: return
+        if (snap.connectionState != ConnectionState.CONNECTED) return
+        val now = System.currentTimeMillis()
+        val addMinute = if (now - lastMinuteHistoryAtMs >= 60_000L) {
+            lastMinuteHistoryAtMs = now
+            1
+        } else 0
+        val downgradeDelta = (snap.stabilityStats.unexpectedDowngradeCount - lastRecordedDowngrades).coerceAtLeast(0)
+        if (downgradeDelta > 0) {
+            lastRecordedDowngrades = snap.stabilityStats.unexpectedDowngradeCount
+        }
+        if (!isMusicActive && addMinute == 0 && downgradeDelta == 0) return
+
+        scope.launch(Dispatchers.IO) {
+            var warningMsg: String? = null
+            settingsRepository.updateGlobalSettings { cur ->
+                val nextDose = if (isMusicActive) {
+                    var d = com.bha.assistant.service.HearingDoseAndProfileTracker.accumulateHearingDose(
+                        existing = cur.dailyHearingDose,
+                        volumePercent = dev.mediaVolumePercent,
+                        elapsedSeconds = elapsedSec,
+                        nowMs = now
+                    )
+                    if (cur.soundDoseReminderEnabled && d.cumulativeDosePercent >= 95f &&
+                        now - d.lastWarningShownAtMs >= 3600_000L
+                    ) {
+                        d = d.copy(lastWarningShownAtMs = now)
+                        warningMsg = "今日高音量累计暴露已达 ${d.cumulativeDosePercent.toInt()}%，建议调低音量或休息片刻"
+                    }
+                    d
+                } else {
+                    cur.dailyHearingDose
+                }
+
+                val nextHistories = if (addMinute > 0 || downgradeDelta > 0) {
+                    com.bha.assistant.service.HearingDoseAndProfileTracker.recordDeviceQualitySample(
+                        existingList = cur.deviceQualityHistories,
+                        mac = dev.address,
+                        deviceName = dev.name,
+                        activeCodec = snap.activeCodec,
+                        rssiDbm = snap.currentRssiDbm,
+                        downgradeCountDelta = downgradeDelta,
+                        addConnectedMinutes = addMinute,
+                        nowMs = now
+                    )
+                } else {
+                    cur.deviceQualityHistories
+                }
+
+                cur.copy(
+                    dailyHearingDose = nextDose,
+                    deviceQualityHistories = nextHistories
+                )
+            }
+            warningMsg?.let { msg ->
+                _statusMessages.tryEmit(msg)
+            }
+        }
     }
 
     private fun probeConnectedUsbDac(): UsbDacInfo? = runCatching {

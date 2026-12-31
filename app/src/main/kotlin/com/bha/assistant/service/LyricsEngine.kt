@@ -92,7 +92,7 @@ object LyricsEngine {
             cache[key]?.let { return@withContext it }
         }
 
-        val lines = runCatching {
+        val fetched: List<LrcLine>? = runCatching {
             val encTitle = URLEncoder.encode(cleanTitle, "UTF-8")
             val encArtist = URLEncoder.encode(cleanArtist, "UTF-8")
             val urlBuilder = StringBuilder("https://lrclib.net/api/get?track_name=$encTitle&artist_name=$encArtist")
@@ -109,21 +109,30 @@ object LyricsEngine {
                 setRequestProperty("User-Agent", "BluetoothHeadsetAssistant-Android")
             }
             try {
-                if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val dto = json.decodeFromString<LrcLibResponseDto>(body)
-                parseLrc(dto.syncedLyrics)
+                val code = conn.responseCode
+                when {
+                    code == 404 -> emptyList()
+                    code !in 200..299 -> null
+                    else -> {
+                        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val dto = json.decodeFromString<LrcLibResponseDto>(body)
+                        parseLrc(dto.syncedLyrics)
+                    }
+                }
             } finally {
                 conn.disconnect()
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
 
-        synchronized(cache) {
-            if (cache.size > 40) {
-                val firstKey = cache.keys.firstOrNull()
-                if (firstKey != null) cache.remove(firstKey)
+        val lines = fetched ?: emptyList()
+        if (fetched != null) {
+            synchronized(cache) {
+                if (cache.size > 40) {
+                    val firstKey = cache.keys.firstOrNull()
+                    if (firstKey != null) cache.remove(firstKey)
+                }
+                cache[key] = lines
             }
-            cache[key] = lines
         }
         lines
     }

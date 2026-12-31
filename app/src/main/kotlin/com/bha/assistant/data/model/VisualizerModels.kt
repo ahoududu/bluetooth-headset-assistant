@@ -126,6 +126,18 @@ enum class VisualizerWidgetType(val label: String, val subtitle: String) {
     AGSL_HOLOGRAPHIC_AURORA(
         label = "AGSL 液态金属极光",
         subtitle = "Android 13+ GPU 全息玻璃极光波纹着色器，120 FPS 超细腻渐变"
+    ),
+    CHLADNI_RESONANCE(
+        label = "克拉尼声学驻波阵",
+        subtitle = "物理共振沙粒随低中高频特征模态汇聚成几何对称克拉尼驻波图案"
+    ),
+    SPHERE_LAT_LON_GLOBE(
+        label = "3D 球面经纬音场",
+        subtitle = "透视旋转星体经纬网格随低频鼓点径向呼吸形变与能量子午脉冲"
+    ),
+    INK_WASH_DIFFUSION(
+        label = "东方水墨晕染声景",
+        subtitle = "深宣纸暗底水墨烟波随瞬态鼓点渲染扩散，点缀金箔微尘流光"
     )
 }
 
@@ -217,7 +229,10 @@ enum class WidgetVisualizerStyle(val label: String) {
     WATER_RIPPLE_POOL("声波共振水漪"),
     PLASMA_ARC_FIELD("等离子音频电弧"),
     AGSL_LIQUID_NEBULA("AGSL 流体星云光场"),
-    AGSL_HOLOGRAPHIC_AURORA("AGSL 液态金属极光");
+    AGSL_HOLOGRAPHIC_AURORA("AGSL 液态金属极光"),
+    CHLADNI_RESONANCE("克拉尼声学驻波阵"),
+    SPHERE_LAT_LON_GLOBE("3D 球面经纬音场"),
+    INK_WASH_DIFFUSION("东方水墨晕染声景");
 
     fun toWidgetType(): VisualizerWidgetType = when (this) {
         SPECTRUM_PEAK -> VisualizerWidgetType.SPECTRUM_PEAK
@@ -250,6 +265,9 @@ enum class WidgetVisualizerStyle(val label: String) {
         PLASMA_ARC_FIELD -> VisualizerWidgetType.PLASMA_ARC_FIELD
         AGSL_LIQUID_NEBULA -> VisualizerWidgetType.AGSL_LIQUID_NEBULA
         AGSL_HOLOGRAPHIC_AURORA -> VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA
+        CHLADNI_RESONANCE -> VisualizerWidgetType.CHLADNI_RESONANCE
+        SPHERE_LAT_LON_GLOBE -> VisualizerWidgetType.SPHERE_LAT_LON_GLOBE
+        INK_WASH_DIFFUSION -> VisualizerWidgetType.INK_WASH_DIFFUSION
     }
 }
 
@@ -546,6 +564,12 @@ data class VisualizerWorkspaceConfig(
     val showNowPlayingOverlay: Boolean = true,
     val showLyricsOverlay: Boolean = true,
     val screensaverClockEnabled: Boolean = false,
+    val fullscreenCarouselEnabled: Boolean = false,
+    val fullscreenCarouselIntervalSec: Int = 30,
+    val fullscreenChangeOnTrackSwitch: Boolean = false,
+    val wallpaperStyle: WidgetVisualizerStyle = WidgetVisualizerStyle.MUSIC_FOUNTAIN,
+    val wallpaperPalette: VisualizerPalette = VisualizerPalette.RAINBOW_PRISM,
+    val wallpaperDimPercent: Int = 78,
     val activePresetKey: String? = null,
     val hasCustomEditsSincePreset: Boolean = false,
     val autoSavedCustomModules: List<VisualizerModuleConfig>? = null,
@@ -564,6 +588,8 @@ data class VisualizerWorkspaceConfig(
         desktopWidgetOpacityPercent = desktopWidgetOpacityPercent.coerceIn(0, 100),
         studioCustomFps = studioCustomFps.coerceIn(20, 240),
         widgetCustomRefreshHz = widgetCustomRefreshHz.coerceIn(2, 120),
+        fullscreenCarouselIntervalSec = fullscreenCarouselIntervalSec.coerceIn(10, 300),
+        wallpaperDimPercent = wallpaperDimPercent.coerceIn(15, 100),
         visualizerCaptureSize = when (visualizerCaptureSize) {
             1024, 2048, 4096 -> visualizerCaptureSize
             else -> 0
@@ -1661,8 +1687,70 @@ object VisualizerPresets {
             category = VisualizerPresetCategory.AMBIENT,
             highlightBadge = "平板 Bento",
             builder = ::tabletBentoWall
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 16,
+            key = "chladni_ink_art",
+            name = "声学几何与东方水墨",
+            subtitle = "克拉尼驻波几何 + 3D 球面经纬音场 + 东方水墨晕染声景（3大物理新效）",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "物理艺术",
+            builder = ::chladniInkArtGallery
         )
     )
+
+    fun chladniInkArtGallery(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "art_chladni",
+            type = VisualizerWidgetType.CHLADNI_RESONANCE,
+            title = "克拉尼声学驻波阵",
+            widthCols12 = 6,
+            heightDp = 280,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.18f,
+            glowIntensity = 0.72f
+        ),
+        VisualizerModuleConfig(
+            id = "art_sphere",
+            type = VisualizerWidgetType.SPHERE_LAT_LON_GLOBE,
+            title = "3D 球面经纬音场",
+            widthCols12 = 6,
+            heightDp = 280,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "art_ink",
+            type = VisualizerWidgetType.INK_WASH_DIFFUSION,
+            title = "东方水墨晕染声景",
+            widthCols12 = 12,
+            heightDp = 260,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 56,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.6f,
+            showGrid = false,
+            glowIntensity = 0.68f
+        )
+    )
+
+    fun applyByKey(
+        cfg: VisualizerWorkspaceConfig,
+        key: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): VisualizerWorkspaceConfig {
+        if (key.startsWith("user:")) {
+            return applyCustomPreset(cfg, key.removePrefix("user:"), nowMs)
+        }
+        val spec = specByKey(key) ?: return cfg
+        return applyBuiltIn(cfg, spec.id, nowMs)
+    }
 
     fun specById(presetId: Int): BuiltInVisualizerPresetSpec =
         ALL_PRESETS.firstOrNull { it.id == presetId } ?: ALL_PRESETS.first()
@@ -2003,7 +2091,8 @@ object VisualizerLayoutOps {
             VisualizerWidgetType.PLASMA_ARC_FIELD,
             VisualizerWidgetType.AGSL_LIQUID_NEBULA,
             VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
-            VisualizerWidgetType.NEON_GALAXY_RIBBON -> 12
+            VisualizerWidgetType.NEON_GALAXY_RIBBON,
+            VisualizerWidgetType.INK_WASH_DIFFUSION -> 12
             VisualizerWidgetType.MUSICAL_SPECTRUM,
             VisualizerWidgetType.SPECTROGRAM,
             VisualizerWidgetType.AURORA_CURTAIN,
@@ -2023,9 +2112,12 @@ object VisualizerLayoutOps {
             VisualizerWidgetType.PLASMA_ARC_FIELD,
             VisualizerWidgetType.GALAXY_VORTEX -> VisualizerPalette.NEON_VIOLET
             VisualizerWidgetType.HORIZON_REFLECTION,
-            VisualizerWidgetType.WATER_RIPPLE_POOL -> VisualizerPalette.AURORA_ICE
+            VisualizerWidgetType.WATER_RIPPLE_POOL,
+            VisualizerWidgetType.INK_WASH_DIFFUSION -> VisualizerPalette.AURORA_ICE
+            VisualizerWidgetType.CHLADNI_RESONANCE -> VisualizerPalette.SUNSET_GOLD
             VisualizerWidgetType.CYBER_LASER_TUNNEL,
-            VisualizerWidgetType.MUSIC_FOUNTAIN -> VisualizerPalette.CYBER_CYAN
+            VisualizerWidgetType.MUSIC_FOUNTAIN,
+            VisualizerWidgetType.SPHERE_LAT_LON_GLOBE -> VisualizerPalette.CYBER_CYAN
             else -> VisualizerPalette.FOOBAR_CLASSIC
         }
         val defaultCardTheme = when (type) {
@@ -2040,7 +2132,10 @@ object VisualizerLayoutOps {
             VisualizerWidgetType.WATER_RIPPLE_POOL,
             VisualizerWidgetType.AGSL_LIQUID_NEBULA,
             VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
-            VisualizerWidgetType.PLASMA_ARC_FIELD -> VisualizerCardTheme.OLED_BLACK
+            VisualizerWidgetType.PLASMA_ARC_FIELD,
+            VisualizerWidgetType.CHLADNI_RESONANCE,
+            VisualizerWidgetType.SPHERE_LAT_LON_GLOBE,
+            VisualizerWidgetType.INK_WASH_DIFFUSION -> VisualizerCardTheme.OLED_BLACK
             else -> VisualizerCardTheme.DARK_SLATE
         }
         val defaultStyle = when (type) {

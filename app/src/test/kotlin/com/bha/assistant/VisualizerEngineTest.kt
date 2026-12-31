@@ -71,7 +71,7 @@ class VisualizerEngineTest {
         val removed = VisualizerLayoutOps.removeModule(duped, "custom_phase")
         assertEquals(4, removed.size)
         assertFalse(removed.any { it.id == "custom_phase" })
-        assertEquals(30, VisualizerWidgetType.entries.size)
+        assertEquals(33, VisualizerWidgetType.entries.size)
     }
 
     @Test
@@ -163,7 +163,7 @@ class VisualizerEngineTest {
     fun widgetVisualizerStylesAndRefreshModes_coverAllTwentyEightTypesAndSmoothIntervals() {
         val mapped = WidgetVisualizerStyle.entries.map { it.toWidgetType() }.toSet()
         assertEquals(VisualizerWidgetType.entries.toSet(), mapped)
-        assertEquals(30, WidgetVisualizerStyle.entries.size)
+        assertEquals(33, WidgetVisualizerStyle.entries.size)
         assertEquals(10, VisualizerPalette.entries.size)
         assertEquals(8, WidgetRefreshMode.entries.size)
         assertEquals(4, StudioFpsMode.entries.size)
@@ -460,9 +460,9 @@ class VisualizerEngineTest {
     }
 
     @Test
-    fun visualizerPresets_all16SpecsValidAndNonDestructiveDraftProtection() {
+    fun visualizerPresets_all17SpecsValidAndNonDestructiveDraftProtection() {
         val specs = VisualizerPresets.ALL_PRESETS
-        assertEquals(16, specs.size)
+        assertEquals(17, specs.size)
         assertEquals(specs.size, specs.map { it.id }.distinct().size)
         assertEquals(specs.size, specs.map { it.key }.distinct().size)
         specs.forEach { spec ->

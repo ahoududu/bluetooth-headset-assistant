@@ -184,6 +184,11 @@ fun AudioLabScreen(
                         onPreviewAudioFx = onPreviewAudioFx,
                         onUpdateAudioFx = onUpdateAudioFx
                     )
+                    HeadphoneCrossfeedCard(
+                        settings = audioFxSettings,
+                        onPreviewAudioFx = onPreviewAudioFx,
+                        onUpdateAudioFx = onUpdateAudioFx
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
@@ -207,6 +212,12 @@ fun AudioLabScreen(
                         globalSettings = globalSettings,
                         onRecordBenchmark = onRecordLatencyBenchmark,
                         onUpdateBaselineMs = onUpdateLatencyBaseline,
+                        onRequestRecordPermission = onRequestRecordAudioPermission
+                    )
+                    AcousticLoopbackTestCard(
+                        hasRecordPermission = snapshot.hasRecordAudioPermission,
+                        onStartTestTone = onStartTestTone,
+                        onStopTestTone = onStopTestTone,
                         onRequestRecordPermission = onRequestRecordAudioPermission
                     )
                     TestToneGeneratorCard(
@@ -254,6 +265,11 @@ fun AudioLabScreen(
                     onPreviewAudioFx = onPreviewAudioFx,
                     onUpdateAudioFx = onUpdateAudioFx
                 )
+                HeadphoneCrossfeedCard(
+                    settings = audioFxSettings,
+                    onPreviewAudioFx = onPreviewAudioFx,
+                    onUpdateAudioFx = onUpdateAudioFx
+                )
                 SpatialAudioAndHeadTrackingCard(
                     diagnostics = spatializerDiagnostics,
                     toneState = testToneState,
@@ -267,6 +283,12 @@ fun AudioLabScreen(
                     globalSettings = globalSettings,
                     onRecordBenchmark = onRecordLatencyBenchmark,
                     onUpdateBaselineMs = onUpdateLatencyBaseline,
+                    onRequestRecordPermission = onRequestRecordAudioPermission
+                )
+                AcousticLoopbackTestCard(
+                    hasRecordPermission = snapshot.hasRecordAudioPermission,
+                    onStartTestTone = onStartTestTone,
+                    onStopTestTone = onStopTestTone,
                     onRequestRecordPermission = onRequestRecordAudioPermission
                 )
                 TestToneGeneratorCard(
@@ -2858,6 +2880,239 @@ private fun AcousticLatencyProbeCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HeadphoneCrossfeedCard(
+    settings: AudioFxSettings,
+    onPreviewAudioFx: (AudioFxSettings) -> Unit,
+    onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit
+) {
+    var isDraggingLevel by remember { mutableStateOf(false) }
+    var pendingCommit by remember { mutableStateOf(false) }
+    var draftLevel by remember { mutableFloatStateOf(settings.crossfeedLevel) }
+    LaunchedEffect(pendingCommit) {
+        if (pendingCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingCommit = false
+        }
+    }
+    LaunchedEffect(settings.crossfeedLevel) { pendingCommit = false }
+    LaunchedEffect(settings.crossfeedLevel, isDraggingLevel, pendingCommit) {
+        if (!isDraggingLevel && !pendingCommit) {
+            draftLevel = settings.crossfeedLevel
+        }
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Headphone Crossfeed (缓解头中效应)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "模拟音箱近场自然交互声场，减弱老录音/大编制的左右耳硬隔离疲劳感",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.crossfeedEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(crossfeedEnabled = enabled, abBypassPreview = false) }
+                    }
+                )
+            }
+
+            if (settings.crossfeedEnabled) {
+                Text(
+                    text = String.format(Locale.ROOT, "交叉馈送融合强度：%.0f%%", draftLevel * 100f),
+                    style = MonoMetricStyle
+                )
+                Slider(
+                    value = draftLevel,
+                    onValueChange = { v ->
+                        isDraggingLevel = true
+                        draftLevel = v
+                        onPreviewAudioFx(settings.copy(crossfeedLevel = v, abBypassPreview = false))
+                    },
+                    onValueChangeFinished = {
+                        isDraggingLevel = false
+                        pendingCommit = true
+                        val finalV = draftLevel
+                        onUpdateAudioFx { it.copy(crossfeedLevel = finalV, abBypassPreview = false) }
+                    },
+                    valueRange = 0.1f..0.9f
+                )
+                Text("风格档位（Bauer / Jan Meier 轮廓频点）", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        Triple("轻度音箱感", 0.30f, 950),
+                        Triple("Jan Meier 标准", 0.48f, 700),
+                        Triple("宽阔监听箱", 0.72f, 520)
+                    ).forEach { (label, lvl, cut) ->
+                        FilterChip(
+                            selected = settings.crossfeedCutoffHz == cut,
+                            onClick = {
+                                onUpdateAudioFx {
+                                    it.copy(crossfeedEnabled = true, crossfeedLevel = lvl, crossfeedCutoffHz = cut)
+                                }
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AcousticLoopbackTestCard(
+    hasRecordPermission: Boolean,
+    onStartTestTone: (TestSignalType, Int, Int, Float) -> Unit,
+    onStopTestTone: () -> Unit,
+    onRequestRecordPermission: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var running by remember { mutableStateOf(false) }
+    var thdSummary by remember { mutableStateOf<String?>(null) }
+    var leftSamples by remember { mutableStateOf<FloatArray?>(null) }
+    var crosstalkSummary by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("谐波失真 (THD) 与声道串扰实测仪", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "把耳机单侧发声单元贴近手机底部麦克风，测量 1kHz 谐波失真 THD / SINAD 或 L→R 串扰分离度（有线 DAC 亦可直接测量）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (!hasRecordPermission) {
+                OutlinedButton(onClick = onRequestRecordPermission) {
+                    Text("授予录音权限以进行声学闭环测试")
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        enabled = !running,
+                        onClick = {
+                            running = true
+                            errorMsg = null
+                            thdSummary = "正在输出 1kHz 正弦信号并采集分析…"
+                            scope.launch {
+                                try {
+                                    onStartTestTone(TestSignalType.SINE_1KHZ, 48_000, 16, 0.38f)
+                                    kotlinx.coroutines.delay(400L)
+                                    val rec = com.bha.assistant.audio.AcousticLoopbackAnalyzer.recordMonoWindow(900, 48_000)
+                                    rec.onSuccess { samples ->
+                                        val res = com.bha.assistant.audio.AcousticLoopbackAnalyzer.analyzeThdAndHarmonics(samples, 48_000, 1000.0)
+                                        thdSummary = com.bha.assistant.audio.AcousticLoopbackAnalyzer.formatThdSummary(res)
+                                    }.onFailure { err ->
+                                        errorMsg = err.localizedMessage ?: "THD 采集失败"
+                                        thdSummary = null
+                                    }
+                                } finally {
+                                    onStopTestTone()
+                                    running = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (running) "实测进行中…" else "1kHz 谐波失真 (THD)")
+                    }
+
+                    OutlinedButton(
+                        enabled = !running,
+                        onClick = {
+                            running = true
+                            errorMsg = null
+                            crosstalkSummary = "第 1 步：采集左声道 (L) 正激励音…"
+                            scope.launch {
+                                try {
+                                    onStartTestTone(TestSignalType.CHANNEL_LEFT, 48_000, 16, 0.42f)
+                                    kotlinx.coroutines.delay(350L)
+                                    val rec = com.bha.assistant.audio.AcousticLoopbackAnalyzer.recordMonoWindow(750, 48_000)
+                                    rec.onSuccess { samples ->
+                                        leftSamples = samples
+                                        crosstalkSummary = "第 1 步完成！请保持同侧左耳贴麦，点击「第2步 测右道串扰」"
+                                    }.onFailure { err ->
+                                        errorMsg = err.localizedMessage ?: "采集失败"
+                                        crosstalkSummary = null
+                                    }
+                                } finally {
+                                    onStopTestTone()
+                                    running = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text("串扰 第1步: 测左耳")
+                    }
+
+                    OutlinedButton(
+                        enabled = !running && leftSamples != null,
+                        onClick = {
+                            val targetL = leftSamples ?: return@OutlinedButton
+                            running = true
+                            errorMsg = null
+                            crosstalkSummary = "第 2 步：播右声道并测量左耳处串扰泄漏…"
+                            scope.launch {
+                                try {
+                                    onStartTestTone(TestSignalType.CHANNEL_RIGHT, 48_000, 16, 0.42f)
+                                    kotlinx.coroutines.delay(350L)
+                                    val rec = com.bha.assistant.audio.AcousticLoopbackAnalyzer.recordMonoWindow(750, 48_000)
+                                    rec.onSuccess { leakSamples ->
+                                        val res = com.bha.assistant.audio.AcousticLoopbackAnalyzer.analyzeCrosstalkDb(
+                                            targetSamples = targetL,
+                                            leakageSamples = leakSamples,
+                                            sampleRateHz = 48_000,
+                                            toneHz = 1000.0
+                                        )
+                                        crosstalkSummary = String.format(
+                                            Locale.ROOT,
+                                            "声道分离度：%.1f dB (主信号 %.1fdBFS / 对侧串扰 %.1fdBFS) · %s",
+                                            res.separationDb,
+                                            res.targetChannelDbFs,
+                                            res.leakageChannelDbFs,
+                                            res.gradeLabel
+                                        )
+                                    }.onFailure { err ->
+                                        errorMsg = err.localizedMessage ?: "采集失败"
+                                    }
+                                } finally {
+                                    onStopTestTone()
+                                    running = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text("串扰 第2步: 测对侧泄漏")
+                    }
+                }
+            }
+
+            thdSummary?.let { Text(it, style = MonoMetricStyle, color = MaterialTheme.colorScheme.primary) }
+            crosstalkSummary?.let { Text(it, style = MonoMetricStyle, color = MaterialTheme.colorScheme.secondary) }
+            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
     }
 }

@@ -144,6 +144,8 @@ object LosslessAuditEngine {
             audioFx.eqEnabled ||
                 audioFx.peqEnabled ||
                 audioFx.earCalibration.enabled ||
+                audioFx.adaptiveLoudnessEnabled ||
+                audioFx.crossfeedEnabled ||
                 audioFx.bassBoostEnabled ||
                 audioFx.loudnessEnabled
             )

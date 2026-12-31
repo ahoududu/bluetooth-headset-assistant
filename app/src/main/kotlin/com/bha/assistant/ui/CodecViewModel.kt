@@ -18,6 +18,7 @@ import com.bha.assistant.data.model.CodecPresetRequest
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.GlobalSettings
+import com.bha.assistant.data.model.PresetSharePayload
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
 import com.bha.assistant.data.model.VisualizerPalette
@@ -134,6 +135,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 "已从网页控制台应用 ${parsed.name}"
             }
+        },
+        exportPresetShare = { buildPresetShareJson() },
+        onRemotePresetShare = { shareRaw ->
+            importPresetShareJson(shareRaw)
         },
         onRemoteCommand = { cmd -> executeRemoteCommand(cmd) }
     )
@@ -416,7 +421,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         targetVolumePercent: Int?,
         twoStepSwitch: Boolean,
         eqPreset: EqPreset? = null,
-        loudnessEnabled: Boolean? = null
+        loudnessEnabled: Boolean? = null,
+        targetVisualizerPresetKey: String? = null,
+        autoStartFloatingOverlay: Boolean? = null,
+        crossfeedEnabled: Boolean? = null
     ): Boolean {
         val snap = snapshot.value
         val dev = snap.device ?: return false
@@ -429,30 +437,35 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             ?: active?.codecName
             ?: CodecTranslator.defaultCodecName(codecType)
 
-        val rule = DeviceAutoRule(
-            mac = dev.address,
-            deviceName = dev.name,
-            enabled = true,
-            codecType = codecType,
-            codecName = codecName,
-            sampleRate = draft?.sampleRate ?: active?.sampleRate ?: 0,
-            bitsPerSample = draft?.bitsPerSample ?: active?.bitsPerSample ?: 0,
-            channelMode = draft?.channelMode ?: active?.channelMode ?: 0,
-            codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
-                codecName,
-                draft?.codecSpecific1 ?: active?.codecSpecific1 ?: 0L
-            ),
-            codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
-                codecName,
-                draft?.codecSpecific2 ?: active?.codecSpecific2 ?: 0L
-            ),
-            executionDelayMs = executionDelayMs,
-            targetVolumePercent = targetVolumePercent,
-            twoStepSwitch = twoStepSwitch,
-            eqPreset = eqPreset,
-            loudnessEnabled = loudnessEnabled
-        )
         viewModelScope.launch {
+            val existing = settingsRepo.findRuleByMac(dev.address)
+            val rule = DeviceAutoRule(
+                mac = dev.address,
+                deviceName = dev.name,
+                enabled = true,
+                codecType = codecType,
+                codecName = codecName,
+                sampleRate = draft?.sampleRate ?: active?.sampleRate ?: 0,
+                bitsPerSample = draft?.bitsPerSample ?: active?.bitsPerSample ?: 0,
+                channelMode = draft?.channelMode ?: active?.channelMode ?: 0,
+                codecSpecific1 = CodecTranslator.normalizeCodecSpecific1(
+                    codecName,
+                    draft?.codecSpecific1 ?: active?.codecSpecific1 ?: 0L
+                ),
+                codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(
+                    codecName,
+                    draft?.codecSpecific2 ?: active?.codecSpecific2 ?: 0L
+                ),
+                executionDelayMs = executionDelayMs,
+                targetVolumePercent = targetVolumePercent,
+                twoStepSwitch = twoStepSwitch,
+                eqPreset = eqPreset,
+                loudnessEnabled = loudnessEnabled,
+                peqProfileId = existing?.peqProfileId,
+                targetVisualizerPresetKey = targetVisualizerPresetKey ?: existing?.targetVisualizerPresetKey,
+                autoStartFloatingOverlay = autoStartFloatingOverlay ?: existing?.autoStartFloatingOverlay,
+                crossfeedEnabled = crossfeedEnabled ?: existing?.crossfeedEnabled
+            )
             settingsRepo.upsertRule(rule)
         }
         return true
@@ -489,7 +502,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
             if (safeVol != null) {
                 bluetoothRepo.setMediaVolumePercent(safeVol)
             }
-            if (rule.eqPreset != null || rule.loudnessEnabled != null) {
+            if (rule.eqPreset != null || rule.loudnessEnabled != null || rule.peqProfileId != null || rule.crossfeedEnabled != null) {
                 var updatedFx = com.bha.assistant.data.model.AudioFxSettings()
                 audioFxMutex.withLock {
                     updatedFx = settingsRepo.updateAudioFxSettings { cur ->
@@ -510,7 +523,10 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                             customBandsDb = nextBands5,
                             customBands10Db = nextBands10,
                             loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
-                            abBypassPreview = if (rule.eqPreset != null) false else cur.abBypassPreview,
+                            peqEnabled = if (rule.peqProfileId != null) true else cur.peqEnabled,
+                            activePeqProfileId = rule.peqProfileId ?: cur.activePeqProfileId,
+                            crossfeedEnabled = rule.crossfeedEnabled ?: cur.crossfeedEnabled,
+                            abBypassPreview = if (rule.eqPreset != null || rule.peqProfileId != null) false else cur.abBypassPreview,
                             activeSavedProfileId = if (rule.eqPreset != null) null else cur.activeSavedProfileId
                         )
                     }
@@ -522,6 +538,26 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     snapshot = snapshot.value,
                     audioFxOverride = updatedFx
                 )
+            }
+            if (!rule.targetVisualizerPresetKey.isNullOrBlank()) {
+                val targetKey = rule.targetVisualizerPresetKey
+                settingsRepo.updateVisualizerConfig { cur ->
+                    VisualizerPresets.applyByKey(cur, targetKey)
+                }
+            }
+            if (rule.autoStartFloatingOverlay != null) {
+                val wantOverlay = rule.autoStartFloatingOverlay
+                settingsRepo.updateGlobalSettings { cur ->
+                    cur.copy(floatingOverlayEnabled = wantOverlay)
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    val ctx = getApplication<Application>()
+                    if (wantOverlay && com.bha.assistant.service.FloatingOverlayService.canDrawOverlays(ctx)) {
+                        com.bha.assistant.service.FloatingOverlayService.start(ctx)
+                    } else if (!wantOverlay) {
+                        com.bha.assistant.service.FloatingOverlayService.stop(ctx)
+                    }
+                }
             }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                 applyRequestAndReconcile(
@@ -599,6 +635,11 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                 globalSettingsOverride = updated
             )
         }
+    }
+
+    fun updateUiScale(scale: Float) {
+        val clamped = GlobalSettings.normalizeUiScale(scale)
+        updateGlobalSettings { it.copy(uiScale = clamped) }
     }
 
     fun setVisualizerColumns(columns: Int) {
@@ -1090,12 +1131,156 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
                     toggleStudioMinimalMode()
                     LanCommandResult(ok = true, message = "已切换简洁模式")
                 }
+                LanSyncAndRemoteManager.CMD_TOGGLE_CAROUSEL -> {
+                    toggleFullscreenCarousel()
+                    LanCommandResult(ok = true, message = "已切换全屏自动轮播")
+                }
+                LanSyncAndRemoteManager.CMD_APPLY_PRESET -> {
+                    val key = cmd.arg.trim()
+                    val target = VisualizerPresets.specByKey(key)
+                    if (target != null) {
+                        applyVisualizerPreset(target.id)
+                        LanCommandResult(ok = true, message = "已切换工作台预置：${target.name}")
+                    } else {
+                        LanCommandResult(ok = false, message = "未找到预置 $key")
+                    }
+                }
+                LanSyncAndRemoteManager.CMD_MEDIA_PREV -> {
+                    dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    LanCommandResult(ok = true, message = "已切到上一首")
+                }
+                LanSyncAndRemoteManager.CMD_MEDIA_PLAY_PAUSE -> {
+                    dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    LanCommandResult(ok = true, message = "已发送播放/暂停指令")
+                }
+                LanSyncAndRemoteManager.CMD_MEDIA_NEXT -> {
+                    dispatchMediaKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT)
+                    LanCommandResult(ok = true, message = "已切到下一首")
+                }
                 else -> {
                     _remoteUiCommands.tryEmit(cmd)
                     LanCommandResult(ok = true, message = "已执行界面指令 ${cmd.action}")
                 }
             }
         }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val am = getApplication<android.app.Application>().getSystemService(android.media.AudioManager::class.java) ?: return
+        val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode)
+        val up = android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode)
+        runCatching {
+            am.dispatchMediaKeyEvent(down)
+            am.dispatchMediaKeyEvent(up)
+        }
+    }
+
+    fun toggleFullscreenCarousel(enabled: Boolean? = null, intervalSec: Int? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(
+                    fullscreenCarouselEnabled = enabled ?: !cur.fullscreenCarouselEnabled,
+                    fullscreenCarouselIntervalSec = intervalSec ?: cur.fullscreenCarouselIntervalSec
+                )
+            }
+        }
+    }
+
+    fun toggleFullscreenChangeOnTrackSwitch(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(fullscreenChangeOnTrackSwitch = enabled ?: !cur.fullscreenChangeOnTrackSwitch)
+            }
+        }
+    }
+
+    fun updateWallpaperConfig(
+        style: WidgetVisualizerStyle? = null,
+        palette: VisualizerPalette? = null,
+        dimPercent: Int? = null
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(
+                    wallpaperStyle = style ?: cur.wallpaperStyle,
+                    wallpaperPalette = palette ?: cur.wallpaperPalette,
+                    wallpaperDimPercent = dimPercent ?: cur.wallpaperDimPercent
+                )
+            }
+        }
+    }
+
+    fun resetHearingDoseToday() {
+        viewModelScope.launch {
+            settingsRepo.updateGlobalSettings { cur ->
+                cur.copy(
+                    dailyHearingDose = com.bha.assistant.data.model.DailyHearingDoseRecord(
+                        dateKey = com.bha.assistant.service.HearingDoseAndProfileTracker.currentDateKey()
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun buildPresetShareJson(): String {
+        val ws = settingsRepo.getVisualizerConfigSnapshot()
+        val fx = settingsRepo.getAudioFxSettingsSnapshot()
+        val activePeq = if (fx.peqEnabled && fx.activePeqProfileId != null) {
+            (fx.savedPeqProfiles + com.bha.assistant.audio.PeqEngine.BUILT_IN_HEADSET_PRESETS)
+                .firstOrNull { it.id == fx.activePeqProfileId }
+        } else null
+        val payload = PresetSharePayload(
+            name = VisualizerPresets.resolveActiveLabel(ws),
+            description = "${ws.modules.size} 个可视化组件",
+            modules = ws.modules,
+            peqProfile = activePeq,
+            crossfeedEnabled = fx.crossfeedEnabled
+        )
+        val shareJson = kotlinx.serialization.json.Json { encodeDefaults = false }
+        return shareJson.encodeToString(PresetSharePayload.serializer(), payload)
+    }
+
+    suspend fun importPresetShareJson(rawJson: String): Result<String> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return Result.failure(IllegalArgumentException("分享码为空"))
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return lanSyncManager.pullPresetShareFromUrl(trimmed)
+        }
+        val parser = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
+        val payload = runCatching { parser.decodeFromString(PresetSharePayload.serializer(), trimmed) }
+            .getOrElse { return Result.failure(it) }
+        if (payload.modules.isEmpty()) return Result.failure(IllegalArgumentException("分享数据不含组件"))
+        settingsRepo.updateVisualizerConfig { cur ->
+            val saved = VisualizerPresets.saveUserPreset(
+                cfg = cur.copy(modules = payload.modules),
+                name = payload.name,
+                description = payload.description
+            )
+            val newId = saved.userCustomPresets.firstOrNull()?.id
+            if (newId != null) VisualizerPresets.applyCustomPreset(saved, newId) else saved
+        }
+        payload.peqProfile?.let { peq ->
+            updateAudioFxSettings { cur ->
+                val cleanPeq = peq.sanitized()
+                cur.copy(
+                    peqEnabled = true,
+                    activePeqProfileId = cleanPeq.id,
+                    savedPeqProfiles = (listOf(cleanPeq) + cur.savedPeqProfiles.filterNot { it.id == cleanPeq.id }).take(24),
+                    crossfeedEnabled = payload.crossfeedEnabled ?: cur.crossfeedEnabled,
+                    abBypassPreview = false
+                )
+            }
+        } ?: payload.crossfeedEnabled?.let { cf ->
+            updateAudioFxSettings { cur -> cur.copy(crossfeedEnabled = cf) }
+        }
+        return Result.success("已接收并保存「${payload.name}」")
+    }
+
+    suspend fun pushCurrentPresetShareToPeer(host: String, port: Int): Result<String> {
+        val payload = buildPresetShareJson()
+        return lanSyncManager.pushPresetShareToPeer(host, port, payload)
     }
 
     fun startLanDiscovery() {

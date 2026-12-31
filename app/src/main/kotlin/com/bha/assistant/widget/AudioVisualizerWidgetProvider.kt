@@ -759,6 +759,10 @@ class AudioVisualizerWidgetProvider :
             views.setImageViewBitmap(R.id.viz_widget_image, bitmap)
             views.setOnClickPendingIntent(R.id.viz_widget_root, toggleHudIntent)
             views.setOnClickPendingIntent(R.id.viz_widget_image, toggleHudIntent)
+            views.setOnClickPendingIntent(
+                R.id.viz_corner_hotspot_next,
+                if (isFixedType) cyclePaletteIntent else cycleStyleIntent
+            )
             views.setViewVisibility(R.id.viz_hud_overlay, if (hudVisible) View.VISIBLE else View.GONE)
 
             if (hudVisible) {

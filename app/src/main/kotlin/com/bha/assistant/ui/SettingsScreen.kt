@@ -109,6 +109,8 @@ fun SettingsScreen(
     onSetBackgroundService: (Boolean) -> Unit,
     onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
     onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?, Boolean?, Int?) -> Unit = { _, _, _, _ -> },
+    onUpdateWallpaperConfig: (com.bha.assistant.data.model.WidgetVisualizerStyle?, com.bha.assistant.data.model.VisualizerPalette?, Int?) -> Unit = { _, _, _ -> },
+    onResetHearingDoseToday: () -> Unit = {},
     onRequestNotificationPermission: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
@@ -182,6 +184,14 @@ fun SettingsScreen(
             onShowMessage = onShowMessage
         )
 
+        UiScaleAndDensityCard(
+            uiScale = settings.uiScale,
+            onUpdateUiScale = { nextScale ->
+                val clamped = GlobalSettings.normalizeUiScale(nextScale)
+                onUpdateSettings { it.copy(uiScale = clamped) }
+            }
+        )
+
         MultiDeviceSyncAndRemoteCard(
             settings = settings,
             lanServerRunning = lanServerRunning,
@@ -196,6 +206,19 @@ fun SettingsScreen(
             onUploadWebDav = onUploadWebDav,
             onDownloadWebDav = onDownloadWebDav,
             onShowMessage = onShowMessage
+        )
+
+        LiveWallpaperAndQuickTilesCard(
+            visualizerConfig = visualizerConfig,
+            onUpdateWallpaperConfig = onUpdateWallpaperConfig,
+            onShowMessage = onShowMessage
+        )
+
+        HearingDoseAndDeviceArchiveCard(
+            settings = settings,
+            snapshot = snapshot,
+            onUpdateSettings = onUpdateSettings,
+            onResetDoseToday = onResetHearingDoseToday
         )
 
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1655,6 +1678,7 @@ private fun LanRemoteControlDialog(
                     FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_NEXT_EFFECT) }) { Text("下一特效") }
                     FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_CYCLE_PALETTE) }) { Text("换配色") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_SOLO) }) { Text("单效独奏") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_CAROUSEL) }) { Text("幻灯轮播") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_FULLSCREEN) }) { Text("全屏/退出") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_CLOCK) }) { Text("时钟屏保") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_NOW_PLAYING) }) { Text("歌名浮层") }
@@ -1662,8 +1686,11 @@ private fun LanRemoteControlDialog(
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_DEMO) }) { Text("演示信号") }
                 }
 
-                Text("蓝牙编码与调音遥控", style = MaterialTheme.typography.titleSmall)
+                Text("播放器切歌与编码/调音遥控", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_MEDIA_PREV) }) { Text("⏮ 上一首") }
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_MEDIA_PLAY_PAUSE) }) { Text("⏯ 播/停") }
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_MEDIA_NEXT) }) { Text("⏭ 下一首") }
                     FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_HIRES) }) { Text("Hi-Res 音质") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_LOW_LATENCY) }) { Text("游戏低延迟") }
                     OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_SAFE_48K) }) { Text("安全 48k") }
@@ -1681,5 +1708,269 @@ private fun LanRemoteControlDialog(
         confirmButton = {
             Button(onClick = onDismiss) { Text("完成") }
         }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveWallpaperAndQuickTilesCard(
+    visualizerConfig: VisualizerWorkspaceConfig,
+    onUpdateWallpaperConfig: (com.bha.assistant.data.model.WidgetVisualizerStyle?, com.bha.assistant.data.model.VisualizerPalette?, Int?) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    var isDraggingDim by remember { mutableStateOf(false) }
+    var pendingDimCommit by remember { mutableStateOf(false) }
+    var draftDim by remember { mutableFloatStateOf(visualizerConfig.wallpaperDimPercent.toFloat()) }
+    LaunchedEffect(pendingDimCommit) {
+        if (pendingDimCommit) {
+            kotlinx.coroutines.delay(250L)
+            pendingDimCommit = false
+        }
+    }
+    LaunchedEffect(visualizerConfig.wallpaperDimPercent) { pendingDimCommit = false }
+    LaunchedEffect(visualizerConfig.wallpaperDimPercent, isDraggingDim, pendingDimCommit) {
+        if (!isDraggingDim && !pendingDimCommit) {
+            draftDim = visualizerConfig.wallpaperDimPercent.toFloat()
+        }
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("动态壁纸引擎 & 系统下拉快捷磁贴", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "把 33 款音乐可视化特效直接设为手机/平板系统动态壁纸（播放即 60FPS 唤醒、息屏自动省电），还可在下拉通知栏添加「蓝牙编码」「悬浮歌词频谱」「A/B 原声盲听」3 个独立磁贴。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Text("壁纸视觉特效", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.MUSIC_FOUNTAIN,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.RAINBOW_FOUNTAIN,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.AGSL_HOLOGRAPHIC_AURORA,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.CHLADNI_RESONANCE,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.SPHERE_LAT_LON_GLOBE,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.INK_WASH_DIFFUSION,
+                    com.bha.assistant.data.model.WidgetVisualizerStyle.HORIZON_REFLECTION
+                ).forEach { style ->
+                    FilterChip(
+                        selected = visualizerConfig.wallpaperStyle == style,
+                        onClick = { onUpdateWallpaperConfig(style, null, null) },
+                        label = { Text(style.label) }
+                    )
+                }
+            }
+
+            Text("壁纸主色调（支持专辑封面取色）", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    com.bha.assistant.data.model.VisualizerPalette.RAINBOW_PRISM,
+                    com.bha.assistant.data.model.VisualizerPalette.ALBUM_DYNAMIC,
+                    com.bha.assistant.data.model.VisualizerPalette.CYBER_CYAN,
+                    com.bha.assistant.data.model.VisualizerPalette.AURORA_ICE,
+                    com.bha.assistant.data.model.VisualizerPalette.SUNSET_GOLD,
+                    com.bha.assistant.data.model.VisualizerPalette.NEON_VIOLET
+                ).forEach { pal ->
+                    FilterChip(
+                        selected = visualizerConfig.wallpaperPalette == pal,
+                        onClick = { onUpdateWallpaperConfig(null, pal, null) },
+                        label = { Text(pal.label) }
+                    )
+                }
+            }
+
+            Text("壁纸亮度 (${draftDim.roundToInt()}%，适度压暗以防遮挡桌面图标文字)", style = MonoMetricStyle)
+            androidx.compose.material3.Slider(
+                value = draftDim,
+                onValueChange = {
+                    isDraggingDim = true
+                    draftDim = it
+                },
+                onValueChangeFinished = {
+                    isDraggingDim = false
+                    pendingDimCommit = true
+                    onUpdateWallpaperConfig(null, null, draftDim.roundToInt())
+                },
+                valueRange = 20f..100f
+            )
+
+            Button(onClick = {
+                val ok = com.bha.assistant.service.VisualizerWallpaperService.openLiveWallpaperPicker(ctx)
+                if (!ok) onShowMessage("未能调起系统壁纸选择器，请在系统壁纸设置中选择「蓝牙耳机助手 · 实时频谱壁纸」")
+            }) {
+                Text("设为系统动态壁纸")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HearingDoseAndDeviceArchiveCard(
+    settings: GlobalSettings,
+    snapshot: BluetoothAudioSnapshot,
+    onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
+    onResetDoseToday: () -> Unit
+) {
+    val dose = settings.dailyHearingDose
+    val pct = (dose?.cumulativeDosePercent ?: 0f).coerceIn(0f, 200f)
+    val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("听力健康计量 (85dB Dose) & 30天耳机档案", style = MaterialTheme.typography.titleMedium)
+
+            SettingSwitchRow(
+                title = "高音量累计暴露提醒 (NIOSH 85dB 标准)",
+                subtitle = "持续追踪今日高音量聆听累计数，接近 100% 时轻弹窗提示",
+                checked = settings.soundDoseReminderEnabled,
+                onCheckedChange = { enabled -> onUpdateSettings { it.copy(soundDoseReminderEnabled = enabled) } }
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val estDb = snapshot.device?.let {
+                    com.bha.assistant.service.HearingDoseAndProfileTracker.estimateEarSplDb(it.mediaVolumePercent)
+                }
+                Text(
+                    text = String.format(
+                        Locale.ROOT,
+                        "今日累计暴露：%.1f%%（安全 %.0fm · 偏高 %.0fm · 过高 %.0fm%s）",
+                        pct,
+                        dose?.safeMinutes ?: 0f,
+                        dose?.elevatedMinutes ?: 0f,
+                        dose?.highMinutes ?: 0f,
+                        estDb?.let { String.format(Locale.ROOT, " · 当前估算 %.0fdB", it) }.orEmpty()
+                    ),
+                    style = MonoMetricStyle,
+                    color = if (pct >= 85f) StatusWarningAccent else MaterialTheme.colorScheme.primary
+                )
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(onClick = onResetDoseToday) {
+                    Text("清零今日计量")
+                }
+            }
+
+            if (settings.deviceQualityHistories.isNotEmpty()) {
+                HorizontalDivider()
+                Text("近 30 天分耳机连接质量档案", style = MaterialTheme.typography.titleSmall)
+                settings.deviceQualityHistories.forEach { rec ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(rec.deviceName.ifBlank { rec.mac }, style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "${rec.totalConnectedMinutes} 分钟",
+                                    style = MonoMetricStyle,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            val srLabel = com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(rec.avgSampleRateHz)
+                            val rssiText = if (rec.minRssiDbm != null) {
+                                "最低 RSSI ${rec.minRssiDbm} dBm / 均值 ${rec.avgRssiDbm?.roundToInt() ?: rec.minRssiDbm} dBm"
+                            } else "暂未记录 RSSI"
+                            Text(
+                                text = "最近编码 ${rec.lastCodecName} ($srLabel) · 降档 ${rec.downgradeCount} 次 · $rssiText · ${dateFormat.format(Date(rec.lastConnectedAtMs))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiScaleAndDensityCard(
+    uiScale: Float,
+    onUpdateUiScale: (Float) -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("界面缩放与信息密度（同款 FramePad 引擎）", style = MaterialTheme.typography.titleMedium)
+            UiScaleControlContent(
+                uiScale = uiScale,
+                onUpdateUiScale = onUpdateUiScale
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun UiScaleControlContent(
+    uiScale: Float,
+    onUpdateUiScale: (Float) -> Unit
+) {
+    val safeScale = GlobalSettings.normalizeUiScale(uiScale)
+    var isDraggingScale by remember { mutableStateOf(false) }
+    var scaleDraft by remember { mutableFloatStateOf(safeScale) }
+    LaunchedEffect(safeScale) {
+        if (!isDraggingScale) {
+            scaleDraft = safeScale
+        }
+    }
+
+    Text(
+        text = "当前显示缩放：${(scaleDraft * 100).roundToInt()}%（55%–135%，调小比例可让小屏幕平板/手机同屏显示更多卡片与双栏排版）",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(
+            0.58f to "58% 超密",
+            0.68f to "68% 高密",
+            0.78f to "78% 紧凑",
+            0.88f to "88%",
+            1.00f to "100% 标准",
+            1.15f to "115%",
+            1.28f to "128%"
+        ).forEach { (preset, label) ->
+            FilterChip(
+                selected = kotlin.math.abs(scaleDraft - preset) < 0.025f,
+                onClick = {
+                    scaleDraft = preset
+                    onUpdateUiScale(preset)
+                },
+                label = { Text(label, maxLines = 1, softWrap = false) }
+            )
+        }
+    }
+    androidx.compose.material3.Slider(
+        value = scaleDraft,
+        onValueChange = { raw ->
+            isDraggingScale = true
+            scaleDraft = GlobalSettings.normalizeUiScale((raw * 50f).roundToInt() / 50f)
+        },
+        onValueChangeFinished = {
+            isDraggingScale = false
+            onUpdateUiScale(scaleDraft)
+        },
+        valueRange = GlobalSettings.MIN_UI_SCALE..GlobalSettings.MAX_UI_SCALE
     )
 }

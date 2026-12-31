@@ -628,6 +628,14 @@ private fun LinkStabilityAndLosslessAuditCard(
                 )
             }
 
+            snapshot.auracastStatus?.let { aura ->
+                Text(
+                    text = "Auracast 广播：${aura.summary}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (aura.isHardwareSupported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             snapshot.currentRssiDbm?.let { rssi ->
                 val histStr = if (snapshot.rssiHistoryDbm.size > 1) {
                     "  • 趋势：" + snapshot.rssiHistoryDbm.takeLast(6).joinToString("→")

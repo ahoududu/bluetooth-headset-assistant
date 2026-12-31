@@ -1,9 +1,14 @@
 package com.bha.assistant.service
 
 import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -18,6 +23,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import com.bha.assistant.BluetoothHeadsetAssistantApp
+import com.bha.assistant.MainActivity
+import com.bha.assistant.R
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.PlaybackCaptureEngine
 import com.bha.assistant.audio.SharedVisualizerHub
@@ -35,12 +42,14 @@ import kotlinx.coroutines.launch
 /**
  * 全局悬浮迷你歌词 + 实时频谱胶囊服务（需用户授予悬浮窗权限）：
  * - 切到任何其他 App 时在屏幕角落显示可自由拖动的精巧频谱条 + 歌名/当前句 LRC 歌词；
- * - 单击切换折叠/展开或关闭，无需频繁切回主界面。
+ * - 以后台合规前台服务模式运行，避免被后台限制拦截并保证状态与 Tile/Settings 同步。
  */
 class FloatingOverlayService : Service() {
 
     companion object {
         const val ACTION_CLOSE = "com.bha.assistant.ACTION_CLOSE_FLOATING_OVERLAY"
+        private const val CHANNEL_ID = "floating_overlay_spectrum"
+        private const val NOTIFICATION_ID = 2042
 
         fun canDrawOverlays(context: Context): Boolean =
             Settings.canDrawOverlays(context)
@@ -55,10 +64,13 @@ class FloatingOverlayService : Service() {
             runCatching { context.startActivity(intent) }
         }
 
-        fun start(context: Context) {
-            if (!canDrawOverlays(context)) return
+        fun start(context: Context): Boolean {
+            if (!canDrawOverlays(context)) return false
             val intent = Intent(context, FloatingOverlayService::class.java)
-            runCatching { context.startService(intent) }
+            return runCatching {
+                context.startForegroundService(intent)
+                true
+            }.getOrDefault(false)
         }
 
         fun stop(context: Context) {
@@ -80,7 +92,16 @@ class FloatingOverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate() {
         super.onCreate()
-        if (!canDrawOverlays(this)) {
+        ensureChannel()
+        val fgsStarted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, buildNotification())
+            }
+            true
+        }.getOrDefault(false)
+        if (!fgsStarted || !canDrawOverlays(this)) {
             stopSelf()
             return
         }
@@ -142,15 +163,21 @@ class FloatingOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        // 点击右侧关闭区则自动收起停止
+                        // 点击右侧关闭区则使用 Application 作用域异步写回开关后再停服，防止被 onDestroy 取消
                         if (event.x >= view.width * 0.85f) {
                             val app = applicationContext as? BluetoothHeadsetAssistantApp
-                            serviceScope?.launch(Dispatchers.IO) {
-                                app?.settingsRepository?.updateGlobalSettings {
-                                    it.copy(floatingOverlayEnabled = false)
+                            if (app != null) {
+                                app.appScope.launch(Dispatchers.IO) {
+                                    app.settingsRepository.updateGlobalSettings {
+                                        it.copy(floatingOverlayEnabled = false)
+                                    }
+                                    kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                                        stopSelf()
+                                    }
                                 }
+                            } else {
+                                stopSelf()
                             }
-                            stopSelf()
                         } else {
                             // 其余区域点击打开主界面频谱工作台
                             runCatching {
@@ -217,7 +244,44 @@ class FloatingOverlayService : Service() {
         serviceScope?.cancel()
         serviceScope = null
         SharedVisualizerHub.release("floating_overlay")
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID,
+                "悬浮歌词频谱胶囊",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                setShowBadge(false)
+            }
+        )
+    }
+
+    private fun buildNotification(): Notification {
+        val openPi = PendingIntent.getActivity(
+            this,
+            241,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val closePi = PendingIntent.getService(
+            this,
+            242,
+            Intent(this, FloatingOverlayService::class.java).setAction(ACTION_CLOSE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("悬浮歌词频谱胶囊运行中")
+            .setContentText("点击关闭胶囊或回到工作台")
+            .setContentIntent(openPi)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "关闭胶囊", closePi).build())
+            .build()
     }
 
     private inner class FloatingMiniSpectrumView(context: Context) : View(context), Choreographer.FrameCallback {

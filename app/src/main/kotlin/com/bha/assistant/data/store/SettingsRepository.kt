@@ -372,13 +372,25 @@ class SettingsRepository internal constructor(
             val safeRoot = buildJsonObject {
                 for ((k, v) in rootObj) {
                     when (k) {
-                        "modules" -> {
+                        "modules", "autoSavedCustomModules", "previousModulesSnapshot" -> {
                             val arr = runCatching { v.jsonArray }.getOrNull()
                             if (arr != null) {
-                                putJsonArray("modules") {
+                                putJsonArray(k) {
                                     arr.forEach { elem ->
                                         runCatching {
                                             json.decodeFromJsonElement<com.bha.assistant.data.model.VisualizerModuleConfig>(elem)
+                                        }.getOrNull()?.let { add(elem) }
+                                    }
+                                }
+                            }
+                        }
+                        "userCustomPresets" -> {
+                            val arr = runCatching { v.jsonArray }.getOrNull()
+                            if (arr != null) {
+                                putJsonArray(k) {
+                                    arr.forEach { elem ->
+                                        runCatching {
+                                            json.decodeFromJsonElement<com.bha.assistant.data.model.CustomVisualizerPreset>(elem)
                                         }.getOrNull()?.let { add(elem) }
                                     }
                                 }

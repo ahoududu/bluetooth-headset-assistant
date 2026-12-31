@@ -22,6 +22,16 @@
         android:contentDescription="音频频谱波形"
         android:scaleType="fitXY" />
 
+    <!-- 右下角隐形热区：不展开 HUD 即可直接单击循环切换下一款频谱特效样式 -->
+    <FrameLayout
+        android:id="@+id/viz_corner_hotspot_next"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="4dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="切换下一种频谱样式" />
+
     <LinearLayout
         android:id="@+id/viz_hud_overlay"
         android:layout_width="match_parent"

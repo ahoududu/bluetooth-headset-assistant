@@ -248,6 +248,9 @@ object WidgetVisualizerRenderer {
             VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA -> drawAgslFallbackFluid(
                 canvas, w, h, effectiveBars, rmsLevel, c, isLive, type == VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA
             )
+            VisualizerWidgetType.CHLADNI_RESONANCE -> drawChladniResonance(canvas, w, h, effectiveBars, rmsLevel, palette, c, isLive)
+            VisualizerWidgetType.SPHERE_LAT_LON_GLOBE -> drawSphereLatLonGlobe(canvas, w, h, effectiveBars, rmsLevel, palette, c, isLive)
+            VisualizerWidgetType.INK_WASH_DIFFUSION -> drawInkWashDiffusion(canvas, w, h, effectiveBars, rmsLevel, c, isLive)
         }
         if (cleanCfg.showNowPlayingOverlay && nowPlaying.isActive && nowPlaying.title.isNotBlank() && h >= 80) {
             drawNowPlayingOverlay(canvas, w, h, nowPlaying, c)
@@ -2608,5 +2611,189 @@ object WidgetVisualizerRenderer {
         )
         paint.alpha = if (isLive) (140 + (highE * 90f).toInt()).coerceIn(90, 235) else 95
         canvas.drawCircle(cx2, cy2, (r * 0.85f).coerceAtLeast(14f), paint)
+    }
+
+    private fun drawChladniResonance(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        palette: VisualizerPalette,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val t = ((System.currentTimeMillis() / 36L) % 10_000L) * 0.03f
+        val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(bars.toFloatArray(), rms, rms)
+        val nMode = (2 + (lowE * 4.5f).toInt()).coerceIn(2, 6)
+        val mMode = (3 + (midE * 5.0f).toInt()).coerceIn(3, 8)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val scaleR = minOf(w, h) * 0.44f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val useRainbow = palette == VisualizerPalette.RAINBOW_PRISM
+        val pi = kotlin.math.PI.toFloat()
+
+        // 在网格上求解近似零振幅线以点描克拉尼沙粒图案（无状态确定性可完美支持 Widget 与 MP4 导出）
+        val steps = 22
+        for (ix in -steps..steps step 2) {
+            for (iy in -steps..steps step 2) {
+                val ux = ix.toFloat() / steps
+                val uy = iy.toFloat() / steps
+                val valF = cos((nMode * pi * ux + t * 0.25f).toDouble()).toFloat() *
+                    cos((mMode * pi * uy).toDouble()).toFloat() -
+                    cos((mMode * pi * ux).toDouble()).toFloat() *
+                    cos((nMode * pi * uy + t * 0.25f).toDouble()).toFloat()
+                if (kotlin.math.abs(valF) < 0.26f) {
+                    val radial = kotlin.math.sqrt(ux * ux + uy * uy).coerceIn(0f, 1.4f) / 1.4f
+                    paint.color = if (useRainbow) {
+                        android.graphics.Color.HSVToColor(floatArrayOf((radial * 280f + t * 40f) % 360f, 0.85f, 0.98f))
+                    } else {
+                        when {
+                            radial < 0.35f -> c.low
+                            radial < 0.72f -> c.mid
+                            else -> c.high
+                        }
+                    }
+                    paint.alpha = if (isLive) ((1f - kotlin.math.abs(valF) / 0.26f) * 230).toInt().coerceIn(80, 245) else 110
+                    val dotR = (1.6f + highE * 1.8f) * (minOf(w, h) / 240f).coerceIn(0.8f, 1.8f)
+                    canvas.drawCircle(cx + ux * scaleR, cy + uy * scaleR, dotR, paint)
+                }
+            }
+        }
+    }
+
+    private fun drawSphereLatLonGlobe(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        palette: VisualizerPalette,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val t = ((System.currentTimeMillis() / 36L) % 10_000L) * 0.035f
+        val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(bars.toFloatArray(), rms, rms)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val baseR = minOf(w, h) * (0.33f + lowE * 0.07f)
+        val cosY = cos(t.toDouble()).toFloat()
+        val sinY = sin(t.toDouble()).toFloat()
+        val tiltX = 0.35f
+        val cosX = cos(tiltX.toDouble()).toFloat()
+        val sinX = sin(tiltX.toDouble()).toFloat()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (minOf(w, h) / 140f).coerceIn(1.2f, 2.8f)
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val useRainbow = palette == VisualizerPalette.RAINBOW_PRISM
+        val latCount = 8
+        val lonCount = 18
+
+        for (lat in 1 until latCount) {
+            val phi = (lat.toFloat() / latCount) * kotlin.math.PI.toFloat() - (kotlin.math.PI.toFloat() * 0.5f)
+            val cosPhi = cos(phi.toDouble()).toFloat()
+            val sinPhi = sin(phi.toDouble()).toFloat()
+            val eLat = bars[(lat * 2).coerceIn(0, bars.lastIndex)]
+            paint.color = if (useRainbow) {
+                android.graphics.Color.HSVToColor(floatArrayOf((lat * 42f + t * 50f) % 360f, 0.85f, 0.96f))
+            } else {
+                when {
+                    eLat > 0.6f -> c.high
+                    eLat > 0.3f -> c.mid
+                    else -> c.low
+                }
+            }
+            var prevX = 0f
+            var prevY = 0f
+            var hasPrev = false
+            for (lon in 0..lonCount) {
+                val theta = (lon.toFloat() / lonCount) * (kotlin.math.PI.toFloat() * 2f)
+                val bIdx = (lon * 2 + lat * 3) % bars.size.coerceAtLeast(1)
+                val rL = baseR * (1f + bars[bIdx] * 0.32f)
+                val x0 = rL * cosPhi * cos(theta.toDouble()).toFloat()
+                val y0 = rL * sinPhi
+                val z0 = rL * cosPhi * sin(theta.toDouble()).toFloat()
+                val xr = x0 * cosY + z0 * sinY
+                val zr = -x0 * sinY + z0 * cosY
+                val yr = y0 * cosX - zr * sinX
+                val zf = y0 * sinX + zr * cosX
+                val persp = 1f / (1f - zf / (baseR * 3.8f)).coerceAtLeast(0.45f)
+                val sx = cx + xr * persp
+                val sy = cy + yr * persp
+                val a = if (isLive) ((zf / baseR + 1.15f) / 2.3f * 230).toInt().coerceIn(45, 240) else 100
+                paint.alpha = a
+                if (hasPrev) canvas.drawLine(prevX, prevY, sx, sy, paint)
+                if (lon < lonCount && zf > -baseR * 0.2f) {
+                    dotPaint.color = c.cap
+                    dotPaint.alpha = a
+                    canvas.drawCircle(sx, sy, 1.5f + bars[bIdx] * 2.2f + midE * 0.6f, dotPaint)
+                }
+                prevX = sx
+                prevY = sy
+                hasPrev = true
+            }
+        }
+    }
+
+    private fun drawInkWashDiffusion(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean
+    ) {
+        val t = ((System.currentTimeMillis() / 36L) % 10_000L) * 0.03f
+        val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(bars.toFloatArray(), rms, rms)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val path = Path()
+        val layers = 5
+        val steps = 30
+        for (layer in 0 until layers) {
+            val depth = layer.toFloat() / (layers - 1)
+            val baseY = h * (0.34f + depth * 0.36f)
+            val amp = h * (0.14f + (1f - depth) * 0.10f) * (0.45f + (if (layer % 2 == 0) lowE else midE) * 0.85f)
+            val baseColor = when (layer) {
+                0 -> c.high
+                1 -> c.mid
+                2 -> c.low
+                3 -> android.graphics.Color.parseColor("#1E293B")
+                else -> c.background
+            }
+            path.reset()
+            path.moveTo(0f, h.toFloat())
+            for (s in 0..steps) {
+                val u = s.toFloat() / steps
+                val x = u * w
+                val bIdx = (u * (bars.size - 1)).toInt().coerceIn(0, bars.lastIndex)
+                val w1 = sin((u * 5.5f + t * (0.5f + depth * 0.35f) + layer * 1.4f).toDouble()).toFloat()
+                val y = (baseY - amp * (0.4f + bars[bIdx] * 0.75f) + w1 * h * 0.032f).coerceIn(h * 0.08f, h * 0.88f)
+                path.lineTo(x, y)
+            }
+            path.lineTo(w.toFloat(), h.toFloat())
+            path.close()
+            fillPaint.color = baseColor
+            fillPaint.alpha = when (layer) {
+                0 -> if (isLive) 75 else 45
+                1 -> if (isLive) 95 else 55
+                2 -> if (isLive) 125 else 75
+                3 -> 175
+                else -> 230
+            }
+            canvas.drawPath(path, fillPaint)
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c.cap }
+        for (k in 0 until 26) {
+            val u = ((k * 0.173f + t * 0.025f * (0.6f + (k % 3) * 0.3f)) % 1f + 1f) % 1f
+            val bIdx = (u * (bars.size - 1)).toInt().coerceIn(0, bars.lastIndex)
+            val sx = u * w
+            val sy = h * (0.16f + ((k * 0.317f) % 0.62f)) - bars[bIdx] * h * 0.08f
+            dotPaint.alpha = if (isLive) (90 + (highE * 130f).toInt()).coerceIn(60, 240) else 80
+            canvas.drawCircle(sx, sy.coerceIn(4f, h - 4f), 1.4f + (k % 3) * 0.7f, dotPaint)
+        }
     }
 }

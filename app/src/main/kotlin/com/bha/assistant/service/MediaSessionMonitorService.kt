@@ -151,7 +151,7 @@ object MediaSessionRepository {
             positionUpdatedElapsedMs = SystemClock.elapsedRealtime(),
             playbackSpeed = speed,
             artwork = safeThumb,
-            albumPalette = reusePalette ?: prev.albumPalette,
+            albumPalette = reusePalette,
             updatedAtMs = System.currentTimeMillis()
         )
 

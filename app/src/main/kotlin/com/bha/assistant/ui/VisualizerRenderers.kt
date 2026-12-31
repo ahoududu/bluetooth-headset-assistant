@@ -578,6 +578,24 @@ fun VisualizerModuleContent(
             colors = colors,
             holographicMode = true
         )
+        VisualizerWidgetType.CHLADNI_RESONANCE -> ChladniResonanceCanvas(
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
+        )
+        VisualizerWidgetType.SPHERE_LAT_LON_GLOBE -> SphereLatLonGlobeCanvas(
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
+        )
+        VisualizerWidgetType.INK_WASH_DIFFUSION -> InkWashDiffusionCanvas(
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors
+        )
     }
 }
 
@@ -5638,6 +5656,382 @@ fun AgslShaderVisualizerCanvas(
                     ),
                     radius = rBase * 0.85f,
                     center = Offset(cx2, cy2)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ChladniResonanceCanvas(
+    modifier: Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
+) {
+    val barsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
+    val bandEma = remember { FloatArray(3) }
+    val phaseState = remember { floatArrayOf(0f) }
+    var lastTick by remember { mutableLongStateOf(-1L) }
+    val count = 420
+    val px = remember { FloatArray(count) { ((it * 37 % 100) / 100f) * 2f - 1f } }
+    val py = remember { FloatArray(count) { ((it * 73 % 100) / 100f) * 2f - 1f } }
+
+    Surface(
+        color = colors.background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+            val tick = runtime.drawTick
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f) return@Canvas
+
+            val modBars = runtime.barsArrayFor(config.id)
+            val barCount = config.barCount.coerceIn(16, 128)
+            AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars, barsScratch, barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            )
+            val (rawLow, rawMid, rawHigh) = AudioSpectrumMonitor.computeBandEnergyAndCrest(
+                barsScratch, runtime.smoothedRms, runtime.peakLevel
+            )
+            val smoothKeep = config.smoothingFactor.coerceIn(0.1f, 0.92f)
+            val alpha = (1f - smoothKeep * 0.88f).coerceIn(0.08f, 0.9f)
+            bandEma[0] = bandEma[0] * (1f - alpha) + rawLow * alpha
+            bandEma[1] = bandEma[1] * (1f - alpha) + rawMid * alpha
+            bandEma[2] = bandEma[2] * (1f - alpha) + rawHigh * alpha
+            val lowE = bandEma[0]
+            val midE = bandEma[1]
+            val highE = bandEma[2]
+            val speedMult = config.peakDecaySpeed.coerceIn(0.3f, 2.2f)
+            val glow = config.glowIntensity.coerceIn(0f, 1f)
+            val beat = runtime.beatPulse.coerceIn(0f, 1f)
+            if (tick != lastTick) {
+                lastTick = tick
+                phaseState[0] += (0.014f + beat * 0.04f) * speedMult
+            }
+            val phaseShift = phaseState[0]
+            val nMode = (2 + (lowE * 4.5f).toInt()).coerceIn(2, 6)
+            val mMode = (3 + (midE * 5.2f).toInt()).coerceIn(3, 8)
+            val useRainbow = config.palette == VisualizerPalette.RAINBOW_PRISM
+            val scaleR = minOf(w, h) * 0.44f
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val pi = kotlin.math.PI.toFloat()
+
+            if (config.showGrid) {
+                drawLine(colors.grid.copy(alpha = 0.55f), Offset(cx - scaleR, cy), Offset(cx + scaleR, cy), strokeWidth = 1f)
+                drawLine(colors.grid.copy(alpha = 0.55f), Offset(cx, cy - scaleR), Offset(cx, cy + scaleR), strokeWidth = 1f)
+                drawRect(
+                    color = colors.grid.copy(alpha = 0.45f),
+                    topLeft = Offset(cx - scaleR, cy - scaleR),
+                    size = Size(scaleR * 2f, scaleR * 2f),
+                    style = Stroke(width = 1f)
+                )
+            }
+
+            if (glow > 0.02f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.mid.copy(alpha = (0.14f + highE * 0.25f) * (0.4f + glow * 0.8f)), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = scaleR * (0.9f + glow * 0.35f)
+                    ),
+                    radius = scaleR * (0.9f + glow * 0.35f),
+                    center = Offset(cx, cy)
+                )
+            }
+
+            val settleRate = (0.04f + (lowE + midE) * 0.09f + beat * 0.14f).coerceIn(0.02f, 0.35f)
+            val shake = 0.008f + highE * 0.028f + beat * 0.02f
+            val eps = 0.02f
+
+            for (i in 0 until count) {
+                var x = px[i]
+                var y = py[i]
+                fun evalField(ux: Float, uy: Float): Float {
+                    val c1 = cos((nMode * pi * ux + phaseShift * 0.2f).toDouble()).toFloat()
+                    val c2 = cos((mMode * pi * uy).toDouble()).toFloat()
+                    val c3 = cos((mMode * pi * ux).toDouble()).toFloat()
+                    val c4 = cos((nMode * pi * uy + phaseShift * 0.2f).toDouble()).toFloat()
+                    return c1 * c2 - c3 * c4
+                }
+                val f0 = evalField(x, y)
+                val gx = (evalField(x + eps, y) - evalField(x - eps, y)) / (2f * eps)
+                val gy = (evalField(x, y + eps) - evalField(x, y - eps)) / (2f * eps)
+                x -= f0 * gx * settleRate * 0.015f
+                y -= f0 * gy * settleRate * 0.015f
+                val jx = sin((i * 19.7f + phaseShift * 11f).toDouble()).toFloat() * shake * 0.35f
+                val jy = cos((i * 23.1f + phaseShift * 9f).toDouble()).toFloat() * shake * 0.35f
+                x = (x + jx).coerceIn(-0.98f, 0.98f)
+                y = (y + jy).coerceIn(-0.98f, 0.98f)
+                px[i] = x
+                py[i] = y
+
+                val sx = cx + x * scaleR
+                val sy = cy + y * scaleR
+                val radial = sqrt(x * x + y * y).coerceIn(0f, 1.414f) / 1.414f
+                val col = if (useRainbow) {
+                    Color.hsv(((radial * 280f + phaseShift * 35f) % 360f + 360f) % 360f, 0.85f, 0.98f)
+                } else {
+                    when {
+                        radial < 0.35f -> colors.low
+                        radial < 0.72f -> colors.mid
+                        else -> colors.high
+                    }
+                }
+                val dotAlpha = (0.48f + (1f - kotlin.math.abs(f0).coerceIn(0f, 1f)) * 0.45f).coerceIn(0.25f, 0.95f)
+                val dotR = (1.6f + (1f - radial * 0.3f) * 1.4f + beat * 1.2f + glow * 0.7f).dp.toPx() * 0.45f
+                drawCircle(color = col.copy(alpha = dotAlpha), radius = dotR.coerceIn(1.3f, 5.2f), center = Offset(sx, sy))
+            }
+        }
+    }
+}
+
+@Composable
+fun SphereLatLonGlobeCanvas(
+    modifier: Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
+) {
+    val barsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
+    val bandEma = remember { FloatArray(3) }
+    val rotState = remember { floatArrayOf(0f) }
+    var lastTick by remember { mutableLongStateOf(-1L) }
+    val latCount = 10
+    val lonCount = 22
+
+    Surface(
+        color = colors.background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+            val tick = runtime.drawTick
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f) return@Canvas
+
+            val modBars = runtime.barsArrayFor(config.id)
+            val barCount = config.barCount.coerceIn(16, 128)
+            AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars, barsScratch, barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            )
+            val (rawLow, rawMid, rawHigh) = AudioSpectrumMonitor.computeBandEnergyAndCrest(
+                barsScratch, runtime.smoothedRms, runtime.peakLevel
+            )
+            val smoothKeep = config.smoothingFactor.coerceIn(0.1f, 0.92f)
+            val alpha = (1f - smoothKeep * 0.88f).coerceIn(0.08f, 0.9f)
+            bandEma[0] = bandEma[0] * (1f - alpha) + rawLow * alpha
+            bandEma[1] = bandEma[1] * (1f - alpha) + rawMid * alpha
+            bandEma[2] = bandEma[2] * (1f - alpha) + rawHigh * alpha
+            val lowE = bandEma[0]
+            val midE = bandEma[1]
+            val highE = bandEma[2]
+            val speedMult = config.peakDecaySpeed.coerceIn(0.3f, 2.2f)
+            val glow = config.glowIntensity.coerceIn(0f, 1f)
+            val beat = runtime.beatPulse.coerceIn(0f, 1f)
+            if (tick != lastTick) {
+                lastTick = tick
+                rotState[0] += (0.015f + lowE * 0.032f + beat * 0.03f) * speedMult
+            }
+            val rotY = rotState[0]
+            val cosY = cos(rotY.toDouble()).toFloat()
+            val sinY = sin(rotY.toDouble()).toFloat()
+            val tiltX = 0.34f + sin((rotY * 0.45f).toDouble()).toFloat() * 0.14f
+            val cosX = cos(tiltX.toDouble()).toFloat()
+            val sinX = sin(tiltX.toDouble()).toFloat()
+
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val baseR = minOf(w, h) * (0.31f + lowE * 0.06f + beat * 0.04f)
+            val useRainbow = config.palette == VisualizerPalette.RAINBOW_PRISM
+            val strokePx = config.lineWidthDp.dp.toPx().coerceIn(1.1f, 3.6f) * 0.65f
+
+            if (config.showGrid) {
+                drawCircle(color = colors.grid.copy(alpha = 0.5f), radius = baseR * 1.18f, center = Offset(cx, cy), style = Stroke(width = 1f))
+                drawLine(colors.grid.copy(alpha = 0.4f), Offset(cx - baseR * 1.25f, cy), Offset(cx + baseR * 1.25f, cy), strokeWidth = 1f)
+            }
+
+            if (glow > 0.02f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.low.copy(alpha = (0.16f + midE * 0.22f) * (0.4f + glow * 0.8f)), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = baseR * (1.25f + glow * 0.35f)
+                    ),
+                    radius = baseR * (1.25f + glow * 0.35f),
+                    center = Offset(cx, cy)
+                )
+            }
+
+            for (latIdx in 1 until latCount) {
+                val phi = (latIdx.toFloat() / latCount) * kotlin.math.PI.toFloat() - (kotlin.math.PI.toFloat() * 0.5f)
+                val sinPhi = sin(phi.toDouble()).toFloat()
+                val cosPhi = cos(phi.toDouble()).toFloat()
+                val bandPos = ((latIdx.toFloat() / latCount) * (barCount - 1)).toInt().coerceIn(0, barCount - 1)
+                val eLat = barsScratch[bandPos]
+                val col = if (useRainbow) {
+                    Color.hsv(((latIdx * 36f + rotY * 45f) % 360f + 360f) % 360f, 0.85f, 0.96f)
+                } else {
+                    when {
+                        eLat > 0.65f -> colors.high
+                        eLat > 0.35f -> colors.mid
+                        else -> colors.low
+                    }
+                }
+
+                var prevX = 0f
+                var prevY = 0f
+                var hasPrev = false
+                for (lonIdx in 0..lonCount) {
+                    val theta = (lonIdx.toFloat() / lonCount) * (kotlin.math.PI.toFloat() * 2f)
+                    val bIdx = ((lonIdx * 3 + latIdx * 5) % barCount.coerceAtLeast(1))
+                    val rLocal = baseR * (1f + barsScratch[bIdx] * 0.34f)
+                    val x0 = rLocal * cosPhi * cos(theta.toDouble()).toFloat()
+                    val y0 = rLocal * sinPhi
+                    val z0 = rLocal * cosPhi * sin(theta.toDouble()).toFloat()
+
+                    val xr = x0 * cosY + z0 * sinY
+                    val zr = -x0 * sinY + z0 * cosY
+                    val yr = y0 * cosX - zr * sinX
+                    val zf = y0 * sinX + zr * cosX
+
+                    val persp = 1f / (1f - zf / (baseR * 3.8f)).coerceAtLeast(0.45f)
+                    val sx = cx + xr * persp
+                    val sy = cy + yr * persp
+                    val depthAlpha = ((zf / baseR + 1.15f) / 2.3f).coerceIn(0.16f, 0.95f)
+
+                    if (hasPrev) {
+                        drawLine(
+                            color = col.copy(alpha = depthAlpha * 0.78f),
+                            start = Offset(prevX, prevY),
+                            end = Offset(sx, sy),
+                            strokeWidth = strokePx * (0.7f + depthAlpha * 0.5f)
+                        )
+                    }
+                    if (lonIdx < lonCount && zf > -baseR * 0.25f) {
+                        val nodeR = (1.4f + barsScratch[bIdx] * 2.6f + highE * 1.2f).coerceIn(1.4f, 5.2f)
+                        drawCircle(color = colors.peakCap.copy(alpha = depthAlpha * 0.9f), radius = nodeR, center = Offset(sx, sy))
+                    }
+                    prevX = sx
+                    prevY = sy
+                    hasPrev = true
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun InkWashDiffusionCanvas(
+    modifier: Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors
+) {
+    val barsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
+    val bandEma = remember { FloatArray(3) }
+    val phaseState = remember { floatArrayOf(0f) }
+    var lastTick by remember { mutableLongStateOf(-1L) }
+
+    Surface(
+        color = colors.background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+            val tick = runtime.drawTick
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f) return@Canvas
+
+            val modBars = runtime.barsArrayFor(config.id)
+            val barCount = config.barCount.coerceIn(16, 128)
+            AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars, barsScratch, barCount, config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            )
+            val (rawLow, rawMid, rawHigh) = AudioSpectrumMonitor.computeBandEnergyAndCrest(
+                barsScratch, runtime.smoothedRms, runtime.peakLevel
+            )
+            val smoothKeep = config.smoothingFactor.coerceIn(0.1f, 0.92f)
+            val alpha = (1f - smoothKeep * 0.88f).coerceIn(0.08f, 0.9f)
+            bandEma[0] = bandEma[0] * (1f - alpha) + rawLow * alpha
+            bandEma[1] = bandEma[1] * (1f - alpha) + rawMid * alpha
+            bandEma[2] = bandEma[2] * (1f - alpha) + rawHigh * alpha
+            val lowE = bandEma[0]
+            val midE = bandEma[1]
+            val highE = bandEma[2]
+            val speedMult = config.peakDecaySpeed.coerceIn(0.3f, 2.2f)
+            val glow = config.glowIntensity.coerceIn(0f, 1f)
+            val beat = runtime.beatPulse.coerceIn(0f, 1f)
+            if (tick != lastTick) {
+                lastTick = tick
+                phaseState[0] += (0.014f + lowE * 0.025f) * speedMult
+            }
+            val t = phaseState[0]
+
+            val layers = 5
+            val stepCount = 36
+            val horizonY = h * 0.72f
+            val layerPath = Path()
+
+            if (config.showGrid) {
+                drawLine(colors.grid.copy(alpha = 0.45f), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = 1f)
+            }
+
+            for (layer in 0 until layers) {
+                val depthFrac = layer.toFloat() / (layers - 1)
+                val baseY = h * (0.34f + depthFrac * 0.36f)
+                val amp = h * (0.14f + (1f - depthFrac) * 0.10f) * (0.45f + (if (layer % 2 == 0) lowE else midE) * 0.85f)
+                val glowBoost = 0.75f + glow * 0.45f
+                val inkColor = when (layer) {
+                    0 -> colors.high.copy(alpha = ((0.22f + highE * 0.12f) * glowBoost).coerceIn(0.1f, 0.7f))
+                    1 -> colors.mid.copy(alpha = ((0.28f + midE * 0.16f) * glowBoost).coerceIn(0.12f, 0.78f))
+                    2 -> colors.low.copy(alpha = ((0.38f + lowE * 0.18f) * glowBoost).coerceIn(0.15f, 0.85f))
+                    3 -> Color(0xFF1E293B).copy(alpha = 0.65f)
+                    else -> colors.background.copy(alpha = 0.90f)
+                }
+
+                layerPath.reset()
+                layerPath.moveTo(0f, h)
+                for (s in 0..stepCount) {
+                    val u = s.toFloat() / stepCount
+                    val x = u * w
+                    val bIdx = (u * (barCount - 1)).toInt().coerceIn(0, barCount - 1)
+                    val specE = barsScratch[bIdx]
+                    val wave1 = sin((u * 5.5f + t * (0.5f + depthFrac * 0.35f) + layer * 1.4f).toDouble()).toFloat()
+                    val wave2 = cos((u * 11.2f - t * 0.4f + layer * 0.9f).toDouble()).toFloat()
+                    val y = (baseY - amp * (0.4f + specE * 0.75f) + wave1 * h * 0.032f + wave2 * h * 0.015f)
+                        .coerceIn(h * 0.08f, horizonY + h * 0.16f)
+                    layerPath.lineTo(x, y)
+                }
+                layerPath.lineTo(w, h)
+                layerPath.close()
+
+                drawPath(
+                    path = layerPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(inkColor, inkColor.copy(alpha = inkColor.alpha * 0.18f)),
+                        startY = h * 0.15f,
+                        endY = h
+                    )
+                )
+            }
+
+            val speckCount = 34
+            for (k in 0 until speckCount) {
+                val u = ((k * 0.173f + t * 0.025f * (0.6f + (k % 3) * 0.3f)) % 1f + 1f) % 1f
+                val bIdx = (u * (barCount - 1)).toInt().coerceIn(0, barCount - 1)
+                val sx = u * w
+                val sy = h * (0.15f + ((k * 0.317f) % 0.62f)) - barsScratch[bIdx] * h * 0.08f - beat * h * 0.04f
+                val alphaDot = ((0.25f + highE * 0.45f + barsScratch[bIdx] * 0.25f) * (0.65f + glow * 0.55f)).coerceIn(0.15f, 0.95f)
+                drawCircle(
+                    color = colors.peakCap.copy(alpha = alphaDot),
+                    radius = 1.1f + (k % 3) * 0.7f + beat * 0.9f + glow * 0.6f,
+                    center = Offset(sx, sy.coerceIn(4f, h - 4f))
                 )
             }
         }
