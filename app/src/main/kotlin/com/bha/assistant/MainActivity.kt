@@ -653,6 +653,14 @@ private fun BluetoothHeadsetAssistantRoot(
                     onOpenSoundSettings = onOpenSoundSettings,
                     onSetGridColumns = { viewModel.setVisualizerColumns(it) },
                     onApplyPreset = { viewModel.applyVisualizerPreset(it) },
+                    onApplyCustomPreset = { viewModel.applyUserCustomVisualizerPreset(it) },
+                    onSaveCustomPreset = { name, desc, overwriteId ->
+                        viewModel.saveUserVisualizerPreset(name, desc, overwriteId)
+                    },
+                    onDeleteCustomPreset = { viewModel.deleteUserVisualizerPreset(it) },
+                    onRestoreAutoSavedDraft = { viewModel.restoreAutoSavedVisualizerDraft() },
+                    onUndoPresetSwitch = { viewModel.undoLastVisualizerPresetSwitch() },
+                    onDismissPresetUndoBanner = { viewModel.dismissVisualizerPresetUndoBanner() },
                     onAddModule = { viewModel.addVisualizerModule(it) },
                     onDuplicateModule = { viewModel.duplicateVisualizerModule(it) },
                     onRemoveModule = { viewModel.removeVisualizerModule(it) },

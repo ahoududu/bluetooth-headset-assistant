@@ -483,6 +483,48 @@ data class CompositeWidgetInstanceConfig(
 }
 
 /**
+ * 预置组合分类。
+ */
+@Serializable
+enum class VisualizerPresetCategory(val label: String) {
+    PRO_AUDIO("专业监听"),
+    CINEMATIC("光影舞台"),
+    AMBIENT("桌面摆台")
+}
+
+/**
+ * 单个内置频谱预置组元信息。
+ */
+data class BuiltInVisualizerPresetSpec(
+    val id: Int,
+    val key: String,
+    val name: String,
+    val subtitle: String,
+    val category: VisualizerPresetCategory,
+    val highlightBadge: String = "",
+    val builder: () -> List<VisualizerModuleConfig>
+)
+
+/**
+ * 用户自定义保存的频谱组合。
+ */
+@Serializable
+data class CustomVisualizerPreset(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val updatedAtMs: Long = 0L,
+    val modules: List<VisualizerModuleConfig> = emptyList()
+) {
+    fun sanitized(): CustomVisualizerPreset = copy(
+        id = id.trim().ifBlank { "user_0" },
+        name = name.trim().ifBlank { "我的组合" }.take(32),
+        description = description.trim().take(96),
+        modules = modules.map { it.sanitized() }
+    )
+}
+
+/**
  * 持久化保存的可视化工作台整体排版与桌面小组件样式配置。
  */
 @Serializable
@@ -504,6 +546,15 @@ data class VisualizerWorkspaceConfig(
     val showNowPlayingOverlay: Boolean = true,
     val showLyricsOverlay: Boolean = true,
     val screensaverClockEnabled: Boolean = false,
+    val activePresetKey: String? = null,
+    val hasCustomEditsSincePreset: Boolean = false,
+    val autoSavedCustomModules: List<VisualizerModuleConfig>? = null,
+    val autoSavedCustomAtMs: Long = 0L,
+    val previousModulesSnapshot: List<VisualizerModuleConfig>? = null,
+    val previousSnapshotLabel: String? = null,
+    val previousPresetKey: String? = null,
+    val previousCustomEdits: Boolean = false,
+    val userCustomPresets: List<CustomVisualizerPreset> = emptyList(),
     val widgetVisualizerInstances: Map<String, WidgetVisualizerInstanceConfig> = emptyMap(),
     val compositeWidgetInstances: Map<String, CompositeWidgetInstanceConfig> = emptyMap()
 ) {
@@ -521,6 +572,9 @@ data class VisualizerWorkspaceConfig(
             44_100, 48_000, 96_000, 192_000 -> visualizerSampleRateOverrideHz
             else -> 0
         },
+        autoSavedCustomModules = autoSavedCustomModules?.map { it.sanitized() }?.takeIf { it.isNotEmpty() },
+        previousModulesSnapshot = previousModulesSnapshot?.map { it.sanitized() }?.takeIf { it.isNotEmpty() },
+        userCustomPresets = userCustomPresets.map { it.sanitized() }.filter { it.modules.isNotEmpty() }.take(32),
         widgetVisualizerInstances = widgetVisualizerInstances.mapValues { (_, v) -> v.sanitized() },
         compositeWidgetInstances = compositeWidgetInstances.mapValues { (_, v) -> v.sanitized() }
     )
@@ -567,7 +621,16 @@ object VisualizerPresets {
             heightDp = 240,
             palette = VisualizerPalette.FOOBAR_CLASSIC,
             renderStyle = VisualizerRenderStyle.BARS_LED,
-            barCount = 32
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            barCount = 48,
+            gainMultiplier = 1.08f,
+            smoothingFactor = 0.52f,
+            peakDecaySpeed = 0.9f,
+            minFreqHz = 25,
+            maxFreqHz = 18000,
+            cornerRadiusDp = 3.0f,
+            barGapDp = 1.8f,
+            glowIntensity = 0.45f
         ),
         VisualizerModuleConfig(
             id = "mod_osc",
@@ -575,7 +638,12 @@ object VisualizerPresets {
             title = "锁相示波器",
             widthCols12 = 6,
             heightDp = 240,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.42f,
+            lineWidthDp = 2.5f,
+            glowIntensity = 0.55f
         ),
         VisualizerModuleConfig(
             id = "mod_waterfall",
@@ -584,7 +652,11 @@ object VisualizerPresets {
             widthCols12 = 8,
             heightDp = 220,
             palette = VisualizerPalette.THERMAL_FIRE,
-            barCount = 48
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 72,
+            minFreqHz = 25,
+            maxFreqHz = 18000,
+            glowIntensity = 0.4f
         ),
         VisualizerModuleConfig(
             id = "mod_vu",
@@ -592,7 +664,11 @@ object VisualizerPresets {
             title = "模拟指针 VU 表",
             widthCols12 = 4,
             heightDp = 220,
-            palette = VisualizerPalette.FOOBAR_CLASSIC
+            palette = VisualizerPalette.FOOBAR_CLASSIC,
+            cardTheme = VisualizerCardTheme.CHARCOAL_MATTE,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.62f,
+            glowIntensity = 0.45f
         )
     )
 
@@ -604,7 +680,13 @@ object VisualizerPresets {
             widthCols12 = 8,
             heightDp = 240,
             palette = VisualizerPalette.CYBER_CYAN,
-            barCount = 36
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            gainMultiplier = 1.1f,
+            smoothingFactor = 0.52f,
+            minFreqHz = 28,
+            maxFreqHz = 16000,
+            glowIntensity = 0.52f
         ),
         VisualizerModuleConfig(
             id = "ms_phase",
@@ -612,7 +694,11 @@ object VisualizerPresets {
             title = "李萨如相位声场",
             widthCols12 = 4,
             heightDp = 240,
-            palette = VisualizerPalette.FOOBAR_CLASSIC
+            palette = VisualizerPalette.FOOBAR_CLASSIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            gainMultiplier = 1.15f,
+            lineWidthDp = 2.0f,
+            glowIntensity = 0.6f
         ),
         VisualizerModuleConfig(
             id = "ms_envelope",
@@ -620,7 +706,11 @@ object VisualizerPresets {
             title = "滚动动态包络",
             widthCols12 = 6,
             heightDp = 200,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            gainMultiplier = 1.1f,
+            smoothingFactor = 0.46f,
+            glowIntensity = 0.45f
         ),
         VisualizerModuleConfig(
             id = "ms_telemetry",
@@ -628,16 +718,23 @@ object VisualizerPresets {
             title = "蓝牙编码与多音源看板",
             widthCols12 = 6,
             heightDp = 200,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE
         ),
         VisualizerModuleConfig(
             id = "ms_mirror",
             type = VisualizerWidgetType.MIRROR_WAVE_BARS,
             title = "镜像律动声波柱",
             widthCols12 = 12,
-            heightDp = 210,
+            heightDp = 215,
             palette = VisualizerPalette.THERMAL_FIRE,
-            barCount = 48
+            renderStyle = VisualizerRenderStyle.MIRROR_SYMMETRIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.12f,
+            smoothingFactor = 0.5f,
+            cornerRadiusDp = 4.0f,
+            glowIntensity = 0.58f
         )
     )
 
@@ -650,7 +747,14 @@ object VisualizerPresets {
             heightDp = 270,
             palette = VisualizerPalette.CYBER_CYAN,
             renderStyle = VisualizerRenderStyle.CURVE_AREA,
-            barCount = 48
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.1f,
+            smoothingFactor = 0.52f,
+            minFreqHz = 20,
+            maxFreqHz = 20000,
+            lineWidthDp = 2.4f,
+            glowIntensity = 0.55f
         ),
         VisualizerModuleConfig(
             id = "hires_waterfall",
@@ -659,7 +763,11 @@ object VisualizerPresets {
             widthCols12 = 8,
             heightDp = 230,
             palette = VisualizerPalette.THERMAL_FIRE,
-            barCount = 48
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 96,
+            minFreqHz = 20,
+            maxFreqHz = 20000,
+            glowIntensity = 0.42f
         ),
         VisualizerModuleConfig(
             id = "hires_telemetry",
@@ -667,7 +775,8 @@ object VisualizerPresets {
             title = "蓝牙编码与多音源看板",
             widthCols12 = 4,
             heightDp = 230,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE
         )
     )
 
@@ -680,7 +789,11 @@ object VisualizerPresets {
             heightDp = 280,
             palette = VisualizerPalette.THERMAL_FIRE,
             renderStyle = VisualizerRenderStyle.MIRROR_SYMMETRIC,
-            barCount = 48
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.12f,
+            smoothingFactor = 0.54f,
+            glowIntensity = 0.65f
         ),
         VisualizerModuleConfig(
             id = "ambient_mirror",
@@ -689,23 +802,36 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 280,
             palette = VisualizerPalette.CYBER_CYAN,
-            barCount = 40
+            renderStyle = VisualizerRenderStyle.MIRROR_SYMMETRIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            smoothingFactor = 0.5f,
+            cornerRadiusDp = 5.0f,
+            glowIntensity = 0.6f
         ),
         VisualizerModuleConfig(
             id = "ambient_osc",
             type = VisualizerWidgetType.OSCILLOSCOPE,
             title = "实时示波器",
             widthCols12 = 6,
-            heightDp = 180,
-            palette = VisualizerPalette.STUDIO_MONO
+            heightDp = 185,
+            palette = VisualizerPalette.STUDIO_MONO,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            gainMultiplier = 1.15f,
+            lineWidthDp = 2.6f,
+            glowIntensity = 0.55f
         ),
         VisualizerModuleConfig(
             id = "ambient_vu",
             type = VisualizerWidgetType.VU_METER,
             title = "模拟 VU 表",
             widthCols12 = 6,
-            heightDp = 180,
-            palette = VisualizerPalette.FOOBAR_CLASSIC
+            heightDp = 185,
+            palette = VisualizerPalette.FOOBAR_CLASSIC,
+            cardTheme = VisualizerCardTheme.CHARCOAL_MATTE,
+            gainMultiplier = 1.1f,
+            smoothingFactor = 0.62f,
+            glowIntensity = 0.48f
         )
     )
 
@@ -717,7 +843,13 @@ object VisualizerPresets {
             widthCols12 = 12,
             heightDp = 250,
             palette = VisualizerPalette.NEON_VIOLET,
-            barCount = 64
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 72,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.5f,
+            minFreqHz = 25,
+            maxFreqHz = 18000,
+            glowIntensity = 0.72f
         ),
         VisualizerModuleConfig(
             id = "cyber_ridge",
@@ -726,7 +858,11 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 260,
             palette = VisualizerPalette.AURORA_ICE,
-            barCount = 64
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 72,
+            smoothingFactor = 0.56f,
+            lineWidthDp = 2.4f,
+            glowIntensity = 0.68f
         ),
         VisualizerModuleConfig(
             id = "cyber_orbit",
@@ -734,7 +870,23 @@ object VisualizerPresets {
             title = "圆环声波轨道",
             widthCols12 = 6,
             heightDp = 260,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            gainMultiplier = 1.15f,
+            lineWidthDp = 2.6f,
+            glowIntensity = 0.7f
+        ),
+        VisualizerModuleConfig(
+            id = "cyber_tunnel",
+            type = VisualizerWidgetType.CYBER_LASER_TUNNEL,
+            title = "赛博霓虹穿梭隧道",
+            widthCols12 = 12,
+            heightDp = 220,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            gainMultiplier = 1.12f,
+            glowIntensity = 0.78f
         )
     )
 
@@ -747,9 +899,12 @@ object VisualizerPresets {
             heightDp = 280,
             palette = VisualizerPalette.EMERALD_MATRIX,
             renderStyle = VisualizerRenderStyle.BARS_SOLID,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
             barCount = 96,
+            smoothingFactor = 0.48f,
             minFreqHz = 20,
-            maxFreqHz = 20000
+            maxFreqHz = 20000,
+            glowIntensity = 0.45f
         ),
         VisualizerModuleConfig(
             id = "pro_corr",
@@ -757,7 +912,11 @@ object VisualizerPresets {
             title = "三频能量与动态余量仪",
             widthCols12 = 4,
             heightDp = 280,
-            palette = VisualizerPalette.SUNSET_GOLD
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            minFreqHz = 20,
+            maxFreqHz = 20000,
+            glowIntensity = 0.45f
         ),
         VisualizerModuleConfig(
             id = "pro_waterfall",
@@ -766,6 +925,7 @@ object VisualizerPresets {
             widthCols12 = 8,
             heightDp = 240,
             palette = VisualizerPalette.THERMAL_FIRE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
             barCount = 128,
             minFreqHz = 20,
             maxFreqHz = 20000
@@ -776,7 +936,31 @@ object VisualizerPresets {
             title = "编码与多音源看板",
             widthCols12 = 4,
             heightDp = 240,
-            palette = VisualizerPalette.CYBER_CYAN
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE
+        ),
+        VisualizerModuleConfig(
+            id = "pro_musical",
+            type = VisualizerWidgetType.MUSICAL_SPECTRUM,
+            title = "音阶和声分布",
+            widthCols12 = 6,
+            heightDp = 200,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            smoothingFactor = 0.52f,
+            glowIntensity = 0.5f
+        ),
+        VisualizerModuleConfig(
+            id = "pro_lissajous",
+            type = VisualizerWidgetType.LISSAJOUS_PHASE,
+            title = "立体声李萨如相位",
+            widthCols12 = 6,
+            heightDp = 200,
+            palette = VisualizerPalette.EMERALD_MATRIX,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            lineWidthDp = 2.0f,
+            glowIntensity = 0.55f
         )
     )
 
@@ -786,12 +970,15 @@ object VisualizerPresets {
             type = VisualizerWidgetType.RAINBOW_FOUNTAIN,
             title = "流光抛洒彩虹桥",
             widthCols12 = 12,
-            heightDp = 280,
+            heightDp = 290,
             palette = VisualizerPalette.RAINBOW_PRISM,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 64,
-            gainMultiplier = 1.15f,
-            glowIntensity = 0.7f
+            barCount = 72,
+            gainMultiplier = 1.18f,
+            smoothingFactor = 0.48f,
+            minFreqHz = 25,
+            maxFreqHz = 18000,
+            glowIntensity = 0.8f
         ),
         VisualizerModuleConfig(
             id = "rb_bridge",
@@ -800,8 +987,11 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 250,
             palette = VisualizerPalette.RAINBOW_PRISM,
-            barCount = 48,
-            glowIntensity = 0.65f
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.5f,
+            glowIntensity = 0.75f
         ),
         VisualizerModuleConfig(
             id = "rb_ribbon",
@@ -810,8 +1000,11 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 250,
             palette = VisualizerPalette.RAINBOW_PRISM,
-            barCount = 48,
-            glowIntensity = 0.55f
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 56,
+            lineWidthDp = 2.6f,
+            smoothingFactor = 0.54f,
+            glowIntensity = 0.7f
         ),
         VisualizerModuleConfig(
             id = "rb_kaleido",
@@ -820,8 +1013,10 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 230,
             palette = VisualizerPalette.NEON_VIOLET,
-            barCount = 32,
-            glowIntensity = 0.6f
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 40,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.72f
         ),
         VisualizerModuleConfig(
             id = "rb_matrix",
@@ -830,8 +1025,10 @@ object VisualizerPresets {
             widthCols12 = 6,
             heightDp = 230,
             palette = VisualizerPalette.EMERALD_MATRIX,
-            barCount = 48,
-            glowIntensity = 0.5f
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 56,
+            gainMultiplier = 1.1f,
+            glowIntensity = 0.65f
         )
     )
 
@@ -841,11 +1038,13 @@ object VisualizerPresets {
             type = VisualizerWidgetType.HORIZON_REFLECTION,
             title = "星海极光倒影",
             widthCols12 = 12,
-            heightDp = 260,
+            heightDp = 270,
             palette = VisualizerPalette.AURORA_ICE,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 64,
-            glowIntensity = 0.65f
+            barCount = 72,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.54f,
+            glowIntensity = 0.75f
         ),
         VisualizerModuleConfig(
             id = "cos_galaxy",
@@ -855,8 +1054,10 @@ object VisualizerPresets {
             heightDp = 250,
             palette = VisualizerPalette.NEON_VIOLET,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.7f
+            barCount = 56,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.54f,
+            glowIntensity = 0.78f
         ),
         VisualizerModuleConfig(
             id = "cos_tunnel",
@@ -866,8 +1067,9 @@ object VisualizerPresets {
             heightDp = 250,
             palette = VisualizerPalette.CYBER_CYAN,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.75f
+            barCount = 56,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.8f
         ),
         VisualizerModuleConfig(
             id = "cos_aurora",
@@ -877,8 +1079,9 @@ object VisualizerPresets {
             heightDp = 230,
             palette = VisualizerPalette.EMERALD_MATRIX,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.6f
+            barCount = 56,
+            smoothingFactor = 0.56f,
+            glowIntensity = 0.68f
         ),
         VisualizerModuleConfig(
             id = "cos_dna",
@@ -888,8 +1091,9 @@ object VisualizerPresets {
             heightDp = 230,
             palette = VisualizerPalette.RAINBOW_PRISM,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.65f
+            barCount = 56,
+            lineWidthDp = 2.4f,
+            glowIntensity = 0.72f
         )
     )
 
@@ -899,12 +1103,13 @@ object VisualizerPresets {
             type = VisualizerWidgetType.MUSIC_FOUNTAIN,
             title = "霓虹音乐喷泉",
             widthCols12 = 12,
-            heightDp = 280,
+            heightDp = 300,
             palette = VisualizerPalette.CYBER_CYAN,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            gainMultiplier = 1.15f,
-            glowIntensity = 0.7f
+            barCount = 64,
+            gainMultiplier = 1.2f,
+            smoothingFactor = 0.48f,
+            glowIntensity = 0.8f
         ),
         VisualizerModuleConfig(
             id = "fn_fireworks",
@@ -914,8 +1119,10 @@ object VisualizerPresets {
             heightDp = 250,
             palette = VisualizerPalette.RAINBOW_PRISM,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.75f
+            barCount = 64,
+            gainMultiplier = 1.18f,
+            smoothingFactor = 0.46f,
+            glowIntensity = 0.84f
         ),
         VisualizerModuleConfig(
             id = "fn_ripple",
@@ -925,8 +1132,10 @@ object VisualizerPresets {
             heightDp = 250,
             palette = VisualizerPalette.AURORA_ICE,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
-            glowIntensity = 0.65f
+            barCount = 56,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.54f,
+            glowIntensity = 0.74f
         ),
         VisualizerModuleConfig(
             id = "fn_plasma",
@@ -936,10 +1145,700 @@ object VisualizerPresets {
             heightDp = 230,
             palette = VisualizerPalette.NEON_VIOLET,
             cardTheme = VisualizerCardTheme.OLED_BLACK,
-            barCount = 48,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.46f,
+            glowIntensity = 0.82f
+        )
+    )
+
+    fun agslLiquidTheater(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "agsl_nebula",
+            type = VisualizerWidgetType.AGSL_LIQUID_NEBULA,
+            title = "AGSL 流体星云光场",
+            widthCols12 = 12,
+            heightDp = 290,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.2f,
+            smoothingFactor = 0.55f,
+            glowIntensity = 0.82f
+        ),
+        VisualizerModuleConfig(
+            id = "agsl_aurora",
+            type = VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
+            title = "AGSL 液态金属极光",
+            widthCols12 = 12,
+            heightDp = 270,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.56f,
+            glowIntensity = 0.8f
+        ),
+        VisualizerModuleConfig(
+            id = "agsl_rainbow",
+            type = VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            title = "流光抛洒彩虹桥",
+            widthCols12 = 6,
+            heightDp = 235,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "agsl_vortex",
+            type = VisualizerWidgetType.GALAXY_VORTEX,
+            title = "星云旋涡吸积盘",
+            widthCols12 = 6,
+            heightDp = 235,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 56,
             glowIntensity = 0.75f
         )
     )
+
+    fun albumDynamicSynergy(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "alb_fountain",
+            type = VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            title = "封面主色流光虹桥",
+            widthCols12 = 6,
+            heightDp = 270,
+            palette = VisualizerPalette.ALBUM_DYNAMIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.76f
+        ),
+        VisualizerModuleConfig(
+            id = "alb_orbit",
+            type = VisualizerWidgetType.CIRCULAR_WAVE_ORBIT,
+            title = "封面色调声波轨道",
+            widthCols12 = 6,
+            heightDp = 270,
+            palette = VisualizerPalette.ALBUM_DYNAMIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            lineWidthDp = 2.6f,
+            glowIntensity = 0.72f
+        ),
+        VisualizerModuleConfig(
+            id = "alb_mirror",
+            type = VisualizerWidgetType.MIRROR_WAVE_BARS,
+            title = "动感镜像声波柱",
+            widthCols12 = 12,
+            heightDp = 220,
+            palette = VisualizerPalette.ALBUM_DYNAMIC,
+            renderStyle = VisualizerRenderStyle.MIRROR_SYMMETRIC,
+            cardTheme = VisualizerCardTheme.GLASS_NAVY,
+            barCount = 64,
+            cornerRadiusDp = 5.0f,
+            glowIntensity = 0.65f
+        ),
+        VisualizerModuleConfig(
+            id = "alb_ripple",
+            type = VisualizerWidgetType.WATER_RIPPLE_POOL,
+            title = "声波共振水漪",
+            widthCols12 = 6,
+            heightDp = 210,
+            palette = VisualizerPalette.ALBUM_DYNAMIC,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.7f
+        ),
+        VisualizerModuleConfig(
+            id = "alb_telemetry",
+            type = VisualizerWidgetType.AUDIO_TELEMETRY,
+            title = "链路与音频看板",
+            widthCols12 = 6,
+            heightDp = 210,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE
+        )
+    )
+
+    fun auroraNightLounge(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "night_horizon",
+            type = VisualizerWidgetType.HORIZON_REFLECTION,
+            title = "静谧极光湖面",
+            widthCols12 = 12,
+            heightDp = 300,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.05f,
+            smoothingFactor = 0.64f,
+            showGrid = false,
+            glowIntensity = 0.55f
+        ),
+        VisualizerModuleConfig(
+            id = "night_curtain",
+            type = VisualizerWidgetType.AURORA_CURTAIN,
+            title = "夜空极光垂幕",
+            widthCols12 = 8,
+            heightDp = 230,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            smoothingFactor = 0.64f,
+            showGrid = false,
+            glowIntensity = 0.5f
+        ),
+        VisualizerModuleConfig(
+            id = "night_vu",
+            type = VisualizerWidgetType.VU_METER,
+            title = "暗夜指针 VU 表",
+            widthCols12 = 4,
+            heightDp = 230,
+            palette = VisualizerPalette.STUDIO_MONO,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            smoothingFactor = 0.68f,
+            glowIntensity = 0.35f
+        )
+    )
+
+    fun bassEdmClub(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "edm_plasma",
+            type = VisualizerWidgetType.PLASMA_ARC_FIELD,
+            title = "电音脉冲等离子电弧",
+            widthCols12 = 12,
+            heightDp = 260,
+            palette = VisualizerPalette.THERMAL_FIRE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.25f,
+            smoothingFactor = 0.42f,
+            minFreqHz = 20,
+            maxFreqHz = 4000,
+            glowIntensity = 0.85f
+        ),
+        VisualizerModuleConfig(
+            id = "edm_tunnel",
+            type = VisualizerWidgetType.CYBER_LASER_TUNNEL,
+            title = "超低频节奏穿梭隧道",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            gainMultiplier = 1.35f,
+            smoothingFactor = 0.4f,
+            minFreqHz = 20,
+            maxFreqHz = 500,
+            glowIntensity = 0.85f
+        ),
+        VisualizerModuleConfig(
+            id = "edm_fireworks",
+            type = VisualizerWidgetType.BEAT_FIREWORKS,
+            title = "鼓点花火礼花",
+            widthCols12 = 6,
+            heightDp = 250,
+            palette = VisualizerPalette.THERMAL_FIRE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.25f,
+            smoothingFactor = 0.44f,
+            glowIntensity = 0.85f
+        ),
+        VisualizerModuleConfig(
+            id = "edm_sub",
+            type = VisualizerWidgetType.FLOATING_PARTICLE_SPECTRUM,
+            title = "20–320Hz 超低频粒子轰鸣",
+            widthCols12 = 12,
+            heightDp = 230,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 72,
+            gainMultiplier = 1.3f,
+            smoothingFactor = 0.46f,
+            minFreqHz = 20,
+            maxFreqHz = 320,
+            glowIntensity = 0.78f
+        )
+    )
+
+    fun vocalVinylWarm(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "vinyl_vu",
+            type = VisualizerWidgetType.VU_METER,
+            title = "黑胶暖光 VU 表盘",
+            widthCols12 = 6,
+            heightDp = 220,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.CHARCOAL_MATTE,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.66f,
+            glowIntensity = 0.5f
+        ),
+        VisualizerModuleConfig(
+            id = "vinyl_vocal_curve",
+            type = VisualizerWidgetType.SPECTRUM_PEAK,
+            title = "人声中频暖音曲线",
+            widthCols12 = 6,
+            heightDp = 220,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            renderStyle = VisualizerRenderStyle.CURVE_AREA,
+            cardTheme = VisualizerCardTheme.CHARCOAL_MATTE,
+            barCount = 48,
+            gainMultiplier = 1.2f,
+            smoothingFactor = 0.56f,
+            minFreqHz = 250,
+            maxFreqHz = 4000,
+            lineWidthDp = 2.6f,
+            glowIntensity = 0.55f
+        ),
+        VisualizerModuleConfig(
+            id = "vinyl_osc",
+            type = VisualizerWidgetType.OSCILLOSCOPE,
+            title = "胆机温暖波形",
+            widthCols12 = 6,
+            heightDp = 200,
+            palette = VisualizerPalette.FOOBAR_CLASSIC,
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            lineWidthDp = 2.4f,
+            smoothingFactor = 0.46f,
+            glowIntensity = 0.5f
+        ),
+        VisualizerModuleConfig(
+            id = "vinyl_env",
+            type = VisualizerWidgetType.WAVE_ENVELOPE,
+            title = "平滑动态包络",
+            widthCols12 = 6,
+            heightDp = 200,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.CHARCOAL_MATTE,
+            gainMultiplier = 1.15f,
+            smoothingFactor = 0.52f,
+            glowIntensity = 0.48f
+        )
+    )
+
+    fun tabletBentoWall(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "bento_rainbow",
+            type = VisualizerWidgetType.RAINBOW_FOUNTAIN,
+            title = "流光抛洒彩虹桥",
+            widthCols12 = 6,
+            heightDp = 300,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.18f,
+            glowIntensity = 0.78f
+        ),
+        VisualizerModuleConfig(
+            id = "bento_agsl",
+            type = VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
+            title = "AGSL 极光着色器",
+            widthCols12 = 6,
+            heightDp = 144,
+            palette = VisualizerPalette.AURORA_ICE,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "bento_crest",
+            type = VisualizerWidgetType.PEAK_CORRELATION_METER,
+            title = "三频能量与余量",
+            widthCols12 = 6,
+            heightDp = 144,
+            palette = VisualizerPalette.SUNSET_GOLD,
+            cardTheme = VisualizerCardTheme.DARK_SLATE,
+            glowIntensity = 0.45f
+        ),
+        VisualizerModuleConfig(
+            id = "bento_spec",
+            type = VisualizerWidgetType.SPECTRUM_PEAK,
+            title = "64段 LED 频谱仪",
+            widthCols12 = 8,
+            heightDp = 220,
+            palette = VisualizerPalette.CYBER_CYAN,
+            renderStyle = VisualizerRenderStyle.BARS_LED,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            glowIntensity = 0.55f
+        ),
+        VisualizerModuleConfig(
+            id = "bento_telemetry",
+            type = VisualizerWidgetType.AUDIO_TELEMETRY,
+            title = "蓝牙编码看板",
+            widthCols12 = 4,
+            heightDp = 220,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.DARK_SLATE
+        ),
+        VisualizerModuleConfig(
+            id = "bento_galaxy",
+            type = VisualizerWidgetType.GALAXY_VORTEX,
+            title = "星云吸积盘",
+            widthCols12 = 4,
+            heightDp = 220,
+            palette = VisualizerPalette.NEON_VIOLET,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 48,
+            glowIntensity = 0.75f
+        ),
+        VisualizerModuleConfig(
+            id = "bento_fountain",
+            type = VisualizerWidgetType.MUSIC_FOUNTAIN,
+            title = "霓虹音乐喷泉",
+            widthCols12 = 8,
+            heightDp = 220,
+            palette = VisualizerPalette.CYBER_CYAN,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 56,
+            gainMultiplier = 1.15f,
+            glowIntensity = 0.78f
+        )
+    )
+
+    fun pureSoloFountain(): List<VisualizerModuleConfig> = listOf(
+        VisualizerModuleConfig(
+            id = "solo_fountain",
+            type = VisualizerWidgetType.MUSIC_FOUNTAIN,
+            title = "全景七彩音乐喷泉",
+            widthCols12 = 12,
+            heightDp = 440,
+            palette = VisualizerPalette.RAINBOW_PRISM,
+            cardTheme = VisualizerCardTheme.OLED_BLACK,
+            barCount = 64,
+            gainMultiplier = 1.22f,
+            smoothingFactor = 0.5f,
+            showGrid = false,
+            glowIntensity = 0.85f
+        )
+    )
+
+    val ALL_PRESETS: List<BuiltInVisualizerPresetSpec> = listOf(
+        BuiltInVisualizerPresetSpec(
+            id = 0,
+            key = "classic_foobar",
+            name = "Foobar 经典四联",
+            subtitle = "48段 LED 频谱 + 锁相示波 + 72段瀑布 + 指针 VU，均衡耐看",
+            category = VisualizerPresetCategory.PRO_AUDIO,
+            highlightBadge = "经典默认",
+            builder = ::foobarClassicFour
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 1,
+            key = "mastering_suite",
+            name = "母带全景五联",
+            subtitle = "音阶和声 + 李萨如相位 + 动态包络 + 编码看板 + 64段镜像波",
+            category = VisualizerPresetCategory.PRO_AUDIO,
+            highlightBadge = "五联析声",
+            builder = ::masteringSuiteSix
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 2,
+            key = "hires_lab",
+            name = "Hi-Res 实验室",
+            subtitle = "20Hz–20kHz 全宽山峰曲线 + 96段瀑布图 + 蓝牙采样看板",
+            category = VisualizerPresetCategory.PRO_AUDIO,
+            highlightBadge = "Hi-Res",
+            builder = ::hiResAnalyzer
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 5,
+            key = "mastering_pro",
+            name = "母带全析台",
+            subtitle = "96段频谱 + 三频余量 + 128段瀑布 + 和声 + 相位仪（6组件）",
+            category = VisualizerPresetCategory.PRO_AUDIO,
+            highlightBadge = "专业 6 联",
+            builder = ::masteringProSix
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 6,
+            key = "rainbow_showcase",
+            name = "彩虹幻彩特效",
+            subtitle = "流光抛洒彩虹桥 + 彩虹穹顶 + 极光丝带 + 万花筒 + 矩阵雨",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "高人气",
+            builder = ::rainbowShowcaseFour
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 7,
+            key = "cosmic_showcase",
+            name = "梦幻星空剧场",
+            subtitle = "星海倒影 + 星云吸积盘 + 穿梭隧道 + 极光垂幕 + 双螺旋脉冲",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "深空 OLED",
+            builder = ::cosmicShowcaseFive
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 8,
+            key = "fountain_fireworks",
+            name = "喷泉花火水景",
+            subtitle = "霓虹音乐喷泉 + 声浪花火礼花 + 共振水漪 + 等离子电弧",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "水景烟火",
+            builder = ::fountainShowcaseFour
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 9,
+            key = "agsl_liquid_art",
+            name = "AGSL 液态全息剧场",
+            subtitle = "Android 13+ GPU RuntimeShader 流体星云与全息极光超细腻渲染",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "GPU 着色器",
+            builder = ::agslLiquidTheater
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 4,
+            key = "cyber_ridge",
+            name = "赛博 3D 山脊",
+            subtitle = "72段粒子星尘 + 3D 山脊地形 + 声波轨道 + 霓虹激光隧道",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "3D 赛博",
+            builder = ::cyberRidgeFour
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 12,
+            key = "bass_edm_club",
+            name = "电音重低音节奏",
+            subtitle = "锁定 20–320Hz 超低频鼓点脉冲，电弧/隧道/花火强增益踩点炸裂",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "重低踩点",
+            builder = ::bassEdmClub
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 15,
+            key = "pure_solo_fountain",
+            name = "极简单屏大喷泉",
+            subtitle = "超大画幅七彩音乐喷泉独占舞台，无网格纯享适合全屏摆台",
+            category = VisualizerPresetCategory.CINEMATIC,
+            highlightBadge = "单效大屏",
+            builder = ::pureSoloFountain
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 10,
+            key = "album_synergy",
+            name = "专辑封面动感取色",
+            subtitle = "联动当前播放专辑主色调实时换色，声波/水漪/虹桥随封面变幻",
+            category = VisualizerPresetCategory.AMBIENT,
+            highlightBadge = "封面联动",
+            builder = ::albumDynamicSynergy
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 3,
+            key = "ambient_desk",
+            name = "极简声波桌面",
+            subtitle = "64段环形雷达 + 镜像声波 + 纯黑示波 + 经典 VU 摆台搭配",
+            category = VisualizerPresetCategory.AMBIENT,
+            highlightBadge = "桌搭极简",
+            builder = ::ambientDesk
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 11,
+            key = "aurora_night_clock",
+            name = "极光夜听台历",
+            subtitle = "柔光低眩晕 OLED 冰蓝极光 + 暗夜指针，搭配时钟屏保最佳",
+            category = VisualizerPresetCategory.AMBIENT,
+            highlightBadge = "护眼夜听",
+            builder = ::auroraNightLounge
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 13,
+            key = "vocal_vinyl_lounge",
+            name = "人声黑胶胆机",
+            subtitle = "落日鎏金复古磨砂质感，聚焦 250–4kHz 人声频段温暖律动",
+            category = VisualizerPresetCategory.AMBIENT,
+            highlightBadge = "鎏金人声",
+            builder = ::vocalVinylWarm
+        ),
+        BuiltInVisualizerPresetSpec(
+            id = 14,
+            key = "tablet_bento_command",
+            name = "平板 7 模块 Bento 墙",
+            subtitle = "专为平板横屏设计的跨行 Bento 拼贴墙，全能展示声学与光影",
+            category = VisualizerPresetCategory.AMBIENT,
+            highlightBadge = "平板 Bento",
+            builder = ::tabletBentoWall
+        )
+    )
+
+    fun specById(presetId: Int): BuiltInVisualizerPresetSpec =
+        ALL_PRESETS.firstOrNull { it.id == presetId } ?: ALL_PRESETS.first()
+
+    fun specByKey(key: String?): BuiltInVisualizerPresetSpec? =
+        if (key == null) null else ALL_PRESETS.firstOrNull { it.key == key }
+
+    fun matchesBuiltInPreset(modules: List<VisualizerModuleConfig>): Boolean =
+        ALL_PRESETS.any { it.builder() == modules }
+
+    fun resolveActiveLabel(cfg: VisualizerWorkspaceConfig): String {
+        val key = cfg.activePresetKey
+        val baseName = when {
+            key == null -> "自定义排版"
+            key.startsWith("user:") -> {
+                val id = key.removePrefix("user:")
+                cfg.userCustomPresets.firstOrNull { it.id == id }?.name ?: "我的组合"
+            }
+            else -> specByKey(key)?.name ?: "自定义排版"
+        }
+        return if (cfg.hasCustomEditsSincePreset && key != null) "$baseName (已微调)" else baseName
+    }
+
+    /**
+     * 判断切换预置组前是否应把当前画布保存进「最近手调草稿」。
+     * 注意：若用户仅在多个内置预置组之间连续预览（未做手调改动），则不覆盖早前保留的自定义草稿。
+     */
+    fun shouldPreserveAsCustomDraft(cfg: VisualizerWorkspaceConfig): Boolean {
+        if (cfg.modules.isEmpty()) return false
+        if (cfg.hasCustomEditsSincePreset) return true
+        return cfg.activePresetKey == null && !matchesBuiltInPreset(cfg.modules)
+    }
+
+    fun markEdited(
+        cfg: VisualizerWorkspaceConfig,
+        newModules: List<VisualizerModuleConfig>,
+        nowMs: Long = System.currentTimeMillis()
+    ): VisualizerWorkspaceConfig {
+        val clean = newModules.map { it.sanitized() }
+        return cfg.copy(
+            modules = clean,
+            hasCustomEditsSincePreset = true,
+            autoSavedCustomModules = clean.takeIf { it.isNotEmpty() } ?: cfg.autoSavedCustomModules,
+            autoSavedCustomAtMs = if (clean.isNotEmpty()) nowMs else cfg.autoSavedCustomAtMs
+        )
+    }
+
+    fun applyBuiltIn(
+        cfg: VisualizerWorkspaceConfig,
+        presetId: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): VisualizerWorkspaceConfig {
+        val spec = specById(presetId)
+        val targetModules = spec.builder()
+        val preserveCustom = shouldPreserveAsCustomDraft(cfg)
+        val nextDraft = if (preserveCustom) cfg.modules else cfg.autoSavedCustomModules
+        val nextDraftAt = if (preserveCustom) nowMs else cfg.autoSavedCustomAtMs
+        val changed = cfg.modules != targetModules || cfg.activePresetKey != spec.key
+        return cfg.copy(
+            modules = targetModules,
+            activePresetKey = spec.key,
+            hasCustomEditsSincePreset = false,
+            autoSavedCustomModules = nextDraft,
+            autoSavedCustomAtMs = nextDraftAt,
+            previousModulesSnapshot = if (changed && cfg.modules.isNotEmpty()) cfg.modules else cfg.previousModulesSnapshot,
+            previousSnapshotLabel = if (changed && cfg.modules.isNotEmpty()) resolveActiveLabel(cfg) else cfg.previousSnapshotLabel,
+            previousPresetKey = if (changed && cfg.modules.isNotEmpty()) cfg.activePresetKey else cfg.previousPresetKey,
+            previousCustomEdits = if (changed && cfg.modules.isNotEmpty()) cfg.hasCustomEditsSincePreset else cfg.previousCustomEdits
+        )
+    }
+
+    fun applyCustomPreset(
+        cfg: VisualizerWorkspaceConfig,
+        customPresetId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): VisualizerWorkspaceConfig {
+        val target = cfg.userCustomPresets.firstOrNull { it.id == customPresetId } ?: return cfg
+        val preserveCustom = shouldPreserveAsCustomDraft(cfg)
+        val nextDraft = if (preserveCustom) cfg.modules else cfg.autoSavedCustomModules
+        val nextDraftAt = if (preserveCustom) nowMs else cfg.autoSavedCustomAtMs
+        val targetKey = "user:${target.id}"
+        val changed = cfg.modules != target.modules || cfg.activePresetKey != targetKey
+        return cfg.copy(
+            modules = target.modules,
+            activePresetKey = targetKey,
+            hasCustomEditsSincePreset = false,
+            autoSavedCustomModules = nextDraft,
+            autoSavedCustomAtMs = nextDraftAt,
+            previousModulesSnapshot = if (changed && cfg.modules.isNotEmpty()) cfg.modules else cfg.previousModulesSnapshot,
+            previousSnapshotLabel = if (changed && cfg.modules.isNotEmpty()) resolveActiveLabel(cfg) else cfg.previousSnapshotLabel,
+            previousPresetKey = if (changed && cfg.modules.isNotEmpty()) cfg.activePresetKey else cfg.previousPresetKey,
+            previousCustomEdits = if (changed && cfg.modules.isNotEmpty()) cfg.hasCustomEditsSincePreset else cfg.previousCustomEdits
+        )
+    }
+
+    fun restoreAutoSavedDraft(cfg: VisualizerWorkspaceConfig): VisualizerWorkspaceConfig {
+        val draft = cfg.autoSavedCustomModules?.takeIf { it.isNotEmpty() } ?: return cfg
+        return cfg.copy(
+            modules = draft,
+            activePresetKey = null,
+            hasCustomEditsSincePreset = true,
+            previousModulesSnapshot = cfg.modules.takeIf { it.isNotEmpty() },
+            previousSnapshotLabel = resolveActiveLabel(cfg),
+            previousPresetKey = cfg.activePresetKey,
+            previousCustomEdits = cfg.hasCustomEditsSincePreset
+        )
+    }
+
+    fun undoLastSwitch(cfg: VisualizerWorkspaceConfig): VisualizerWorkspaceConfig {
+        val prev = cfg.previousModulesSnapshot?.takeIf { it.isNotEmpty() } ?: return cfg
+        return cfg.copy(
+            modules = prev,
+            activePresetKey = cfg.previousPresetKey,
+            hasCustomEditsSincePreset = cfg.previousCustomEdits,
+            previousModulesSnapshot = null,
+            previousSnapshotLabel = null,
+            previousPresetKey = null,
+            previousCustomEdits = false
+        )
+    }
+
+    fun dismissUndoSnapshot(cfg: VisualizerWorkspaceConfig): VisualizerWorkspaceConfig =
+        cfg.copy(
+            previousModulesSnapshot = null,
+            previousSnapshotLabel = null,
+            previousPresetKey = null,
+            previousCustomEdits = false
+        )
+
+    fun saveUserPreset(
+        cfg: VisualizerWorkspaceConfig,
+        name: String,
+        description: String = "",
+        overwriteId: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): VisualizerWorkspaceConfig {
+        val modulesToSave = cfg.modules.map { it.sanitized() }
+        if (modulesToSave.isEmpty()) return cfg
+        val resolvedId = overwriteId?.takeIf { it.isNotBlank() } ?: "user_$nowMs"
+        val autoDesc = description.trim().ifBlank {
+            modulesToSave.take(3).joinToString(" · ") { it.type.label } +
+                if (modulesToSave.size > 3) " 等${modulesToSave.size}项" else ""
+        }
+        val preset = CustomVisualizerPreset(
+            id = resolvedId,
+            name = name.trim().ifBlank { "我的组合 ${cfg.userCustomPresets.size + 1}" },
+            description = autoDesc,
+            updatedAtMs = nowMs,
+            modules = modulesToSave
+        ).sanitized()
+        val nextList = cfg.userCustomPresets.toMutableList()
+        val existingIdx = nextList.indexOfFirst { it.id == resolvedId }
+        if (existingIdx >= 0) {
+            nextList[existingIdx] = preset
+        } else {
+            nextList.add(0, preset)
+        }
+        return cfg.copy(
+            userCustomPresets = nextList.take(32),
+            activePresetKey = "user:${preset.id}",
+            hasCustomEditsSincePreset = false
+        )
+    }
+
+    fun deleteUserPreset(
+        cfg: VisualizerWorkspaceConfig,
+        customPresetId: String
+    ): VisualizerWorkspaceConfig {
+        val nextList = cfg.userCustomPresets.filterNot { it.id == customPresetId }
+        val wasActive = cfg.activePresetKey == "user:$customPresetId"
+        return cfg.copy(
+            userCustomPresets = nextList,
+            activePresetKey = if (wasActive) null else cfg.activePresetKey,
+            hasCustomEditsSincePreset = if (wasActive) true else cfg.hasCustomEditsSincePreset
+        )
+    }
 }
 
 /**

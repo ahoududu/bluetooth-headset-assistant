@@ -608,26 +608,71 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyVisualizerPreset(presetId: Int) {
-        val modules = when (presetId) {
-            0 -> VisualizerPresets.foobarClassicFour()
-            1 -> VisualizerPresets.masteringSuiteSix()
-            2 -> VisualizerPresets.hiResAnalyzer()
-            3 -> VisualizerPresets.ambientDesk()
-            4 -> VisualizerPresets.cyberRidgeFour()
-            5 -> VisualizerPresets.masteringProSix()
-            6 -> VisualizerPresets.rainbowShowcaseFour()
-            7 -> VisualizerPresets.cosmicShowcaseFive()
-            else -> VisualizerPresets.fountainShowcaseFour()
-        }
         viewModelScope.launch {
-            settingsRepo.updateVisualizerConfig { it.copy(modules = modules) }
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.applyBuiltIn(cfg, presetId)
+            }
+        }
+    }
+
+    fun applyUserCustomVisualizerPreset(customPresetId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.applyCustomPreset(cfg, customPresetId)
+            }
+        }
+    }
+
+    fun saveUserVisualizerPreset(
+        name: String,
+        description: String = "",
+        overwriteId: String? = null
+    ) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.saveUserPreset(cfg, name = name, description = description, overwriteId = overwriteId)
+            }
+            val cleanName = name.trim().ifBlank { "我的组合" }
+            bluetoothRepo.emitStatusMessage("已保存频谱组合「$cleanName」")
+        }
+    }
+
+    fun deleteUserVisualizerPreset(customPresetId: String) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.deleteUserPreset(cfg, customPresetId)
+            }
+        }
+    }
+
+    fun restoreAutoSavedVisualizerDraft() {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.restoreAutoSavedDraft(cfg)
+            }
+        }
+    }
+
+    fun undoLastVisualizerPresetSwitch() {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.undoLastSwitch(cfg)
+            }
+        }
+    }
+
+    fun dismissVisualizerPresetUndoBanner() {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                VisualizerPresets.dismissUndoSnapshot(cfg)
+            }
         }
     }
 
     fun addVisualizerModule(type: VisualizerWidgetType) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(modules = VisualizerLayoutOps.addModule(cfg.modules, type))
+                VisualizerPresets.markEdited(cfg, VisualizerLayoutOps.addModule(cfg.modules, type))
             }
         }
     }
@@ -635,7 +680,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun duplicateVisualizerModule(id: String) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(modules = VisualizerLayoutOps.duplicateModule(cfg.modules, id))
+                VisualizerPresets.markEdited(cfg, VisualizerLayoutOps.duplicateModule(cfg.modules, id))
             }
         }
     }
@@ -643,7 +688,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun removeVisualizerModule(id: String) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(modules = VisualizerLayoutOps.removeModule(cfg.modules, id))
+                VisualizerPresets.markEdited(cfg, VisualizerLayoutOps.removeModule(cfg.modules, id))
             }
         }
     }
@@ -651,7 +696,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     fun moveVisualizerModule(id: String, delta: Int) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(modules = VisualizerLayoutOps.moveModule(cfg.modules, id, delta))
+                VisualizerPresets.markEdited(cfg, VisualizerLayoutOps.moveModule(cfg.modules, id, delta))
             }
         }
     }
@@ -660,7 +705,7 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         if (sourceId == targetId) return
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(modules = VisualizerLayoutOps.moveModuleTo(cfg.modules, sourceId, targetId))
+                VisualizerPresets.markEdited(cfg, VisualizerLayoutOps.moveModuleTo(cfg.modules, sourceId, targetId))
             }
         }
     }
@@ -762,21 +807,20 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
-                cfg.copy(
-                    modules = cfg.modules.map { mod ->
-                        if (mod.id == id) {
-                            val updated = transform(mod)
-                            updated.copy(
-                                widthSpan = updated.widthSpan.coerceIn(1, 3),
-                                widthCols12 = if (updated.widthCols12 == 0) 0 else updated.widthCols12.coerceIn(3, 12),
-                                heightDp = updated.heightDp.coerceIn(
-                                    VisualizerLayoutOps.MIN_HEIGHT_DP,
-                                    VisualizerLayoutOps.MAX_HEIGHT_DP
-                                )
+                val updatedModules = cfg.modules.map { mod ->
+                    if (mod.id == id) {
+                        val updated = transform(mod)
+                        updated.copy(
+                            widthSpan = updated.widthSpan.coerceIn(1, 3),
+                            widthCols12 = if (updated.widthCols12 == 0) 0 else updated.widthCols12.coerceIn(3, 12),
+                            heightDp = updated.heightDp.coerceIn(
+                                VisualizerLayoutOps.MIN_HEIGHT_DP,
+                                VisualizerLayoutOps.MAX_HEIGHT_DP
                             )
-                        } else mod
-                    }
-                )
+                        )
+                    } else mod
+                }
+                VisualizerPresets.markEdited(cfg, updatedModules)
             }
         }
     }

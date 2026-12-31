@@ -311,8 +311,8 @@ class VisualizerEngineTest {
         val rainbow4 = VisualizerPresets.rainbowShowcaseFour()
         val cosmic5 = VisualizerPresets.cosmicShowcaseFive()
         val fountain4 = VisualizerPresets.fountainShowcaseFour()
-        assertEquals(3, cyber4.size)
-        assertEquals(4, mastering6.size)
+        assertEquals(4, cyber4.size)
+        assertEquals(6, mastering6.size)
         assertEquals(5, rainbow4.size)
         assertEquals(5, cosmic5.size)
         assertEquals(4, fountain4.size)
@@ -457,5 +457,71 @@ class VisualizerEngineTest {
             actualMaxFreqHz = 20000.0
         )
         assertTrue(out[0] > 0.8f)
+    }
+
+    @Test
+    fun visualizerPresets_all16SpecsValidAndNonDestructiveDraftProtection() {
+        val specs = VisualizerPresets.ALL_PRESETS
+        assertEquals(16, specs.size)
+        assertEquals(specs.size, specs.map { it.id }.distinct().size)
+        assertEquals(specs.size, specs.map { it.key }.distinct().size)
+        specs.forEach { spec ->
+            val mods = spec.builder()
+            assertTrue("Preset ${spec.name} should not be empty", mods.isNotEmpty())
+            mods.forEach { m ->
+                assertEquals(m, m.sanitized())
+            }
+        }
+
+        // 1. 初始手调修改后标记 hasCustomEditsSincePreset + autoSavedCustomModules
+        val base = VisualizerWorkspaceConfig(
+            modules = VisualizerPresets.foobarClassicFour(),
+            activePresetKey = "classic_foobar"
+        )
+        val editedModules = base.modules.mapIndexed { idx, mod ->
+            if (idx == 0) mod.copy(barCount = 96, gainMultiplier = 1.65f, palette = VisualizerPalette.NEON_VIOLET)
+            else mod
+        }
+        val editedState = VisualizerPresets.markEdited(base, editedModules, nowMs = 1000L)
+        assertTrue(editedState.hasCustomEditsSincePreset)
+        assertEquals(editedModules, editedState.autoSavedCustomModules)
+
+        // 2. 连续点击切换多个内置预置，不应覆盖早前手调好的 autoSavedCustomModules
+        val switched1 = VisualizerPresets.applyBuiltIn(editedState, 6, nowMs = 2000L)
+        assertEquals("rainbow_showcase", switched1.activePresetKey)
+        assertFalse(switched1.hasCustomEditsSincePreset)
+        assertEquals(editedModules, switched1.autoSavedCustomModules)
+        assertEquals(editedModules, switched1.previousModulesSnapshot)
+
+        val switched2 = VisualizerPresets.applyBuiltIn(switched1, 9, nowMs = 3000L)
+        assertEquals("agsl_liquid_art", switched2.activePresetKey)
+        assertEquals(editedModules, switched2.autoSavedCustomModules)
+        assertEquals(VisualizerPresets.rainbowShowcaseFour(), switched2.previousModulesSnapshot)
+
+        // 3. 撤回切换可回退到上一次方案；恢复最近手调草稿可找回最初自定义的 96 段组合
+        val undone = VisualizerPresets.undoLastSwitch(switched2)
+        assertEquals("rainbow_showcase", undone.activePresetKey)
+        val restoredDraft = VisualizerPresets.restoreAutoSavedDraft(switched2)
+        assertEquals(editedModules, restoredDraft.modules)
+        assertTrue(restoredDraft.hasCustomEditsSincePreset)
+
+        // 4. 保存为我的组合后，切换至其他内置预置，再随时一键切回我的组合
+        val savedCustomState = VisualizerPresets.saveUserPreset(
+            cfg = restoredDraft,
+            name = "夜景霓虹调音台",
+            nowMs = 4000L
+        )
+        assertEquals(1, savedCustomState.userCustomPresets.size)
+        val savedId = savedCustomState.userCustomPresets.first().id
+        assertEquals("user:$savedId", savedCustomState.activePresetKey)
+
+        val away = VisualizerPresets.applyBuiltIn(savedCustomState, 15, nowMs = 5000L)
+        assertEquals("pure_solo_fountain", away.activePresetKey)
+        val backToCustom = VisualizerPresets.applyCustomPreset(away, savedId, nowMs = 6000L)
+        assertEquals(editedModules, backToCustom.modules)
+        assertEquals("user:$savedId", backToCustom.activePresetKey)
+
+        val deleted = VisualizerPresets.deleteUserPreset(backToCustom, savedId)
+        assertTrue(deleted.userCustomPresets.isEmpty())
     }
 }

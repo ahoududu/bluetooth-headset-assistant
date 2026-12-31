@@ -10,6 +10,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -33,7 +34,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,8 +47,11 @@ import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.DragIndicator
@@ -55,10 +62,14 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -148,13 +159,17 @@ import com.bha.assistant.audio.VisualizerHardwareInfo
 import com.bha.assistant.bluetooth.AudioFlingerProbe
 import com.bha.assistant.bluetooth.OutputPathDiagnostic
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
+import com.bha.assistant.data.model.BuiltInVisualizerPresetSpec
 import com.bha.assistant.data.model.ConnectionState
+import com.bha.assistant.data.model.CustomVisualizerPreset
 import com.bha.assistant.data.model.FrequencyBandRange
 import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.VisualizerCardTheme
 import com.bha.assistant.data.model.VisualizerLayoutOps
 import com.bha.assistant.data.model.VisualizerModuleConfig
 import com.bha.assistant.data.model.VisualizerPalette
+import com.bha.assistant.data.model.VisualizerPresetCategory
+import com.bha.assistant.data.model.VisualizerPresets
 import com.bha.assistant.data.model.VisualizerRenderStyle
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
@@ -190,6 +205,12 @@ fun VisualizerStudioScreen(
     onOpenSoundSettings: () -> Unit = {},
     onSetGridColumns: (Int) -> Unit,
     onApplyPreset: (Int) -> Unit,
+    onApplyCustomPreset: (String) -> Unit = {},
+    onSaveCustomPreset: (String, String, String?) -> Unit = { _, _, _ -> },
+    onDeleteCustomPreset: (String) -> Unit = {},
+    onRestoreAutoSavedDraft: () -> Unit = {},
+    onUndoPresetSwitch: () -> Unit = {},
+    onDismissPresetUndoBanner: () -> Unit = {},
     onAddModule: (VisualizerWidgetType) -> Unit,
     onDuplicateModule: (String) -> Unit,
     onRemoveModule: (String) -> Unit,
@@ -284,6 +305,8 @@ fun VisualizerStudioScreen(
     var demoPreview by remember { mutableStateOf(false) }
     var showFullscreenHud by remember { mutableStateOf(true) }
     var showAddModuleSheet by remember { mutableStateOf(false) }
+    var showPresetCenterSheet by remember { mutableStateOf(false) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
     var showDesktopSyncDialog by remember { mutableStateOf(false) }
     var showSamplingDialog by remember { mutableStateOf(false) }
     var editingModuleId by remember { mutableStateOf<String?>(null) }
@@ -723,6 +746,11 @@ fun VisualizerStudioScreen(
                     desktopRefreshHz = workspaceConfig.widgetCustomRefreshHz,
                     studioCustomFps = workspaceConfig.studioCustomFps,
                     captureSize = hardwareInfo.captureSize,
+                    activePresetKey = workspaceConfig.activePresetKey,
+                    activePresetLabel = VisualizerPresets.resolveActiveLabel(workspaceConfig),
+                    hasCustomEditsSincePreset = workspaceConfig.hasCustomEditsSincePreset,
+                    hasAutoSavedDraft = !workspaceConfig.autoSavedCustomModules.isNullOrEmpty(),
+                    userPresets = workspaceConfig.userCustomPresets,
                     onToggleDemo = { demoPreview = it },
                     onTogglePlaybackCapture = {
                         if (playbackCaptureState.isActive || playbackCaptureState.isStarting) {
@@ -741,11 +769,30 @@ fun VisualizerStudioScreen(
                     },
                     onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onApplyPreset = onApplyPreset,
+                    onApplyCustomPreset = onApplyCustomPreset,
+                    onOpenPresetCenter = { showPresetCenterSheet = true },
+                    onOpenSavePreset = { showSavePresetDialog = true },
+                    onRestoreAutoSavedDraft = onRestoreAutoSavedDraft,
                     onOpenAddModule = { showAddModuleSheet = true },
                     onOpenDesktopSync = { showDesktopSyncDialog = true },
                     onOpenSamplingSettings = { showSamplingDialog = true },
                     onCycleStudioFps = onCycleStudioFps
                 )
+
+                val previousSnapshot = workspaceConfig.previousModulesSnapshot
+                AnimatedVisibility(visible = previousSnapshot != null) {
+                    previousSnapshot?.let { prevMods ->
+                        PresetUndoProtectionBanner(
+                            previousLabel = workspaceConfig.previousSnapshotLabel ?: "原自定义组合",
+                            previousModuleCount = prevMods.size,
+                            currentLabel = VisualizerPresets.resolveActiveLabel(workspaceConfig),
+                            hasAutoSavedDraft = !workspaceConfig.autoSavedCustomModules.isNullOrEmpty(),
+                            onUndoSwitch = onUndoPresetSwitch,
+                            onSaveCurrentAsPreset = { showSavePresetDialog = true },
+                            onDismiss = onDismissPresetUndoBanner
+                        )
+                    }
+                }
 
                 val visibleBanner = diagnosticBanner?.takeIf { it.kind != dismissedDiagnosticKind }
                 AnimatedVisibility(visible = visibleBanner != null) {
@@ -880,12 +927,24 @@ fun VisualizerStudioScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         Button(onClick = { showAddModuleSheet = true }) {
                                             Text("添加可视化组件")
                                         }
-                                        OutlinedButton(onClick = { onApplyPreset(0) }) {
-                                            Text("恢复默认四联")
+                                        FilledTonalButton(onClick = { showPresetCenterSheet = true }) {
+                                            Text("从 ${VisualizerPresets.ALL_PRESETS.size} 套预置选择")
+                                        }
+                                        if (!workspaceConfig.autoSavedCustomModules.isNullOrEmpty()) {
+                                            OutlinedButton(onClick = onRestoreAutoSavedDraft) {
+                                                Text("恢复最近手调")
+                                            }
+                                        } else {
+                                            OutlinedButton(onClick = { onApplyPreset(0) }) {
+                                                Text("恢复默认四联")
+                                            }
                                         }
                                     }
                                 }
@@ -1026,24 +1085,22 @@ fun VisualizerStudioScreen(
                                     } else {
                                         FilterChip(
                                             selected = false,
-                                            onClick = { onApplyPreset(0) },
-                                            label = { Text("经典") }
+                                            onClick = { showPresetCenterSheet = true },
+                                            leadingIcon = {
+                                                Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            },
+                                            label = { Text("预置(${VisualizerPresets.ALL_PRESETS.size})", softWrap = false) }
                                         )
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { onApplyPreset(6) },
-                                            label = { Text("彩虹") }
-                                        )
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { onApplyPreset(7) },
-                                            label = { Text("星空") }
-                                        )
-                                        FilterChip(
-                                            selected = false,
-                                            onClick = { onApplyPreset(8) },
-                                            label = { Text("喷泉") }
-                                        )
+                                        if (workspaceConfig.previousModulesSnapshot != null) {
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = onUndoPresetSwitch,
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                },
+                                                label = { Text("撤回切换", softWrap = false) }
+                                            )
+                                        }
                                         if (workspaceConfig.modules.isNotEmpty()) {
                                             FilterChip(
                                                 selected = false,
@@ -1240,6 +1297,50 @@ fun VisualizerStudioScreen(
         )
     }
 
+    if (showPresetCenterSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPresetCenterSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            PresetCenterSheetContent(
+                workspaceConfig = workspaceConfig,
+                onApplyBuiltIn = { id ->
+                    onApplyPreset(id)
+                    showPresetCenterSheet = false
+                },
+                onApplyCustom = { id ->
+                    onApplyCustomPreset(id)
+                    showPresetCenterSheet = false
+                },
+                onRestoreDraft = {
+                    onRestoreAutoSavedDraft()
+                    showPresetCenterSheet = false
+                },
+                onOpenSaveCurrent = {
+                    showPresetCenterSheet = false
+                    showSavePresetDialog = true
+                },
+                onOverwriteCustom = { custom ->
+                    onSaveCustomPreset(custom.name, custom.description, custom.id)
+                },
+                onDeleteCustom = onDeleteCustomPreset,
+                onClose = { showPresetCenterSheet = false }
+            )
+        }
+    }
+
+    if (showSavePresetDialog) {
+        SaveCustomPresetDialog(
+            currentModules = workspaceConfig.modules,
+            existingCustomPresets = workspaceConfig.userCustomPresets,
+            onDismiss = { showSavePresetDialog = false },
+            onSave = { name, desc, overwriteId ->
+                onSaveCustomPreset(name, desc, overwriteId)
+                showSavePresetDialog = false
+            }
+        )
+    }
+
     editingModule?.let { mod ->
         ModalBottomSheet(
             onDismissRequest = { editingModuleId = null },
@@ -1396,6 +1497,11 @@ private fun PinnedStudioControlBar(
     desktopRefreshHz: Int,
     studioCustomFps: Int,
     captureSize: Int,
+    activePresetKey: String?,
+    activePresetLabel: String,
+    hasCustomEditsSincePreset: Boolean,
+    hasAutoSavedDraft: Boolean,
+    userPresets: List<CustomVisualizerPreset>,
     onToggleDemo: (Boolean) -> Unit,
     onTogglePlaybackCapture: () -> Unit,
     onToggleEditMode: () -> Unit,
@@ -1404,6 +1510,10 @@ private fun PinnedStudioControlBar(
     onEnterFullscreen: () -> Unit,
     onRequestRecordAudioPermission: () -> Unit,
     onApplyPreset: (Int) -> Unit,
+    onApplyCustomPreset: (String) -> Unit,
+    onOpenPresetCenter: () -> Unit,
+    onOpenSavePreset: () -> Unit,
+    onRestoreAutoSavedDraft: () -> Unit,
     onOpenAddModule: () -> Unit,
     onOpenDesktopSync: () -> Unit,
     onOpenSamplingSettings: () -> Unit,
@@ -1480,7 +1590,13 @@ private fun PinnedStudioControlBar(
                         FilterChip(
                             selected = compactToolsExpanded,
                             onClick = { compactToolsExpanded = !compactToolsExpanded },
-                            label = { Text("预设", maxLines = 1, softWrap = false) },
+                            label = {
+                                Text(
+                                    if (hasCustomEditsSincePreset) "组合*" else "组合",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
                             trailingIcon = {
                                 Icon(
                                     imageVector = if (compactToolsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
@@ -1511,6 +1627,19 @@ private fun PinnedStudioControlBar(
                     }
                 }
 
+                // 手机端单行横向预置速切条（不换行挤占画布，右侧入口进预置中心）
+                QuickPresetStrip(
+                    activePresetKey = activePresetKey,
+                    hasCustomEditsSincePreset = hasCustomEditsSincePreset,
+                    hasAutoSavedDraft = hasAutoSavedDraft,
+                    userPresets = userPresets,
+                    onApplyPreset = onApplyPreset,
+                    onApplyCustomPreset = onApplyCustomPreset,
+                    onRestoreAutoSavedDraft = onRestoreAutoSavedDraft,
+                    onOpenPresetCenter = onOpenPresetCenter,
+                    onOpenSavePreset = onOpenSavePreset
+                )
+
                 AnimatedVisibility(visible = compactToolsExpanded) {
                     FlowRow(
                         modifier = Modifier
@@ -1526,6 +1655,28 @@ private fun PinnedStudioControlBar(
                             ) {
                                 Text("授予频谱权限", maxLines = 1, softWrap = false)
                             }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                compactToolsExpanded = false
+                                onOpenPresetCenter()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("预置中心(${VisualizerPresets.ALL_PRESETS.size + userPresets.size})", maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                compactToolsExpanded = false
+                                onOpenSavePreset()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("存当前组合", maxLines = 1, softWrap = false)
                         }
                         FilterChip(
                             selected = playbackCaptureState.isActive,
@@ -1577,78 +1728,6 @@ private fun PinnedStudioControlBar(
                             onClick = { onToggleDemo(!demoPreview) },
                             label = { Text(if (demoPreview) "演示信号: 开" else "演示信号", softWrap = false) }
                         )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(0)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("经典四联", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(1)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("母带全景", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(2)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("Hi-Res 实验室", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(3)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("极简声波", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(4)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("3D山脊粒子", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(5)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("母带全析台", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(6)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("彩虹特效", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(7)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("梦幻星空", softWrap = false) }
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = {
-                                onApplyPreset(8)
-                                compactToolsExpanded = false
-                            },
-                            label = { Text("喷泉花火", softWrap = false) }
-                        )
                     }
                 }
             }
@@ -1676,7 +1755,7 @@ private fun PinnedStudioControlBar(
                         )
                         Column {
                             Text(
-                                text = "Foobar 可视化工作台",
+                                text = "Foobar 可视化工作台 · $activePresetLabel",
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1736,6 +1815,16 @@ private fun PinnedStudioControlBar(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("添加组件 (${VisualizerWidgetType.entries.size}款)")
                     }
+                    FilledTonalButton(onClick = onOpenPresetCenter) {
+                        Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("预置中心 (${VisualizerPresets.ALL_PRESETS.size}+${userPresets.size})")
+                    }
+                    OutlinedButton(onClick = onOpenSavePreset) {
+                        Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("另存组合")
+                    }
                     OutlinedButton(onClick = onOpenDesktopSync) {
                         Icon(Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1751,15 +1840,6 @@ private fun PinnedStudioControlBar(
                         onClick = onCycleStudioFps,
                         label = { Text("快切帧率") }
                     )
-                    FilterChip(selected = false, onClick = { onApplyPreset(0) }, label = { Text("Foobar 经典四联") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(1) }, label = { Text("母带全景(5组件)") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(2) }, label = { Text("Hi-Res 实验室") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(3) }, label = { Text("极简声波") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(4) }, label = { Text("赛博 3D 山脊") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(5) }, label = { Text("母带全析台") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(6) }, label = { Text("彩虹幻彩特效") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(7) }, label = { Text("梦幻星空剧场") })
-                    FilterChip(selected = false, onClick = { onApplyPreset(8) }, label = { Text("喷泉花火水景") })
                     FilterChip(
                         selected = playbackCaptureState.isActive,
                         onClick = onTogglePlaybackCapture,
@@ -1778,6 +1858,189 @@ private fun PinnedStudioControlBar(
                         onClick = { onToggleDemo(!demoPreview) },
                         label = { Text(if (demoPreview) "演示信号: 开" else "演示信号") }
                     )
+                }
+
+                // 单行横向精选与自定义快捷切换条，保证预置再多也整洁可控
+                QuickPresetStrip(
+                    activePresetKey = activePresetKey,
+                    hasCustomEditsSincePreset = hasCustomEditsSincePreset,
+                    hasAutoSavedDraft = hasAutoSavedDraft,
+                    userPresets = userPresets,
+                    onApplyPreset = onApplyPreset,
+                    onApplyCustomPreset = onApplyCustomPreset,
+                    onRestoreAutoSavedDraft = onRestoreAutoSavedDraft,
+                    onOpenPresetCenter = onOpenPresetCenter,
+                    onOpenSavePreset = onOpenSavePreset
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickPresetStrip(
+    activePresetKey: String?,
+    hasCustomEditsSincePreset: Boolean,
+    hasAutoSavedDraft: Boolean,
+    userPresets: List<CustomVisualizerPreset>,
+    onApplyPreset: (Int) -> Unit,
+    onApplyCustomPreset: (String) -> Unit,
+    onRestoreAutoSavedDraft: () -> Unit,
+    onOpenPresetCenter: () -> Unit,
+    onOpenSavePreset: () -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        item(key = "preset_center_chip") {
+            FilterChip(
+                selected = false,
+                onClick = onOpenPresetCenter,
+                leadingIcon = {
+                    Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(15.dp))
+                },
+                label = {
+                    Text(
+                        "全部 ${VisualizerPresets.ALL_PRESETS.size} 套预置",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            )
+        }
+        if (hasAutoSavedDraft) {
+            item(key = "auto_draft_chip") {
+                FilterChip(
+                    selected = activePresetKey == null && hasCustomEditsSincePreset,
+                    onClick = onRestoreAutoSavedDraft,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("恢复最近手调", maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+        item(key = "save_cur_chip") {
+            FilterChip(
+                selected = false,
+                onClick = onOpenSavePreset,
+                leadingIcon = {
+                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(15.dp))
+                },
+                label = { Text("存为我的组合", maxLines = 1, softWrap = false) }
+            )
+        }
+        items(userPresets, key = { "user_${it.id}" }) { custom ->
+            val selected = activePresetKey == "user:${custom.id}"
+            FilterChip(
+                selected = selected,
+                onClick = { onApplyCustomPreset(custom.id) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                },
+                label = {
+                    Text(
+                        if (selected && hasCustomEditsSincePreset) "${custom.name}*" else custom.name,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            )
+        }
+        items(VisualizerPresets.ALL_PRESETS, key = { "builtin_${it.id}" }) { spec ->
+            val selected = activePresetKey == spec.key
+            FilterChip(
+                selected = selected,
+                onClick = { onApplyPreset(spec.id) },
+                label = {
+                    Text(
+                        if (selected && hasCustomEditsSincePreset) "${spec.name}*" else spec.name,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetUndoProtectionBanner(
+    previousLabel: String,
+    previousModuleCount: Int,
+    currentLabel: String,
+    hasAutoSavedDraft: Boolean,
+    onUndoSwitch: () -> Unit,
+    onSaveCurrentAsPreset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.9f),
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Restore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column {
+                    Text(
+                        text = "已切换到「$currentLabel」",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append("切换前「$previousLabel」(${previousModuleCount}组件) 已自动暂存，点右侧可随时撤回")
+                            if (hasAutoSavedDraft) append("；手调草稿也已保护")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onUndoSwitch,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("撤回恢复", maxLines = 1, softWrap = false)
+                }
+                TextButton(
+                    onClick = onSaveCurrentAsPreset,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("收藏", maxLines = 1, softWrap = false)
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", modifier = Modifier.size(15.dp))
                 }
             }
         }
@@ -2298,6 +2561,516 @@ private fun AddVisualizerModuleSheetContent(
         }
         Spacer(modifier = Modifier.height(20.dp))
     }
+}
+
+private enum class PresetSheetFilter(val label: String) {
+    ALL("全部"),
+    MY_CUSTOM("我的组合"),
+    PRO_AUDIO("专业监听"),
+    CINEMATIC("光影舞台"),
+    AMBIENT("桌面摆台")
+}
+
+private fun presetSwatchColor(palette: VisualizerPalette): Color = when (palette) {
+    VisualizerPalette.FOOBAR_CLASSIC -> Color(0xFF22C55E)
+    VisualizerPalette.CYBER_CYAN -> Color(0xFF00E5FF)
+    VisualizerPalette.THERMAL_FIRE -> Color(0xFFFF6D00)
+    VisualizerPalette.STUDIO_MONO -> Color(0xFFE2E8F0)
+    VisualizerPalette.NEON_VIOLET -> Color(0xFFC084FC)
+    VisualizerPalette.EMERALD_MATRIX -> Color(0xFF10B981)
+    VisualizerPalette.SUNSET_GOLD -> Color(0xFFFBBF24)
+    VisualizerPalette.AURORA_ICE -> Color(0xFF7DD3FC)
+    VisualizerPalette.RAINBOW_PRISM -> Color(0xFFF472B6)
+    VisualizerPalette.ALBUM_DYNAMIC -> Color(0xFF38BDF8)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetCenterSheetContent(
+    workspaceConfig: VisualizerWorkspaceConfig,
+    onApplyBuiltIn: (Int) -> Unit,
+    onApplyCustom: (String) -> Unit,
+    onRestoreDraft: () -> Unit,
+    onOpenSaveCurrent: () -> Unit,
+    onOverwriteCustom: (CustomVisualizerPreset) -> Unit,
+    onDeleteCustom: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    var selectedFilter by rememberSaveable { mutableStateOf(PresetSheetFilter.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim().lowercase(Locale.ROOT)
+    val draftModules = workspaceConfig.autoSavedCustomModules
+    val timeFormatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    val filteredCustom = remember(workspaceConfig.userCustomPresets, selectedFilter, normalizedQuery) {
+        if (selectedFilter != PresetSheetFilter.ALL && selectedFilter != PresetSheetFilter.MY_CUSTOM) {
+            emptyList()
+        } else {
+            workspaceConfig.userCustomPresets.filter { preset ->
+                normalizedQuery.isBlank() ||
+                    preset.name.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    preset.description.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                    preset.modules.any { it.type.label.lowercase(Locale.ROOT).contains(normalizedQuery) }
+            }
+        }
+    }
+
+    val filteredBuiltIn = remember(selectedFilter, normalizedQuery) {
+        VisualizerPresets.ALL_PRESETS.filter { spec ->
+            val catMatch = when (selectedFilter) {
+                PresetSheetFilter.ALL -> true
+                PresetSheetFilter.MY_CUSTOM -> false
+                PresetSheetFilter.PRO_AUDIO -> spec.category == VisualizerPresetCategory.PRO_AUDIO
+                PresetSheetFilter.CINEMATIC -> spec.category == VisualizerPresetCategory.CINEMATIC
+                PresetSheetFilter.AMBIENT -> spec.category == VisualizerPresetCategory.AMBIENT
+            }
+            if (!catMatch) return@filter false
+            if (normalizedQuery.isBlank()) return@filter true
+            spec.name.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                spec.subtitle.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                spec.highlightBadge.lowercase(Locale.ROOT).contains(normalizedQuery) ||
+                spec.builder().any { it.type.label.lowercase(Locale.ROOT).contains(normalizedQuery) }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "频谱预置与组合中心",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    "当前方案：${VisualizerPresets.resolveActiveLabel(workspaceConfig)}（${workspaceConfig.modules.size} 个组件）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            FilledTonalButton(
+                onClick = onOpenSaveCurrent,
+                enabled = workspaceConfig.modules.isNotEmpty()
+            ) {
+                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("保存当前组合")
+            }
+        }
+
+        // 自定义保护草稿卡片：即便未手动另存，手调过的布局也会在切换预置前自动保留
+        if (!draftModules.isNullOrEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                "最近一次自定义手调草稿（自动保护）",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        val timeText = if (workspaceConfig.autoSavedCustomAtMs > 0L) {
+                            timeFormatter.format(Date(workspaceConfig.autoSavedCustomAtMs))
+                        } else "最近编辑"
+                        Text(
+                            "$timeText · ${draftModules.size} 个组件：" +
+                                draftModules.take(3).joinToString(" / ") { it.title },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = onRestoreDraft,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("一键恢复", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                    }
+                }
+            },
+            placeholder = { Text("搜索预置名、组件（如 喷泉 / AGSL / 示波器 / 专辑）") },
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(PresetSheetFilter.entries) { filter ->
+                val countSuffix = when (filter) {
+                    PresetSheetFilter.ALL -> " (${VisualizerPresets.ALL_PRESETS.size + workspaceConfig.userCustomPresets.size})"
+                    PresetSheetFilter.MY_CUSTOM -> " (${workspaceConfig.userCustomPresets.size})"
+                    PresetSheetFilter.PRO_AUDIO -> " (${VisualizerPresets.ALL_PRESETS.count { it.category == VisualizerPresetCategory.PRO_AUDIO }})"
+                    PresetSheetFilter.CINEMATIC -> " (${VisualizerPresets.ALL_PRESETS.count { it.category == VisualizerPresetCategory.CINEMATIC }})"
+                    PresetSheetFilter.AMBIENT -> " (${VisualizerPresets.ALL_PRESETS.count { it.category == VisualizerPresetCategory.AMBIENT }})"
+                }
+                FilterChip(
+                    selected = selectedFilter == filter,
+                    onClick = { selectedFilter = filter },
+                    label = { Text("${filter.label}$countSuffix", softWrap = false) }
+                )
+            }
+        }
+
+        if (filteredCustom.isNotEmpty() || selectedFilter == PresetSheetFilter.MY_CUSTOM) {
+            Text(
+                "我的自定义组合 (${filteredCustom.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (filteredCustom.isEmpty()) {
+                OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text("还没有保存过自定义组合", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "把画布调整到顺眼后点右上角「保存当前组合」，就能永久固定在这里，与内置预置互不覆盖。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                filteredCustom.forEach { custom ->
+                    val isSelected = workspaceConfig.activePresetKey == "user:${custom.id}"
+                    PresetCardItem(
+                        title = custom.name,
+                        subtitle = custom.description.ifBlank { "${custom.modules.size} 个自定义组件" },
+                        badge = "我的收藏",
+                        categoryLabel = if (custom.updatedAtMs > 0L) timeFormatter.format(Date(custom.updatedAtMs)) else "自定义",
+                        modules = custom.modules,
+                        isSelected = isSelected,
+                        isModified = isSelected && workspaceConfig.hasCustomEditsSincePreset,
+                        onApply = { onApplyCustom(custom.id) },
+                        extraActions = {
+                            if (workspaceConfig.modules.isNotEmpty()) {
+                                TextButton(onClick = { onOverwriteCustom(custom) }) {
+                                    Text("覆盖保存")
+                                }
+                            }
+                            IconButton(onClick = { onDeleteCustom(custom.id) }) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "删除组合",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (filteredBuiltIn.isNotEmpty()) {
+            Text(
+                "内置精选预置 (${filteredBuiltIn.size} 套)",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            filteredBuiltIn.forEach { spec ->
+                val modules = remember(spec.id) { spec.builder() }
+                val isSelected = workspaceConfig.activePresetKey == spec.key
+                PresetCardItem(
+                    title = spec.name,
+                    subtitle = spec.subtitle,
+                    badge = spec.highlightBadge,
+                    categoryLabel = spec.category.label,
+                    modules = modules,
+                    isSelected = isSelected,
+                    isModified = isSelected && workspaceConfig.hasCustomEditsSincePreset,
+                    onApply = { onApplyBuiltIn(spec.id) }
+                )
+            }
+        }
+
+        if (filteredCustom.isEmpty() && filteredBuiltIn.isEmpty()) {
+            Text(
+                "没有找到匹配的组合，换个关键词试试。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = onClose) {
+                Text("关闭")
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetCardItem(
+    title: String,
+    subtitle: String,
+    badge: String,
+    categoryLabel: String,
+    modules: List<VisualizerModuleConfig>,
+    isSelected: Boolean,
+    isModified: Boolean,
+    onApply: () -> Unit,
+    extraActions: (@Composable () -> Unit)? = null
+) {
+    val borderColor = if (isSelected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    OutlinedCard(
+        onClick = onApply,
+        border = androidx.compose.foundation.BorderStroke(if (isSelected) 1.8.dp else 1.dp, borderColor),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isModified) "$title（已微调）" else title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (badge.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "$categoryLabel · ${modules.size}组",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // 结构与配色色卡预览条：让用户切换前直观看到这套组合的栅格跨度、模块与色调
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                modules.forEach { mod ->
+                    val swatch = presetSwatchColor(mod.palette)
+                    val spanText = when (mod.widthCols12) {
+                        12 -> "全宽"
+                        9 -> "3/4"
+                        8 -> "2/3"
+                        6 -> "1/2"
+                        4 -> "1/3"
+                        3 -> "1/4"
+                        else -> "自动"
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                            )
+                            Text(
+                                text = "${mod.type.label} ($spanText)",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (extraActions != null || isSelected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    extraActions?.invoke()
+                    if (isSelected) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        FilledTonalButton(
+                            onClick = onApply,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text(if (isModified) "重置回预设" else "使用中", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SaveCustomPresetDialog(
+    currentModules: List<VisualizerModuleConfig>,
+    existingCustomPresets: List<CustomVisualizerPreset>,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String?) -> Unit
+) {
+    var name by rememberSaveable { mutableStateOf("我的方案 ${existingCustomPresets.size + 1}") }
+    var description by rememberSaveable {
+        mutableStateOf(
+            currentModules.take(3).joinToString(" + ") { it.title } +
+                if (currentModules.size > 3) " 等${currentModules.size}组" else ""
+        )
+    }
+    var overwriteId by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("保存为我的频谱组合") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "保存后可随时在预置中心和顶部栏一键切回，再也不会被内置预置覆盖。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("组合名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("备注说明（可选）") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (existingCustomPresets.isNotEmpty()) {
+                    Text("保存方式", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = overwriteId == null,
+                            onClick = { overwriteId = null },
+                            label = { Text("新建方案") }
+                        )
+                        existingCustomPresets.forEach { preset ->
+                            FilterChip(
+                                selected = overwriteId == preset.id,
+                                onClick = {
+                                    overwriteId = preset.id
+                                    name = preset.name
+                                },
+                                label = { Text("覆盖「${preset.name}」") }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, description, overwriteId) },
+                enabled = currentModules.isNotEmpty()
+            ) {
+                Text("保存组合")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
