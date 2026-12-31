@@ -478,6 +478,7 @@ object CompositeHubWidgetProvider {
         global: GlobalSettings
     ): Boolean = when (action) {
         HubQuickAction.EQ_TOGGLE -> fx.eqEnabled && !fx.abBypassPreview
+        HubQuickAction.PEQ_TOGGLE -> fx.peqEnabled && !fx.abBypassPreview
         HubQuickAction.AB_BYPASS -> fx.abBypassPreview
         HubQuickAction.BASS_BOOST -> fx.bassBoostEnabled
         HubQuickAction.ADAPTIVE_SAMPLING -> global.adaptiveSamplingEnabled
@@ -507,5 +508,8 @@ object CompositeHubWidgetProvider {
         HubQuickAction.VOL_UP -> CodecAutoSwitchService.ACTION_WIDGET_VOL_UP
         HubQuickAction.AUDIO_RESET -> CodecAutoSwitchService.ACTION_WIDGET_RESET_AUDIO_ROUTING
         HubQuickAction.REFRESH -> CodecAutoSwitchService.ACTION_WIDGET_REFRESH
+        HubQuickAction.PEQ_TOGGLE -> CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_PEQ
+        HubQuickAction.OPEN_CLOCK_SCREENSAVER -> CodecAutoSwitchService.ACTION_WIDGET_OPEN_CLOCK_SCREENSAVER
+        HubQuickAction.OPEN_LAN_REMOTE -> CodecAutoSwitchService.ACTION_WIDGET_OPEN_LAN_REMOTE
     }
 }

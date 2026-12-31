@@ -156,6 +156,49 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 audioFxOverride = updated
                             )
                         }
+                        CodecAutoSwitchService.ACTION_WIDGET_TOGGLE_PEQ -> {
+                            val recommended = com.bha.assistant.audio.PeqEngine
+                                .findRecommendedPresetForDevice(app.bluetoothRepository.snapshot.value.device?.name)
+                                ?: com.bha.assistant.audio.PeqEngine.BUILT_IN_HEADSET_PRESETS.first()
+                            val updated = app.settingsRepository.updateAudioFxSettings { cur ->
+                                val nextOn = !cur.peqEnabled
+                                cur.copy(
+                                    peqEnabled = nextOn,
+                                    activePeqProfileId = cur.activePeqProfileId ?: recommended.id,
+                                    abBypassPreview = false
+                                )
+                            }
+                            app.audioFxManager.applySettings(updated)
+                            app.bluetoothRepository.syncAudioFxAndSpatializerState()
+                            Toast.makeText(
+                                context,
+                                if (updated.peqEnabled) "PEQ 曲线已开启" else "PEQ 曲线已关闭",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            CompositeHubWidgetProvider.updateAll(
+                                context = context,
+                                snapshot = app.bluetoothRepository.snapshot.value,
+                                audioFxOverride = updated
+                            )
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_OPEN_CLOCK_SCREENSAVER -> {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(context, MainActivity::class.java)
+                                        .setAction("com.bha.assistant.SHORTCUT_CLOCK_SCREENSAVER")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                )
+                            }
+                        }
+                        CodecAutoSwitchService.ACTION_WIDGET_OPEN_LAN_REMOTE -> {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(context, MainActivity::class.java)
+                                        .setAction("com.bha.assistant.SHORTCUT_LAN_REMOTE")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                )
+                            }
+                        }
                         CodecAutoSwitchService.ACTION_WIDGET_CYCLE_EQ_PRESET -> {
                             val presets = EqPreset.entries.filter { it != EqPreset.CUSTOM }
                             val updated = app.settingsRepository.updateAudioFxSettings { cur ->

@@ -1,17 +1,11 @@
-# Keep Kotlin Serialization runtime, serializers, and @Serializable models/enums
+# Keep Kotlin Serialization runtime, serializers, and @Serializable models/enums across all packages
 -keepattributes *Annotation*,InnerClasses,Signature,EnclosingMethod
--keepclasseswithmembers,includedescriptorclasses class com.bha.assistant.data.model.** {
+-keepclasseswithmembers,includedescriptorclasses class com.bha.assistant.** {
     public *;
     synthetic *;
 }
--keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
--keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.data.model.** { *; }
--keepclasseswithmembers,includedescriptorclasses class com.bha.assistant.util.** {
-    public *;
-    synthetic *;
-}
--keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.util.** { *; }
--keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.util.** { *; }
+-keep,includedescriptorclasses @kotlinx.serialization.Serializable class com.bha.assistant.** { *; }
+-keepclassmembers @kotlinx.serialization.Serializable class com.bha.assistant.** { *; }
 -keepclassmembers enum com.bha.assistant.** {
     public static **[] values();
     public static ** valueOf(java.lang.String);

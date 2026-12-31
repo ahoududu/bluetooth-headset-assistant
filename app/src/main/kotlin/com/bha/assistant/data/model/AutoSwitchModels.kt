@@ -1,5 +1,7 @@
 package com.bha.assistant.data.model
 
+import com.bha.assistant.audio.CodecLatencyBenchmark
+import com.bha.assistant.audio.PeqProfile
 import kotlinx.serialization.Serializable
 
 /**
@@ -119,6 +121,21 @@ data class SavedEqProfile(
 }
 
 /**
+ * 耳机偏音与左右耳 8 频段独立听感补偿配置（125, 250, 500, 1k, 2k, 4k, 8k, 12k Hz）。
+ */
+@Serializable
+data class EarCalibrationConfig(
+    val enabled: Boolean = false,
+    val leftOffsetsDb: List<Float> = List(8) { 0f },
+    val rightOffsetsDb: List<Float> = List(8) { 0f }
+) {
+    fun sanitized(): EarCalibrationConfig = copy(
+        leftOffsetsDb = List(8) { i -> leftOffsetsDb.getOrElse(i) { 0f }.coerceIn(-9f, 9f) },
+        rightOffsetsDb = List(8) { i -> rightOffsetsDb.getOrElse(i) { 0f }.coerceIn(-9f, 9f) }
+    )
+}
+
+/**
  * 全局 AudioFX 音效配置。
  */
 @Serializable
@@ -138,7 +155,13 @@ data class AudioFxSettings(
     val bassBoostStrength: Int = 350,
     val abBypassPreview: Boolean = false,
     val savedProfiles: List<SavedEqProfile> = emptyList(),
-    val activeSavedProfileId: String? = null
+    val activeSavedProfileId: String? = null,
+    val peqEnabled: Boolean = false,
+    val activePeqProfileId: String? = null,
+    val savedPeqProfiles: List<PeqProfile> = emptyList(),
+    val earCalibration: EarCalibrationConfig = EarCalibrationConfig(),
+    val adaptiveLoudnessEnabled: Boolean = false,
+    val adaptiveLoudnessIntensity: Float = 0.65f
 ) {
     fun sanitized(): AudioFxSettings {
         val safeBands = List(5) { idx ->
@@ -153,6 +176,7 @@ data class AudioFxSettings(
         }
         val safeProfiles = savedProfiles.map { it.sanitized() }
         val safeActiveId = activeSavedProfileId?.takeIf { id -> safeProfiles.any { it.id == id } }
+        val safePeqProfiles = savedPeqProfiles.map { it.sanitized() }
         return copy(
             customBandsDb = safeBands,
             customBands10Db = safeBands10,
@@ -161,7 +185,10 @@ data class AudioFxSettings(
             channelBalanceDb = channelBalanceDb.coerceIn(-6f, 6f),
             bassBoostStrength = bassBoostStrength.coerceIn(0, 1000),
             savedProfiles = safeProfiles,
-            activeSavedProfileId = safeActiveId
+            activeSavedProfileId = safeActiveId,
+            savedPeqProfiles = safePeqProfiles,
+            earCalibration = earCalibration.sanitized(),
+            adaptiveLoudnessIntensity = adaptiveLoudnessIntensity.coerceIn(0.1f, 1.0f)
         )
     }
 }
@@ -185,7 +212,8 @@ data class DeviceAutoRule(
     val targetVolumePercent: Int? = null,
     val twoStepSwitch: Boolean = false,
     val eqPreset: EqPreset? = null,
-    val loudnessEnabled: Boolean? = null
+    val loudnessEnabled: Boolean? = null,
+    val peqProfileId: String? = null
 ) {
     fun sanitized(): DeviceAutoRule = copy(
         mac = mac.trim(),
@@ -230,6 +258,21 @@ data class RulesBackupPayload(
 )
 
 /**
+ * 多设备全量同步数据包（涵盖工作台布局、音频调音/PEQ/左右耳校准、设备规则、应用规则与全局偏好）。
+ */
+@Serializable
+data class FullSyncPayload(
+    val format: String = "bha_full_sync_v1",
+    val timestampMs: Long = 0L,
+    val sourceDeviceName: String = "",
+    val deviceRules: List<DeviceAutoRule> = emptyList(),
+    val appProfiles: List<AppCodecProfile> = emptyList(),
+    val globalSettings: GlobalSettings? = null,
+    val visualizerConfig: VisualizerWorkspaceConfig? = null,
+    val audioFxSettings: AudioFxSettings? = null
+)
+
+/**
  * 应用全局行为与兼容策略设置。
  */
 @Serializable
@@ -244,9 +287,25 @@ data class GlobalSettings(
     val earProtectionEnabled: Boolean = false,
     val earProtectionMaxVolumePercent: Int = 55,
     val externalControlEnabled: Boolean = false,
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val latencyBaselineMs: Int = 0,
+    val latencyBenchmarks: List<CodecLatencyBenchmark> = emptyList(),
+    val lanRemoteEnabled: Boolean = false,
+    val lanStreamSenderEnabled: Boolean = false,
+    val lanStreamReceiverEnabled: Boolean = false,
+    val floatingOverlayEnabled: Boolean = false,
+    val wifiContextAutoSwitchEnabled: Boolean = false,
+    val nightProfileEnabled: Boolean = false,
+    val lastDisconnectRecord: LastDisconnectRecord? = null,
+    val webDavUrl: String = "",
+    val webDavUsername: String = "",
+    val webDavPassword: String = "",
+    val webDavRemotePath: String = "/bha/bha_full_backup.json"
 ) {
     fun sanitized(): GlobalSettings = copy(
-        earProtectionMaxVolumePercent = earProtectionMaxVolumePercent.coerceIn(15, 95)
+        earProtectionMaxVolumePercent = earProtectionMaxVolumePercent.coerceIn(15, 95),
+        latencyBaselineMs = latencyBaselineMs.coerceIn(0, 150),
+        latencyBenchmarks = latencyBenchmarks.take(16),
+        webDavRemotePath = webDavRemotePath.ifBlank { "/bha/bha_full_backup.json" }
     )
 }

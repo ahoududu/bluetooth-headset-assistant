@@ -67,11 +67,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bha.assistant.bluetooth.AuditItemStatus
+import com.bha.assistant.bluetooth.BleRssiMonitor
 import com.bha.assistant.bluetooth.CodecConstants
 import com.bha.assistant.bluetooth.CodecQuickPreset
 import com.bha.assistant.bluetooth.CodecTranslator
+import com.bha.assistant.bluetooth.LosslessAuditEngine
+import com.bha.assistant.bluetooth.LosslessAuditReport
 import com.bha.assistant.bluetooth.SrcMatchStatus
 import com.bha.assistant.data.model.ActiveAudioTrack
+import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecError
@@ -80,7 +85,9 @@ import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.EqPreset
 import com.bha.assistant.data.model.HfpCallState
+import com.bha.assistant.data.model.LastDisconnectRecord
 import com.bha.assistant.data.model.LeAudioState
+import com.bha.assistant.data.model.UsbDacInfo
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import com.bha.assistant.ui.theme.StatusConnectedAccent
 import com.bha.assistant.ui.theme.StatusWarningAccent
@@ -94,12 +101,19 @@ fun DashboardScreen(
     draftConfig: CodecPresetRequest?,
     connectedDevices: List<Pair<String, String>>,
     existingRules: List<DeviceAutoRule>,
+    audioFxSettings: AudioFxSettings = AudioFxSettings(),
+    lastDisconnectRecord: LastDisconnectRecord? = null,
     onRequestPermissions: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
     onRefresh: () -> Unit,
     onSelectActiveDevice: (String) -> Unit,
     onRequestCdmAssociation: () -> Unit,
     onApplyQuickPreset: (CodecQuickPreset) -> Unit,
+    onApplyStableBitrateFallback: () -> Unit = {},
+    onPlayFinderTone: () -> Unit = {},
+    onStopFinderTone: () -> Unit = {},
+    onProbeRssi: () -> Unit = {},
+    onOpenAudioLabTab: () -> Unit = {},
     onSelectCodec: (Int, Boolean) -> Unit,
     onUpdateSampleRate: (Int, Boolean) -> Unit,
     onUpdateBitsPerSample: (Int, Boolean) -> Unit,
@@ -146,12 +160,19 @@ fun DashboardScreen(
                 ) {
                     ConnectedLeftStatusColumn(
                         snapshot = snapshot,
+                        audioFxSettings = audioFxSettings,
+                        lastDisconnectRecord = lastDisconnectRecord,
                         connectedDevices = connectedDevices,
                         existingRules = existingRules,
                         onSelectActiveDevice = onSelectActiveDevice,
                         onRequestCdmAssociation = onRequestCdmAssociation,
                         onSetMediaVolume = onSetMediaVolume,
                         onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                        onApplyStableBitrateFallback = onApplyStableBitrateFallback,
+                        onPlayFinderTone = onPlayFinderTone,
+                        onStopFinderTone = onStopFinderTone,
+                        onProbeRssi = onProbeRssi,
+                        onOpenAudioLabTab = onOpenAudioLabTab,
                         onRefresh = onRefresh,
                         onShowMessage = onShowMessage,
                         includeCapabilities = true
@@ -235,6 +256,16 @@ fun DashboardScreen(
                         )
                     }
                     ConnectionState.NO_DEVICE_CONNECTED -> {
+                        snapshot.usbDacInfo?.let { dac ->
+                            UsbDacHardwareCard(dac = dac, onOpenAudioLab = onOpenAudioLabTab)
+                        }
+                        if (lastDisconnectRecord != null) {
+                            DisconnectMemoryAndFinderCard(
+                                record = lastDisconnectRecord,
+                                onPlayFinderTone = onPlayFinderTone,
+                                onStopFinderTone = onStopFinderTone
+                            )
+                        }
                         StatusActionCard(
                             icon = Icons.Rounded.Headphones,
                             title = "当前没有已连接的蓝牙耳机",
@@ -257,12 +288,19 @@ fun DashboardScreen(
                     ConnectionState.CONNECTED -> {
                         ConnectedLeftStatusColumn(
                             snapshot = snapshot,
+                            audioFxSettings = audioFxSettings,
+                            lastDisconnectRecord = lastDisconnectRecord,
                             connectedDevices = connectedDevices,
                             existingRules = existingRules,
                             onSelectActiveDevice = onSelectActiveDevice,
                             onRequestCdmAssociation = onRequestCdmAssociation,
                             onSetMediaVolume = onSetMediaVolume,
                             onOpenSaveRuleDialog = { showSaveRuleDialog = true },
+                            onApplyStableBitrateFallback = onApplyStableBitrateFallback,
+                            onPlayFinderTone = onPlayFinderTone,
+                            onStopFinderTone = onStopFinderTone,
+                            onProbeRssi = onProbeRssi,
+                            onOpenAudioLabTab = onOpenAudioLabTab,
                             onRefresh = onRefresh,
                             onShowMessage = onShowMessage,
                             includeCapabilities = false
@@ -322,12 +360,19 @@ fun DashboardScreen(
 @Composable
 private fun ConnectedLeftStatusColumn(
     snapshot: BluetoothAudioSnapshot,
+    audioFxSettings: AudioFxSettings,
+    lastDisconnectRecord: LastDisconnectRecord?,
     connectedDevices: List<Pair<String, String>>,
     existingRules: List<DeviceAutoRule>,
     onSelectActiveDevice: (String) -> Unit,
     onRequestCdmAssociation: () -> Unit,
     onSetMediaVolume: (Int) -> Unit,
     onOpenSaveRuleDialog: () -> Unit,
+    onApplyStableBitrateFallback: () -> Unit,
+    onPlayFinderTone: () -> Unit,
+    onStopFinderTone: () -> Unit,
+    onProbeRssi: () -> Unit,
+    onOpenAudioLabTab: () -> Unit,
     onRefresh: () -> Unit,
     onShowMessage: (String) -> Unit,
     includeCapabilities: Boolean
@@ -339,6 +384,9 @@ private fun ConnectedLeftStatusColumn(
             selectedMac = device?.address,
             onSelect = onSelectActiveDevice
         )
+    }
+    snapshot.usbDacInfo?.let { dac ->
+        UsbDacHardwareCard(dac = dac, onOpenAudioLab = onOpenAudioLabTab)
     }
     val cdmRequired = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     if (device != null && (
@@ -353,7 +401,7 @@ private fun ConnectedLeftStatusColumn(
         HfpCallBanner(snapshot.hfpDeviceName)
     }
     if (snapshot.leAudioState == LeAudioState.CONNECTED) {
-        LeAudioConnectedBanner(snapshot.leAudioDeviceName)
+        LeAudioConnectedBanner(snapshot.leAudioDeviceName, snapshot.leAudioDetail)
     }
     DeviceAndCodecTelemetryCard(
         snapshot = snapshot,
@@ -362,6 +410,16 @@ private fun ConnectedLeftStatusColumn(
         onOpenSaveRuleDialog = onOpenSaveRuleDialog,
         onRefresh = onRefresh,
         onShowMessage = onShowMessage
+    )
+    LinkStabilityAndLosslessAuditCard(
+        snapshot = snapshot,
+        audioFxSettings = audioFxSettings,
+        lastDisconnectRecord = lastDisconnectRecord,
+        onRefresh = onRefresh,
+        onApplyStableFallback = onApplyStableBitrateFallback,
+        onPlayFinderTone = onPlayFinderTone,
+        onStopFinderTone = onStopFinderTone,
+        onProbeRssi = onProbeRssi
     )
     if (includeCapabilities) {
         SupportedCapabilitiesCard(snapshot = snapshot)
@@ -392,13 +450,16 @@ private fun HfpCallBanner(deviceName: String?) {
 }
 
 @Composable
-private fun LeAudioConnectedBanner(deviceName: String?) {
+private fun LeAudioConnectedBanner(
+    deviceName: String?,
+    detail: com.bha.assistant.data.model.LeAudioDetailInfo?
+) {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = "检测到 LE Audio / LC3 链路已连接",
                 style = MaterialTheme.typography.titleSmall,
@@ -410,7 +471,254 @@ private fun LeAudioConnectedBanner(deviceName: String?) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
+            if (detail != null) {
+                val specParts = buildList {
+                    add(detail.codecName)
+                    if (detail.sampleRateHz > 0) add("${detail.sampleRateHz / 1000f} kHz")
+                    if (detail.bitsPerSample > 0) add("${detail.bitsPerSample} bit")
+                    if (detail.frameDurationLabel.isNotBlank()) add("帧长 ${detail.frameDurationLabel}")
+                    if (detail.bitrateKbps > 0) add("${detail.bitrateKbps} kbps")
+                    if (detail.channelCount > 0) add("${detail.channelCount}ch")
+                }.joinToString(" · ")
+                Text(
+                    text = specParts,
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UsbDacHardwareCard(
+    dac: UsbDacInfo,
+    onOpenAudioLab: () -> Unit
+) {
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "USB 有线小尾巴 DAC 已接入：${dac.productName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onOpenAudioLab) { Text("调音 / PEQ") }
+            }
+            val rates = if (dac.sampleRatesHz.isNotEmpty()) {
+                dac.sampleRatesHz.joinToString(" / ") { "${it / 1000f}k" }
+            } else "自适应"
+            val encs = if (dac.encodingLabels.isNotEmpty()) dac.encodingLabels.joinToString(" · ") else "PCM"
+            Text(
+                text = "支持采样率：$rates Hz  •  编码格式：$encs",
+                style = MonoMetricStyle,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DisconnectMemoryAndFinderCard(
+    record: LastDisconnectRecord,
+    onPlayFinderTone: () -> Unit,
+    onStopFinderTone: () -> Unit
+) {
+    val timeText = remember(record.timestampMs) {
+        java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(record.timestampMs))
+    }
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("上次蓝牙断开记忆 & 找耳机", style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = "${record.deviceName} (${record.mac.ifBlank { "未知 MAC" }}) • $timeText • ${record.note}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = onPlayFinderTone) { Text("播放高穿透找耳机音") }
+                OutlinedButton(onClick = onStopFinderTone) { Text("停止") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LinkStabilityAndLosslessAuditCard(
+    snapshot: BluetoothAudioSnapshot,
+    audioFxSettings: AudioFxSettings,
+    lastDisconnectRecord: LastDisconnectRecord?,
+    onRefresh: () -> Unit,
+    onApplyStableFallback: () -> Unit,
+    onPlayFinderTone: () -> Unit,
+    onStopFinderTone: () -> Unit,
+    onProbeRssi: () -> Unit
+) {
+    var auditReport by remember { mutableStateOf<LosslessAuditReport?>(null) }
+    val stats = snapshot.stabilityStats
+    val activeCodec = snapshot.activeCodec
+    val isLdacOrLhdc = activeCodec != null &&
+        (CodecTranslator.isLdac(activeCodec.codecName) || CodecTranslator.isLhdc(activeCodec.codecName))
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("链路稳定性 & 无损 SRC 一键体检", style = MaterialTheme.typography.titleSmall)
+                if (isLdacOrLhdc && stats.unexpectedDowngradeCount > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "降档 ${stats.unexpectedDowngradeCount} 次",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            if (isLdacOrLhdc) {
+                val mins = if (stats.sessionStartMs > 0L) {
+                    ((System.currentTimeMillis() - stats.sessionStartMs) / 60_000L).coerceAtLeast(0L)
+                } else 0L
+                Text(
+                    text = "本次连接 ${mins} 分钟 · 编码切换 ${stats.switchCount} 次 · 异常降档 ${stats.unexpectedDowngradeCount} 次" +
+                        (stats.lastDowngradeNote?.let { "\n最近降档：$it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    text = "一次性核验 AudioFlinger 音轨、蓝牙 SRC、Spatializer、AudioFX 介入与播放器无损设置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            lastDisconnectRecord?.let { rec ->
+                val tStr = remember(rec.timestampMs) {
+                    java.text.SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(java.util.Date(rec.timestampMs))
+                }
+                Text(
+                    text = "上次断连记忆：${rec.deviceName} · $tStr · ${rec.note}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            snapshot.currentRssiDbm?.let { rssi ->
+                val histStr = if (snapshot.rssiHistoryDbm.size > 1) {
+                    "  • 趋势：" + snapshot.rssiHistoryDbm.takeLast(6).joinToString("→")
+                } else ""
+                Text(
+                    text = "蓝牙信号强度：${BleRssiMonitor.classifySignalDbm(rssi)}$histStr",
+                    style = MonoMetricStyle,
+                    color = if (rssi <= -80) StatusWarningAccent else MaterialTheme.colorScheme.primary
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(onClick = {
+                    onRefresh()
+                    auditReport = LosslessAuditEngine.audit(snapshot, audioFxSettings)
+                }) {
+                    Text("开始全链路无损体检")
+                }
+                OutlinedButton(onClick = onProbeRssi) {
+                    Text("测信号 RSSI")
+                }
+                if (isLdacOrLhdc && (stats.shouldSuggestStableFallback || stats.unexpectedDowngradeCount > 0)) {
+                    OutlinedButton(onClick = onApplyStableFallback) {
+                        Text("切至稳连 660k/均衡档")
+                    }
+                }
+                OutlinedButton(onClick = onPlayFinderTone) {
+                    Text("耳机找回提示音")
+                }
+                OutlinedButton(onClick = onStopFinderTone) {
+                    Text("停音")
+                }
+            }
+        }
+    }
+
+    auditReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = { auditReport = null },
+            title = { Text("全链路无损体检报告") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        color = if (report.scorePercent >= 85) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = report.headline,
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                    report.checks.forEach { item ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "[${item.status.label}] ${item.title}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = when (item.status) {
+                                    AuditItemStatus.PASS -> StatusConnectedAccent
+                                    AuditItemStatus.WARN -> StatusWarningAccent
+                                    AuditItemStatus.INFO -> MaterialTheme.colorScheme.primary
+                                }
+                            )
+                            Text(item.summary, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                item.suggestion,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        HorizontalDivider()
+                    }
+                    Text("播放器设置建议", style = MaterialTheme.typography.titleSmall)
+                    Text(report.playerAdvice, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { auditReport = null }) { Text("知道了") }
+            }
+        )
     }
 }
 
@@ -819,6 +1127,23 @@ private fun DeviceAndCodecTelemetryCard(
                         text = "媒体音量 ${sliderVol.roundToInt()}%",
                         style = MonoMetricStyle
                     )
+                }
+            }
+
+            if (device.triBattery.hasTriDetail) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    device.triBattery.leftPercent?.let { lv ->
+                        AssistChip(onClick = {}, label = { Text("左耳 $lv%") })
+                    }
+                    device.triBattery.rightPercent?.let { rv ->
+                        AssistChip(onClick = {}, label = { Text("右耳 $rv%") })
+                    }
+                    device.triBattery.casePercent?.let { cv ->
+                        AssistChip(onClick = {}, label = { Text("充电仓 $cv%") })
+                    }
                 }
             }
 

@@ -25,6 +25,7 @@ import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.data.model.WidgetVisualizerInstanceConfig
 import com.bha.assistant.service.CodecAutoSwitchService
+import com.bha.assistant.service.MediaSessionRepository
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -150,7 +151,8 @@ class AudioVisualizerWidgetProvider :
             val type: VisualizerWidgetType,
             val cfg: WidgetVisualizerInstanceConfig,
             val width: Int,
-            val height: Int
+            val height: Int,
+            val mediaStamp: Long
         )
 
         private val ALL_PROVIDERS = listOf(
@@ -562,6 +564,14 @@ class AudioVisualizerWidgetProvider :
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val nowPlaying = MediaSessionRepository.state.value
+            val mediaProgressBucket = (nowPlaying.progressFraction() * 40f).toInt()
+            val mediaStampBase = if (nowPlaying.isActive) {
+                (nowPlaying.updatedAtMs shl 6) xor mediaProgressBucket.toLong() xor
+                    (nowPlaying.albumPalette?.lowArgb?.toLong() ?: 0L)
+            } else {
+                0L
+            }
             val bitmapCache = HashMap<InstanceBitmapKey, Bitmap>()
 
             for (widgetId in appWidgetIds) {
@@ -581,7 +591,12 @@ class AudioVisualizerWidgetProvider :
                     refreshHz = customRefreshHz,
                     useAlpha = opacityPercent < 100
                 )
-                val cacheKey = InstanceBitmapKey(renderType, instCfg, bmpW, bmpH)
+                val instMediaStamp = if (palette == VisualizerPalette.ALBUM_DYNAMIC || instCfg.showNowPlayingOverlay) {
+                    mediaStampBase
+                } else {
+                    0L
+                }
+                val cacheKey = InstanceBitmapKey(renderType, instCfg, bmpW, bmpH, instMediaStamp)
                 val bitmap = bitmapCache.getOrPut(cacheKey) {
                     WidgetVisualizerRenderer.render(
                         type = renderType,
@@ -599,7 +614,8 @@ class AudioVisualizerWidgetProvider :
                         widthPx = bmpW,
                         heightPx = bmpH,
                         bgOpacityPercent = opacityPercent,
-                        instanceConfig = instCfg
+                        instanceConfig = instCfg,
+                        nowPlaying = nowPlaying
                     )
                 }
 

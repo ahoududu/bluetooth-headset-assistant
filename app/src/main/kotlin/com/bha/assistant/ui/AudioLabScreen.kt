@@ -27,11 +27,17 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -58,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,23 +80,37 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bha.assistant.audio.AbxStatsHelper
 import com.bha.assistant.audio.AudioFxManager
+import com.bha.assistant.audio.AutoEqDirectoryClient
+import com.bha.assistant.audio.AutoEqRemoteEntry
+import com.bha.assistant.audio.CodecLatencyBenchmark
+import com.bha.assistant.audio.LatencyProbeEngine
+import com.bha.assistant.audio.PeqBand
+import com.bha.assistant.audio.PeqEngine
+import com.bha.assistant.audio.PeqFilterType
+import com.bha.assistant.audio.PeqProfile
 import com.bha.assistant.audio.SpatializerDiagnosticReport
 import com.bha.assistant.audio.TestSignalType
 import com.bha.assistant.audio.TestToneState
 import com.bha.assistant.bluetooth.CodecTranslator
 import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.BluetoothAudioSnapshot
+import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.DynamicContourMode
+import com.bha.assistant.data.model.EarCalibrationConfig
 import com.bha.assistant.data.model.EqPreset
+import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.SavedEqProfile
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -104,12 +125,19 @@ fun AudioLabScreen(
     audioFxError: String?,
     testToneState: TestToneState,
     spatializerDiagnostics: SpatializerDiagnosticReport = SpatializerDiagnosticReport(),
+    globalSettings: GlobalSettings = GlobalSettings(),
+    existingRules: List<DeviceAutoRule> = emptyList(),
     onPreviewAudioFx: (AudioFxSettings) -> Unit = {},
     onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit,
     onStartTestTone: (TestSignalType, Int, Int, Float) -> Unit,
     onUpdateTestToneGain: (Float) -> Unit,
     onStopTestTone: () -> Unit,
     onPlayCalibrationBeep: () -> Unit,
+    onPlayEarCalibrationTone: (Int, Boolean) -> Unit = { _, _ -> },
+    onBindPeqToCurrentRule: (String?) -> Unit = {},
+    onRecordLatencyBenchmark: (CodecLatencyBenchmark) -> Unit = {},
+    onUpdateLatencyBaseline: (Int) -> Unit = {},
+    onRequestRecordAudioPermission: () -> Unit = {},
     onRefreshProbe: () -> Unit,
     onRefreshSpatializer: () -> Unit = {},
     onOpenBluetoothSettings: () -> Unit = {}
@@ -138,6 +166,24 @@ fun AudioLabScreen(
                         onPreviewAudioFx = onPreviewAudioFx,
                         onUpdateAudioFx = onUpdateAudioFx
                     )
+                    PeqAndAutoEqCard(
+                        snapshot = snapshot,
+                        settings = audioFxSettings,
+                        existingRules = existingRules,
+                        onUpdateAudioFx = onUpdateAudioFx,
+                        onBindPeqToCurrentRule = onBindPeqToCurrentRule
+                    )
+                    EarCalibrationCard(
+                        settings = audioFxSettings,
+                        onPreviewAudioFx = onPreviewAudioFx,
+                        onUpdateAudioFx = onUpdateAudioFx,
+                        onPlayEarTone = onPlayEarCalibrationTone
+                    )
+                    AbxBlindTestCard(
+                        settings = audioFxSettings,
+                        onPreviewAudioFx = onPreviewAudioFx,
+                        onUpdateAudioFx = onUpdateAudioFx
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
 
@@ -155,6 +201,13 @@ fun AudioLabScreen(
                         onStopTestTone = onStopTestTone,
                         onRefreshSpatializer = onRefreshSpatializer,
                         onOpenBluetoothSettings = onOpenBluetoothSettings
+                    )
+                    AcousticLatencyProbeCard(
+                        snapshot = snapshot,
+                        globalSettings = globalSettings,
+                        onRecordBenchmark = onRecordLatencyBenchmark,
+                        onUpdateBaselineMs = onUpdateLatencyBaseline,
+                        onRequestRecordPermission = onRequestRecordAudioPermission
                     )
                     TestToneGeneratorCard(
                         snapshot = snapshot,
@@ -183,6 +236,24 @@ fun AudioLabScreen(
                     onPreviewAudioFx = onPreviewAudioFx,
                     onUpdateAudioFx = onUpdateAudioFx
                 )
+                PeqAndAutoEqCard(
+                    snapshot = snapshot,
+                    settings = audioFxSettings,
+                    existingRules = existingRules,
+                    onUpdateAudioFx = onUpdateAudioFx,
+                    onBindPeqToCurrentRule = onBindPeqToCurrentRule
+                )
+                EarCalibrationCard(
+                    settings = audioFxSettings,
+                    onPreviewAudioFx = onPreviewAudioFx,
+                    onUpdateAudioFx = onUpdateAudioFx,
+                    onPlayEarTone = onPlayEarCalibrationTone
+                )
+                AbxBlindTestCard(
+                    settings = audioFxSettings,
+                    onPreviewAudioFx = onPreviewAudioFx,
+                    onUpdateAudioFx = onUpdateAudioFx
+                )
                 SpatialAudioAndHeadTrackingCard(
                     diagnostics = spatializerDiagnostics,
                     toneState = testToneState,
@@ -190,6 +261,13 @@ fun AudioLabScreen(
                     onStopTestTone = onStopTestTone,
                     onRefreshSpatializer = onRefreshSpatializer,
                     onOpenBluetoothSettings = onOpenBluetoothSettings
+                )
+                AcousticLatencyProbeCard(
+                    snapshot = snapshot,
+                    globalSettings = globalSettings,
+                    onRecordBenchmark = onRecordLatencyBenchmark,
+                    onUpdateBaselineMs = onUpdateLatencyBaseline,
+                    onRequestRecordPermission = onRequestRecordAudioPermission
                 )
                 TestToneGeneratorCard(
                     snapshot = snapshot,
@@ -429,6 +507,11 @@ private fun AudioFxAndSpatializerCard(
                     color = MaterialTheme.colorScheme.error
                 )
             }
+
+            CompositeBodeResponseChart(
+                settings = settings,
+                mediaVolumePercent = snapshot.device?.mediaVolumePercent ?: 80
+            )
 
             // 实时频响曲线画布
             EqResponseCurveCanvas(
@@ -855,6 +938,47 @@ private fun AudioFxAndSpatializerCard(
                         onUpdateAudioFx { it.copy(loudnessGainMb = finalMb, abBypassPreview = false, activeSavedProfileId = null) }
                     },
                     valueRange = 0f..1500f
+                )
+            }
+
+            HorizontalDivider()
+
+            // ISO 226 动态等响度补偿（低音量按 Fletcher-Munson 曲线自动抬升高低频）
+            val curVol = snapshot.device?.mediaVolumePercent ?: 80
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ISO 226 动态等响度补偿", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "当前音量 $curVol%（<80% 时自动按响度曲线抬升极低频与空气感，大音量自动还原平直）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = settings.adaptiveLoudnessEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateAudioFx { it.copy(adaptiveLoudnessEnabled = enabled, abBypassPreview = false) }
+                    }
+                )
+            }
+            if (settings.adaptiveLoudnessEnabled) {
+                Text(
+                    text = "等响度补偿强度：${(settings.adaptiveLoudnessIntensity * 100f).roundToInt()}%",
+                    style = MonoMetricStyle
+                )
+                Slider(
+                    value = settings.adaptiveLoudnessIntensity,
+                    onValueChange = { v ->
+                        onPreviewAudioFx(settings.copy(adaptiveLoudnessIntensity = v.coerceIn(0.1f, 1.0f), abBypassPreview = false))
+                    },
+                    onValueChangeFinished = {
+                        onUpdateAudioFx { it.copy(adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity, abBypassPreview = false) }
+                    },
+                    valueRange = 0.1f..1.0f
                 )
             }
         }
@@ -1765,6 +1889,975 @@ private fun VerticalEqFader(
                 strokeWidth = 1.4.dp.toPx(),
                 cap = StrokeCap.Round
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PeqAndAutoEqCard(
+    snapshot: BluetoothAudioSnapshot,
+    settings: AudioFxSettings,
+    existingRules: List<DeviceAutoRule>,
+    onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit,
+    onBindPeqToCurrentRule: (String?) -> Unit
+) {
+    val allPresets = remember(settings.savedPeqProfiles) {
+        settings.savedPeqProfiles + PeqEngine.BUILT_IN_HEADSET_PRESETS
+    }
+    val activeProfile = allPresets.firstOrNull { it.id == settings.activePeqProfileId }
+    val recommended = remember(snapshot.device?.name) {
+        PeqEngine.findRecommendedPresetForDevice(snapshot.device?.name)
+    }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importTitle by remember { mutableStateOf("") }
+    var importText by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf<String?>(null) }
+
+    var showNewBandDialog by remember { mutableStateOf(false) }
+    var newFreqText by remember { mutableStateOf("1000") }
+    var newQText by remember { mutableStateOf("1.41") }
+    var newGainText by remember { mutableStateOf("2.0") }
+    var newFilterType by remember { mutableStateOf(PeqFilterType.PK) }
+
+    var showSearchDialog by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf(snapshot.device?.name.orEmpty()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<AutoEqRemoteEntry>>(emptyList()) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    val searchScope = rememberCoroutineScope()
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("参数化均衡器 (PEQ / AutoEQ)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "24 段 Post-EQ 综合 RBJ 滤波器（可与 10 段图形 EQ 叠加）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = settings.peqEnabled,
+                    onCheckedChange = { on -> onUpdateAudioFx { it.copy(peqEnabled = on) } }
+                )
+            }
+
+            if (recommended != null && recommended.id != settings.activePeqProfileId) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("检测到匹配型号 AutoEQ 曲线", style = MaterialTheme.typography.labelLarge)
+                            Text(recommended.name, style = MaterialTheme.typography.bodySmall)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onUpdateAudioFx {
+                                    it.copy(
+                                        peqEnabled = true,
+                                        activePeqProfileId = recommended.id,
+                                        abBypassPreview = false
+                                    )
+                                }
+                            }
+                        ) {
+                            Text("一键应用")
+                        }
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                allPresets.forEach { preset ->
+                    FilterChip(
+                        selected = settings.activePeqProfileId == preset.id,
+                        onClick = {
+                            onUpdateAudioFx {
+                                it.copy(
+                                    peqEnabled = true,
+                                    activePeqProfileId = preset.id,
+                                    abBypassPreview = false
+                                )
+                            }
+                        },
+                        label = { Text(preset.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(onClick = {
+                    importError = null
+                    importTitle = snapshot.device?.name?.let { "$it (AutoEQ)" }.orEmpty()
+                    showImportDialog = true
+                }) {
+                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("导入 AutoEQ / Wavelet 文本")
+                }
+
+                OutlinedButton(onClick = {
+                    searchError = null
+                    if (searchQuery.isBlank() && snapshot.device?.name != null) {
+                        searchQuery = snapshot.device.name
+                    }
+                    showSearchDialog = true
+                }) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("在线搜 AutoEQ 库")
+                }
+
+                if (snapshot.device != null && activeProfile != null) {
+                    val curRule = existingRules.firstOrNull {
+                        it.mac.equals(snapshot.device.address, ignoreCase = true)
+                    }
+                    val alreadyBound = curRule?.peqProfileId == activeProfile.id
+                    FilledTonalButton(onClick = { onBindPeqToCurrentRule(activeProfile.id) }) {
+                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (alreadyBound) "已绑定到本耳机规则" else "绑定到当前耳机规则")
+                    }
+                }
+            }
+
+            if (activeProfile != null) {
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${activeProfile.name} • Preamp ${String.format(Locale.ROOT, "%.1f", activeProfile.preampDb)} dB · ${activeProfile.bands.size} 个频点",
+                        style = MonoMetricStyle,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showNewBandDialog = true }) {
+                        Text("+ 新增频点")
+                    }
+                }
+
+                activeProfile.bands.take(10).forEachIndexed { idx, band ->
+                    val sign = if (band.gainDb >= 0f) "+" else ""
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${band.freqHz.roundToInt()} Hz · ${band.type.shortLabel} · Q=${String.format(Locale.ROOT, "%.2f", band.q)} · $sign${String.format(Locale.ROOT, "%.1f", band.gainDb)} dB",
+                            style = MonoMetricStyle,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val isSavedEditable = settings.savedPeqProfiles.any { it.id == activeProfile.id }
+                        if (isSavedEditable) {
+                            IconButton(
+                                onClick = {
+                                    onUpdateAudioFx { cur ->
+                                        val nextProfiles = cur.savedPeqProfiles.map { p ->
+                                            if (p.id == activeProfile.id) {
+                                                p.copy(bands = p.bands.filterIndexed { bIdx, _ -> bIdx != idx })
+                                            } else p
+                                        }
+                                        cur.copy(savedPeqProfiles = nextProfiles)
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "移除频点", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text("导入 AutoEQ / Squiglink / Wavelet 曲线") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "支持标准 AutoEQ ParametricEQ（含 Preamp / Filter ON PK/LSQ/HSQ Fc Gain Q）及 Wavelet GraphicEQ 格式。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = importTitle,
+                        onValueChange = { importTitle = it },
+                        label = { Text("方案名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = importText,
+                        onValueChange = { importText = it },
+                        label = { Text("粘贴 AutoEQ .txt 文本") },
+                        minLines = 5,
+                        maxLines = 9,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    importError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    PeqEngine.parseAutoEqText(
+                        raw = importText,
+                        fallbackName = importTitle.ifBlank { "导入的 AutoEQ 曲线" }
+                    ).onSuccess { parsed ->
+                        onUpdateAudioFx { cur ->
+                            cur.copy(
+                                peqEnabled = true,
+                                activePeqProfileId = parsed.id,
+                                savedPeqProfiles = listOf(parsed) + cur.savedPeqProfiles,
+                                abBypassPreview = false
+                            )
+                        }
+                        showImportDialog = false
+                    }.onFailure { err ->
+                        importError = err.localizedMessage ?: "解析失败，请核对文本格式"
+                    }
+                }) {
+                    Text("解析并启用")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showNewBandDialog && activeProfile != null) {
+        AlertDialog(
+            onDismissRequest = { showNewBandDialog = false },
+            title = { Text("添加 PEQ 滤波器频点") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newFreqText,
+                        onValueChange = { newFreqText = it },
+                        label = { Text("中心频率 Fc (20–20000 Hz)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newQText,
+                        onValueChange = { newQText = it },
+                        label = { Text("品质因数 Q (0.1–16.0)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newGainText,
+                        onValueChange = { newGainText = it },
+                        label = { Text("增益 Gain (-15.0 ~ +15.0 dB)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PeqFilterType.entries.forEach { ft ->
+                            FilterChip(
+                                selected = newFilterType == ft,
+                                onClick = { newFilterType = ft },
+                                label = { Text(ft.shortLabel) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val fc = newFreqText.toFloatOrNull() ?: 1000f
+                    val q = newQText.toFloatOrNull() ?: 1.41f
+                    val g = newGainText.toFloatOrNull() ?: 0f
+                    val band = PeqBand(fc, q, g, newFilterType).sanitized()
+                    onUpdateAudioFx { cur ->
+                        val isSaved = cur.savedPeqProfiles.any { it.id == activeProfile.id }
+                        if (isSaved) {
+                            cur.copy(
+                                peqEnabled = true,
+                                savedPeqProfiles = cur.savedPeqProfiles.map { p ->
+                                    if (p.id == activeProfile.id) p.copy(bands = (p.bands + band).take(24)) else p
+                                }
+                            )
+                        } else {
+                            val forked = activeProfile.copy(
+                                id = "peq_${System.currentTimeMillis()}",
+                                name = "${activeProfile.name} (微调)",
+                                bands = (activeProfile.bands + band).take(24)
+                            )
+                            cur.copy(
+                                peqEnabled = true,
+                                activePeqProfileId = forked.id,
+                                savedPeqProfiles = listOf(forked) + cur.savedPeqProfiles
+                            )
+                        }
+                    }
+                    showNewBandDialog = false
+                }) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewBandDialog = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showSearchDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!searching) showSearchDialog = false },
+            title = { Text("在线检索 AutoEQ 耳机调音库") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("输入耳机型号关键词（如 WH-1000XM5 / HD 600）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !searching,
+                        onClick = {
+                            searching = true
+                            searchError = null
+                            searchScope.launch {
+                                AutoEqDirectoryClient.searchModels(searchQuery, limit = 20)
+                                    .onSuccess { list ->
+                                        searchResults = list
+                                        if (list.isEmpty()) searchError = "未找到匹配的型号，请精简英文关键词重试"
+                                    }
+                                    .onFailure { err ->
+                                        searchError = err.localizedMessage ?: "索引拉取失败"
+                                    }
+                                searching = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (searching) "正在从 GitHub AutoEQ 检索…" else "检索型号")
+                    }
+                    searchError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (searchResults.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .height(220.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            searchResults.forEach { entry ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(entry.modelName, style = MaterialTheme.typography.labelLarge)
+                                            Text(entry.sourceLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        TextButton(
+                                            enabled = !searching,
+                                            onClick = {
+                                                searching = true
+                                                searchScope.launch {
+                                                    AutoEqDirectoryClient.fetchAndParseEntry(entry)
+                                                        .onSuccess { parsed ->
+                                                            onUpdateAudioFx { cur ->
+                                                                cur.copy(
+                                                                    peqEnabled = true,
+                                                                    activePeqProfileId = parsed.id,
+                                                                    savedPeqProfiles = listOf(parsed) + cur.savedPeqProfiles,
+                                                                    abBypassPreview = false
+                                                                )
+                                                            }
+                                                            showSearchDialog = false
+                                                        }
+                                                        .onFailure { err ->
+                                                            searchError = "拉取参数失败：${err.localizedMessage}"
+                                                        }
+                                                    searching = false
+                                                }
+                                            }
+                                        ) { Text("导入") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !searching, onClick = { showSearchDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CompositeBodeResponseChart(
+    settings: AudioFxSettings,
+    mediaVolumePercent: Int = 80
+) {
+    val freqPoints = remember {
+        val n = 64
+        List(n) { i ->
+            20.0 * Math.pow(1000.0, i.toDouble() / (n - 1)) // 20Hz .. 20kHz 对数分布
+        }
+    }
+    val (leftDb, rightDb) = remember(settings, mediaVolumePercent) {
+        PeqEngine.evaluateCompositeBodeCurve(settings, freqPoints, mediaVolumePercent)
+    }
+    val hasDiffLR = remember(leftDb, rightDb) {
+        leftDb.indices.any { idx -> kotlin.math.abs(leftDb[idx] - rightDb[idx]) >= 0.15f }
+    }
+
+    Surface(
+        color = Color(0xFF0A101A),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "实时合成频响曲线 (Bode 20Hz–20kHz)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFCBD5E1)
+                )
+                Text(
+                    text = if (hasDiffLR) "蓝=左耳  橙=右耳" else "单线=双耳合成",
+                    style = MonoMetricStyle.copy(fontSize = 10.sp),
+                    color = if (hasDiffLR) Color(0xFFFB923C) else Color(0xFF38BDF8)
+                )
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(106.dp)
+            ) {
+                val padX = 6.dp.toPx()
+                val padY = 8.dp.toPx()
+                val w = (size.width - padX * 2f).coerceAtLeast(1f)
+                val h = (size.height - padY * 2f).coerceAtLeast(1f)
+
+                // -12 .. +12 dB 横线 + 0 dB 中轴
+                for (dbTick in listOf(-12f, -6f, 0f, 6f, 12f)) {
+                    val y = padY + ((15f - dbTick) / 30f) * h
+                    drawLine(
+                        color = if (dbTick == 0f) Color(0xFF475569) else Color(0xFF1E293B),
+                        start = Offset(padX, y),
+                        end = Offset(padX + w, y),
+                        strokeWidth = if (dbTick == 0f) 1.2.dp.toPx() else 0.7.dp.toPx()
+                    )
+                }
+
+                // 常用倍频程竖参考线 (50, 200, 1k, 4k, 16k Hz)
+                for (refHz in listOf(50.0, 200.0, 1000.0, 4000.0, 16000.0)) {
+                    val u = (kotlin.math.ln(refHz / 20.0) / kotlin.math.ln(1000.0)).toFloat().coerceIn(0f, 1f)
+                    val x = padX + u * w
+                    drawLine(Color(0xFF1E293B), Offset(x, padY), Offset(x, padY + h), strokeWidth = 0.7.dp.toPx())
+                }
+
+                fun buildPath(vals: List<Float>): Path {
+                    val p = Path()
+                    vals.forEachIndexed { idx, db ->
+                        val u = idx.toFloat() / (vals.size - 1).coerceAtLeast(1)
+                        val x = padX + u * w
+                        val y = padY + ((15f - db.coerceIn(-15f, 15f)) / 30f) * h
+                        if (idx == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                    }
+                    return p
+                }
+
+                val lPath = buildPath(leftDb)
+                if (hasDiffLR) {
+                    val rPath = buildPath(rightDb)
+                    drawPath(
+                        path = rPath,
+                        color = Color(0xFFFB923C),
+                        style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
+                drawPath(
+                    path = lPath,
+                    color = Color(0xFF38BDF8),
+                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                listOf("20", "100", "500", "1k", "4k", "16k").forEach { lbl ->
+                    Text(lbl, style = MonoMetricStyle.copy(fontSize = 9.sp), color = Color(0xFF64748B))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AbxBlindTestCard(
+    settings: AudioFxSettings,
+    onPreviewAudioFx: (AudioFxSettings) -> Unit,
+    onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit
+) {
+    var totalTrials by rememberSaveable { mutableIntStateOf(0) }
+    var correctTrials by rememberSaveable { mutableIntStateOf(0) }
+    var xIsProcessed by rememberSaveable { mutableStateOf(kotlin.random.Random.nextBoolean()) }
+    var currentListening by rememberSaveable { mutableStateOf("A") } // A=调音开启, B=原声直通, X=盲测样本
+    var lastTrialNote by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun switchListening(slot: String) {
+        currentListening = slot
+        val enableFx = when (slot) {
+            "A" -> true
+            "B" -> false
+            else -> xIsProcessed
+        }
+        onPreviewAudioFx(settings.copy(abBypassPreview = !enableFx))
+    }
+
+    fun submitGuess(guessXEqualsA: Boolean) {
+        val hit = (guessXEqualsA == xIsProcessed)
+        totalTrials++
+        if (hit) correctTrials++
+        lastTrialNote = if (hit) {
+            "第 $totalTrials 轮猜中！X 确实为 ${if (xIsProcessed) "A (调音生效)" else "B (原声直通)"}"
+        } else {
+            "第 $totalTrials 轮猜错，X 实际为 ${if (xIsProcessed) "A (调音生效)" else "B (原声直通)"}"
+        }
+        xIsProcessed = kotlin.random.Random.nextBoolean()
+        switchListening("A")
+    }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.CompareArrows, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text("ABX 双盲听测实验室 (统计学检验)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "对比 A（开启当前 EQ/PEQ 调音）vs B（原声直通），盲听随机样本 X 并按二项式检验计算 p 值",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = currentListening == "A",
+                    onClick = { switchListening("A") },
+                    label = { Text("试听 A (调音开)") }
+                )
+                FilterChip(
+                    selected = currentListening == "B",
+                    onClick = { switchListening("B") },
+                    label = { Text("试听 B (原声直通)") }
+                )
+                FilterChip(
+                    selected = currentListening == "X",
+                    onClick = { switchListening("X") },
+                    label = { Text("试听盲测样本 X") }
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(onClick = { submitGuess(guessXEqualsA = true) }) {
+                    Text("判断 X = A")
+                }
+                FilledTonalButton(onClick = { submitGuess(guessXEqualsA = false) }) {
+                    Text("判断 X = B")
+                }
+                OutlinedButton(onClick = {
+                    totalTrials = 0
+                    correctTrials = 0
+                    lastTrialNote = null
+                    xIsProcessed = kotlin.random.Random.nextBoolean()
+                    onUpdateAudioFx { it.copy(abBypassPreview = false) }
+                }) {
+                    Text("重置轮次")
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = AbxStatsHelper.formatConclusion(totalTrials, correctTrials),
+                    style = MonoMetricStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+            lastTrialNote?.let { note ->
+                Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EarCalibrationCard(
+    settings: AudioFxSettings,
+    onPreviewAudioFx: (AudioFxSettings) -> Unit,
+    onUpdateAudioFx: ((AudioFxSettings) -> AudioFxSettings) -> Unit,
+    onPlayEarTone: (Int, Boolean) -> Unit
+) {
+    val freqs = PeqEngine.EAR_CALIBRATION_FREQS_HZ
+    var selectedIdx by rememberSaveable { mutableIntStateOf(3) } // 默认 1000 Hz
+    val ear = settings.earCalibration.sanitized()
+    val curFreq = freqs.getOrElse(selectedIdx) { 1000 }
+    val curLeftDb = ear.leftOffsetsDb.getOrElse(selectedIdx) { 0f }
+    val curRightDb = ear.rightOffsetsDb.getOrElse(selectedIdx) { 0f }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Hearing, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("听感校准与左右耳偏音独立补偿", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "逐频段单独试听左/右耳纯音，独立微调左右声道响应以矫正耳机偏音",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = ear.enabled,
+                    onCheckedChange = { on ->
+                        onUpdateAudioFx { it.copy(earCalibration = it.earCalibration.copy(enabled = on)) }
+                    }
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                freqs.forEachIndexed { idx, f ->
+                    val lVal = ear.leftOffsetsDb.getOrElse(idx) { 0f }
+                    val rVal = ear.rightOffsetsDb.getOrElse(idx) { 0f }
+                    val modified = abs(lVal) >= 0.2f || abs(rVal) >= 0.2f
+                    FilterChip(
+                        selected = selectedIdx == idx,
+                        onClick = { selectedIdx = idx },
+                        label = {
+                            val label = if (f >= 1000) "${f / 1000}k" else "${f}"
+                            Text(if (modified) "${label}*" else label)
+                        }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = { onPlayEarTone(curFreq, true) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("仅播左耳 ($curFreq Hz)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                FilledTonalButton(
+                    onClick = { onPlayEarTone(curFreq, false) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("仅播右耳 ($curFreq Hz)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
+            Text(
+                text = "左耳 @ $curFreq Hz 补偿：${if (curLeftDb >= 0f) "+" else ""}${String.format(Locale.ROOT, "%.1f", curLeftDb)} dB",
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = curLeftDb,
+                onValueChange = { nextDb ->
+                    val snapped = ((nextDb * 2f).roundToInt() / 2f).coerceIn(-9f, 9f)
+                    val nextList = ear.leftOffsetsDb.toMutableList().apply { this[selectedIdx] = snapped }
+                    onPreviewAudioFx(
+                        settings.copy(
+                            earCalibration = ear.copy(enabled = true, leftOffsetsDb = nextList)
+                        )
+                    )
+                },
+                onValueChangeFinished = {},
+                valueRange = -9f..9f
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    val nextList = ear.leftOffsetsDb.toMutableList().apply { this[selectedIdx] = (curLeftDb - 0.5f).coerceIn(-9f, 9f) }
+                    onUpdateAudioFx { it.copy(earCalibration = ear.copy(enabled = true, leftOffsetsDb = nextList)) }
+                }) { Text("左 -0.5") }
+                OutlinedButton(onClick = {
+                    val nextList = ear.leftOffsetsDb.toMutableList().apply { this[selectedIdx] = (curLeftDb + 0.5f).coerceIn(-9f, 9f) }
+                    onUpdateAudioFx { it.copy(earCalibration = ear.copy(enabled = true, leftOffsetsDb = nextList)) }
+                }) { Text("左 +0.5") }
+            }
+
+            Text(
+                text = "右耳 @ $curFreq Hz 补偿：${if (curRightDb >= 0f) "+" else ""}${String.format(Locale.ROOT, "%.1f", curRightDb)} dB",
+                style = MonoMetricStyle
+            )
+            Slider(
+                value = curRightDb,
+                onValueChange = { nextDb ->
+                    val snapped = ((nextDb * 2f).roundToInt() / 2f).coerceIn(-9f, 9f)
+                    val nextList = ear.rightOffsetsDb.toMutableList().apply { this[selectedIdx] = snapped }
+                    onPreviewAudioFx(
+                        settings.copy(
+                            earCalibration = ear.copy(enabled = true, rightOffsetsDb = nextList)
+                        )
+                    )
+                },
+                valueRange = -9f..9f
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val nextList = ear.rightOffsetsDb.toMutableList().apply { this[selectedIdx] = (curRightDb - 0.5f).coerceIn(-9f, 9f) }
+                        onUpdateAudioFx { it.copy(earCalibration = ear.copy(enabled = true, rightOffsetsDb = nextList)) }
+                    }) { Text("右 -0.5") }
+                    OutlinedButton(onClick = {
+                        val nextList = ear.rightOffsetsDb.toMutableList().apply { this[selectedIdx] = (curRightDb + 0.5f).coerceIn(-9f, 9f) }
+                        onUpdateAudioFx { it.copy(earCalibration = ear.copy(enabled = true, rightOffsetsDb = nextList)) }
+                    }) { Text("右 +0.5") }
+                }
+                TextButton(onClick = {
+                    onUpdateAudioFx { it.copy(earCalibration = EarCalibrationConfig()) }
+                }) { Text("全部归零") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AcousticLatencyProbeCard(
+    snapshot: BluetoothAudioSnapshot,
+    globalSettings: GlobalSettings,
+    onRecordBenchmark: (CodecLatencyBenchmark) -> Unit,
+    onUpdateBaselineMs: (Int) -> Unit,
+    onRequestRecordPermission: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var probing by remember { mutableStateOf(false) }
+    var probeStatus by remember { mutableStateOf<String?>(null) }
+    var lastError by remember { mutableStateOf<String?>(null) }
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text("蓝牙端到端真实延迟麦克风实测仪", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "播放 4 次声学短脉冲并由手机麦克风拾取回环，自动算出当前编码真实毫秒延迟",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!snapshot.hasRecordAudioPermission) {
+                OutlinedButton(onClick = onRequestRecordPermission) {
+                    Text("授予录音权限以启用麦克风测延迟")
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        enabled = !probing,
+                        onClick = {
+                            probing = true
+                            lastError = null
+                            probeStatus = "准备声学延迟探测…"
+                            scope.launch {
+                                LatencyProbeEngine.measureRoundTripLatency(
+                                    baselineOffsetMs = globalSettings.latencyBaselineMs,
+                                    onStepProgress = { msg -> probeStatus = msg }
+                                ).onSuccess { res ->
+                                    val activeCodec = snapshot.activeCodec
+                                    val cName = activeCodec?.codecName ?: "本机外放/未连耳机"
+                                    val detail = activeCodec?.let {
+                                        buildString {
+                                            append(CodecTranslator.sampleRateShortName(it.sampleRate))
+                                            it.bitrateLabel?.let { br -> append(" · $br") }
+                                            it.latencyLabel?.let { lat -> append(" · $lat") }
+                                        }
+                                    } ?: "参考音频通路"
+                                    onRecordBenchmark(
+                                        CodecLatencyBenchmark(
+                                            codecName = cName,
+                                            detailLabel = detail,
+                                            latencyMs = res.effectiveLatencyMs,
+                                            jitterMs = res.jitterMs,
+                                            hitCount = res.validHits,
+                                            testedAtMs = System.currentTimeMillis()
+                                        )
+                                    )
+                                    probeStatus = "实测净延迟 ${res.effectiveLatencyMs} ms（原始 ${res.rawRoundTripMs} ms，抖动 ±${res.jitterMs} ms · ${res.confidenceLabel}）"
+                                }.onFailure { err ->
+                                    lastError = err.localizedMessage ?: "实测失败"
+                                    probeStatus = null
+                                }
+                                probing = false
+                            }
+                        }
+                    ) {
+                        Text(if (probing) "正在声学探测…" else "一键实测当前编码延迟")
+                    }
+
+                    OutlinedButton(
+                        enabled = !probing,
+                        onClick = {
+                            probing = true
+                            lastError = null
+                            probeStatus = "正在用本机外放校准基础系统延迟（请先断开蓝牙）…"
+                            scope.launch {
+                                LatencyProbeEngine.measureRoundTripLatency(
+                                    baselineOffsetMs = 0,
+                                    onStepProgress = { msg -> probeStatus = msg }
+                                ).onSuccess { res ->
+                                    val baseMs = res.rawRoundTripMs.coerceIn(0, 150)
+                                    onUpdateBaselineMs(baseMs)
+                                    probeStatus = "已更新本地通路基准补偿：$baseMs ms（后续蓝牙测得延迟会自动扣除本底）"
+                                }.onFailure { err ->
+                                    lastError = err.localizedMessage ?: "校准失败"
+                                    probeStatus = null
+                                }
+                                probing = false
+                            }
+                        }
+                    ) {
+                        Text("外放基准校准 (${globalSettings.latencyBaselineMs} ms)")
+                    }
+                }
+            }
+
+            probeStatus?.let { msg ->
+                Text(msg, style = MonoMetricStyle, color = MaterialTheme.colorScheme.primary)
+            }
+            lastError?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            if (globalSettings.latencyBenchmarks.isNotEmpty()) {
+                HorizontalDivider()
+                Text("多编码实测延迟对比表", style = MaterialTheme.typography.titleSmall)
+                globalSettings.latencyBenchmarks.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(item.codecName, style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                item.detailLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${item.latencyMs} ms (±${item.jitterMs})",
+                            style = MonoMetricStyle,
+                            color = if (item.latencyMs <= 120) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
         }
     }
 }

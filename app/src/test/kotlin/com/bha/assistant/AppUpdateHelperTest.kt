@@ -81,6 +81,31 @@ class AppUpdateHelperTest {
     }
 
     @Test
+    fun parseSha256SumsAndComputeFileSha256_matchesValidFileAndDetectsMismatch() {
+        val tmpDir = Files.createTempDirectory("bha_sha_test").toFile()
+        try {
+            val f = File(tmpDir, "BluetoothHeadsetAssistant-v1.4.0-release.apk")
+            f.writeBytes(buildFakeApkPayload(4096, seed = 9))
+            val actualHash = AppUpdateHelper.computeFileSha256(f)
+            assertEquals(64, actualHash.length)
+
+            val sumsText = """
+                0000000000000000000000000000000000000000000000000000000000000000  BluetoothHeadsetAssistant-v1.4.0-SHA256SUMS.txt
+                $actualHash  BluetoothHeadsetAssistant-v1.4.0-release.apk
+            """.trimIndent()
+
+            val parsed = AppUpdateHelper.parseSha256SumsForFile(
+                sumsText,
+                "BluetoothHeadsetAssistant-v1.4.0-release.apk"
+            )
+            assertEquals(actualHash, parsed)
+            assertNull(AppUpdateHelper.parseSha256SumsForFile(sumsText, "missing.apk"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun downloadWithResumeAndRetry_resumesViaRange206AfterInterruptedStreamsAnd503() = runTest {
         val payload = buildFakeApkPayload(150_000)
         val rangeHeaders = CopyOnWriteArrayList<String?>()

@@ -18,6 +18,7 @@ enum class AudioCaptureSource(val label: String) {
     VISUALIZER_MIX("混音 Visualizer(0)"),
     VISUALIZER_SESSION("音轨直连"),
     PLAYBACK_CAPTURE("内录立体声"),
+    LAN_MIRROR("局域网无线镜像"),
     DEMO("演示信号"),
     NONE("未启用")
 }

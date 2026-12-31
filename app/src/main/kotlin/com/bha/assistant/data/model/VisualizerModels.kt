@@ -118,6 +118,14 @@ enum class VisualizerWidgetType(val label: String, val subtitle: String) {
     PLASMA_ARC_FIELD(
         label = "等离子音频电弧",
         subtitle = "双电极间随音乐跃动的分形霓虹丝状闪电弧与电离微粒力场"
+    ),
+    AGSL_LIQUID_NEBULA(
+        label = "AGSL 流体星云光场",
+        subtitle = "Android 13+ GPU RuntimeShader 像素级液态星云（低版本自动回退流体渐变）"
+    ),
+    AGSL_HOLOGRAPHIC_AURORA(
+        label = "AGSL 液态金属极光",
+        subtitle = "Android 13+ GPU 全息玻璃极光波纹着色器，120 FPS 超细腻渐变"
     )
 }
 
@@ -156,7 +164,8 @@ enum class VisualizerPalette(val label: String) {
     EMERALD_MATRIX("翡翠矩阵"),
     SUNSET_GOLD("落日鎏金"),
     AURORA_ICE("极光冰蓝"),
-    RAINBOW_PRISM("幻彩极光彩虹")
+    RAINBOW_PRISM("幻彩极光彩虹"),
+    ALBUM_DYNAMIC("专辑封面动态取色")
 }
 
 /**
@@ -206,7 +215,9 @@ enum class WidgetVisualizerStyle(val label: String) {
     MUSIC_FOUNTAIN("霓虹音乐喷泉"),
     BEAT_FIREWORKS("声浪花火礼花"),
     WATER_RIPPLE_POOL("声波共振水漪"),
-    PLASMA_ARC_FIELD("等离子音频电弧");
+    PLASMA_ARC_FIELD("等离子音频电弧"),
+    AGSL_LIQUID_NEBULA("AGSL 流体星云光场"),
+    AGSL_HOLOGRAPHIC_AURORA("AGSL 液态金属极光");
 
     fun toWidgetType(): VisualizerWidgetType = when (this) {
         SPECTRUM_PEAK -> VisualizerWidgetType.SPECTRUM_PEAK
@@ -237,6 +248,8 @@ enum class WidgetVisualizerStyle(val label: String) {
         BEAT_FIREWORKS -> VisualizerWidgetType.BEAT_FIREWORKS
         WATER_RIPPLE_POOL -> VisualizerWidgetType.WATER_RIPPLE_POOL
         PLASMA_ARC_FIELD -> VisualizerWidgetType.PLASMA_ARC_FIELD
+        AGSL_LIQUID_NEBULA -> VisualizerWidgetType.AGSL_LIQUID_NEBULA
+        AGSL_HOLOGRAPHIC_AURORA -> VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA
     }
 }
 
@@ -358,7 +371,10 @@ enum class HubQuickAction(val label: String, val shortLabel: String, val isState
     VOL_DOWN("音量 -8%", "音量-", false),
     VOL_UP("音量 +8%", "音量+", false),
     AUDIO_RESET("异常无声重置", "声路重置", false),
-    REFRESH("刷新链路状态", "刷新", false)
+    REFRESH("刷新链路状态", "刷新", false),
+    PEQ_TOGGLE("PEQ 参数均衡开关", "PEQ开关", true),
+    OPEN_CLOCK_SCREENSAVER("直达全屏时钟屏保", "时钟屏保", false),
+    OPEN_LAN_REMOTE("局域网多端遥控", "遥控器", false)
 }
 
 enum class HubWidgetTemplate(
@@ -429,7 +445,8 @@ data class WidgetVisualizerInstanceConfig(
     val barGapDp: Float = 2.0f,
     val glowIntensity: Float = 0.35f,
     val showGrid: Boolean = true,
-    val showPeakHold: Boolean = true
+    val showPeakHold: Boolean = true,
+    val showNowPlayingOverlay: Boolean = false
 ) {
     fun sanitized(): WidgetVisualizerInstanceConfig {
         val safeMin = minFreqHz.coerceIn(20, 19_900)
@@ -484,6 +501,9 @@ data class VisualizerWorkspaceConfig(
     val visualizerCaptureSize: Int = 0,
     val visualizerSampleRateOverrideHz: Int = 0,
     val compactMultiColumnEnabled: Boolean = false,
+    val showNowPlayingOverlay: Boolean = true,
+    val showLyricsOverlay: Boolean = true,
+    val screensaverClockEnabled: Boolean = false,
     val widgetVisualizerInstances: Map<String, WidgetVisualizerInstanceConfig> = emptyMap(),
     val compositeWidgetInstances: Map<String, CompositeWidgetInstanceConfig> = emptyMap()
 ) {
@@ -1082,6 +1102,8 @@ object VisualizerLayoutOps {
             VisualizerWidgetType.HORIZON_REFLECTION,
             VisualizerWidgetType.MUSIC_FOUNTAIN,
             VisualizerWidgetType.PLASMA_ARC_FIELD,
+            VisualizerWidgetType.AGSL_LIQUID_NEBULA,
+            VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
             VisualizerWidgetType.NEON_GALAXY_RIBBON -> 12
             VisualizerWidgetType.MUSICAL_SPECTRUM,
             VisualizerWidgetType.SPECTROGRAM,
@@ -1117,6 +1139,8 @@ object VisualizerLayoutOps {
             VisualizerWidgetType.MUSIC_FOUNTAIN,
             VisualizerWidgetType.BEAT_FIREWORKS,
             VisualizerWidgetType.WATER_RIPPLE_POOL,
+            VisualizerWidgetType.AGSL_LIQUID_NEBULA,
+            VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA,
             VisualizerWidgetType.PLASMA_ARC_FIELD -> VisualizerCardTheme.OLED_BLACK
             else -> VisualizerCardTheme.DARK_SLATE
         }

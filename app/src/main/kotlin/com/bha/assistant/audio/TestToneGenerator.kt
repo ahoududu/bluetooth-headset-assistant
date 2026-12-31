@@ -393,6 +393,120 @@ class TestToneGenerator(private val context: Context? = null) {
         }
     }
 
+    /**
+     * 播放单耳测听基准纯音（用于左右耳偏音/等响度听感校准，约 1.2 秒淡入淡出）。
+     */
+    fun playEarCalibrationTone(freqHz: Int, leftChannel: Boolean, gain: Float = 0.24f) {
+        val prevBeep = beepJob
+        beepJob = scope.launch {
+            prevBeep?.cancelAndJoin()
+            val sr = 48_000
+            val durSec = 1.25
+            val frames = (sr * durSec).toInt()
+            val samples = ShortArray(frames * 2)
+            val safeFreq = freqHz.coerceIn(80, 16_000).toDouble()
+            val safeGain = gain.coerceIn(0.03f, 0.65f).toDouble()
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sr
+                val fadeIn = (i.toDouble() / (sr * 0.04)).coerceIn(0.0, 1.0)
+                val fadeOut = ((frames - i).toDouble() / (sr * 0.08)).coerceIn(0.0, 1.0)
+                val v = (sin(2.0 * PI * safeFreq * t) * safeGain * fadeIn * fadeOut * 32767.0).toInt().toShort()
+                samples[i * 2] = if (leftChannel) v else 0
+                samples[i * 2 + 1] = if (leftChannel) 0 else v
+            }
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(samples.size * 2)
+                    .build()
+                track.write(samples, 0, samples.size)
+                track.play()
+                kotlinx.coroutines.delay(1300L)
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
+            }
+        }
+    }
+
+    /**
+     * 播放高穿透渐变耳机找回提示音（2.4kHz~3.6kHz 间歇脉冲，前 0.5 秒轻柔渐强防损伤耳机单元）。
+     */
+    fun playHeadsetFinderTone(repeats: Int = 5) {
+        val prevBeep = beepJob
+        beepJob = scope.launch {
+            prevBeep?.cancelAndJoin()
+            val sr = 48_000
+            val pulseMs = 360
+            val gapMs = 240
+            val totalFrames = (sr * ((pulseMs + gapMs) * repeats) / 1000).coerceAtLeast(sr)
+            val samples = ShortArray(totalFrames)
+            val pulseFrames = (sr * pulseMs) / 1000
+            val cycleFrames = (sr * (pulseMs + gapMs)) / 1000
+
+            for (i in 0 until totalFrames) {
+                val cycleIdx = i / cycleFrames
+                val inCycle = i % cycleFrames
+                if (inCycle < pulseFrames) {
+                    val u = inCycle.toDouble() / pulseFrames
+                    val freq = 2400.0 + 1100.0 * u
+                    val softRamp = ((i.toDouble()) / (sr * 0.45)).coerceIn(0.15, 1.0)
+                    val pulseEnv = sin(PI * u)
+                    val phase = 2.0 * PI * freq * (inCycle.toDouble() / sr)
+                    val v = sin(phase) * pulseEnv * softRamp * 0.62 * (0.75 + 0.05 * cycleIdx.coerceAtMost(4))
+                    samples[i] = (v.coerceIn(-1.0, 1.0) * 32767.0).toInt().toShort()
+                }
+            }
+            var track: AudioTrack? = null
+            try {
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(samples.size * 2)
+                    .build()
+                track.write(samples, 0, samples.size)
+                track.play()
+                val playMs = ((pulseMs + gapMs) * repeats + 150).toLong()
+                kotlinx.coroutines.delay(playMs)
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { track?.stop() }
+                runCatching { track?.release() }
+            }
+        }
+    }
+
+    fun stopFinderOrCalibrationTone() {
+        beepJob?.cancel()
+    }
+
     class SynthesisState {
         var phaseRad: Double = 0.0
         var sweepElapsedSec: Double = 0.0

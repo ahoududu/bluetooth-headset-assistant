@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -54,6 +55,7 @@ import com.bha.assistant.data.model.VisualizerModuleConfig
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerRenderStyle
 import com.bha.assistant.data.model.VisualizerWidgetType
+import com.bha.assistant.service.AlbumColorPalette
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import java.util.Locale
 import kotlin.math.PI
@@ -103,6 +105,11 @@ class StudioVisualizerRuntime {
     var smoothedRms: Float = 0f
     var peakLevel: Float = 0f
     var peakDbfs: Float = -60f
+    var beatPulse: Float = 0f
+    var bassPunch: Float = 0f
+    var beatCount: Long = 0L
+    @Volatile
+    var albumPalette: AlbumColorPalette? = null
     var waveformLen: Int = 192
     var actualMinFreqHz: Double = AudioSpectrumMonitor.BASE_MIN_FREQ_HZ
     var actualMaxFreqHz: Double = AudioSpectrumMonitor.BASE_MAX_FREQ_HZ
@@ -233,7 +240,8 @@ private class CanvasBrushCache {
 
 fun resolveVisualizerPalette(
     palette: VisualizerPalette,
-    cardTheme: VisualizerCardTheme = VisualizerCardTheme.DARK_SLATE
+    cardTheme: VisualizerCardTheme = VisualizerCardTheme.DARK_SLATE,
+    albumPalette: AlbumColorPalette? = null
 ): VisualizerPaletteColors {
     val bgOverride = when (cardTheme) {
         VisualizerCardTheme.OLED_BLACK -> Color(0xFF050709)
@@ -323,6 +331,27 @@ fun resolveVisualizerPalette(
             peakCap = Color(0xFFFEF08A),
             trace = Color(0xFFF472B6)
         )
+        VisualizerPalette.ALBUM_DYNAMIC -> if (albumPalette != null) {
+            VisualizerPaletteColors(
+                background = Color(albumPalette.backgroundArgb),
+                grid = Color(albumPalette.gridArgb),
+                low = Color(albumPalette.lowArgb),
+                mid = Color(albumPalette.midArgb),
+                high = Color(albumPalette.highArgb),
+                peakCap = Color(albumPalette.peakCapArgb),
+                trace = Color(albumPalette.traceArgb)
+            )
+        } else {
+            VisualizerPaletteColors(
+                background = Color(0xFF0A111D),
+                grid = Color(0xFF1D2C45),
+                low = Color(0xFF38BDF8),
+                mid = Color(0xFFE879F9),
+                high = Color(0xFFFDE047),
+                peakCap = Color(0xFFF8FAFC),
+                trace = Color(0xFF67E8F9)
+            )
+        }
     }
     return if (bgOverride != null) base.copy(background = bgOverride) else base
 }
@@ -334,8 +363,9 @@ fun VisualizerModuleContent(
     runtime: StudioVisualizerRuntime,
     snapshot: BluetoothAudioSnapshot
 ) {
-    val colors = remember(config.palette, config.cardTheme) {
-        resolveVisualizerPalette(config.palette, config.cardTheme)
+    val albumPal = runtime.albumPalette
+    val colors = remember(config.palette, config.cardTheme, albumPal) {
+        resolveVisualizerPalette(config.palette, config.cardTheme, albumPal)
     }
 
     when (config.type) {
@@ -533,6 +563,20 @@ fun VisualizerModuleContent(
             config = config,
             runtime = runtime,
             colors = colors
+        )
+        VisualizerWidgetType.AGSL_LIQUID_NEBULA -> AgslShaderVisualizerCanvas(
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors,
+            holographicMode = false
+        )
+        VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA -> AgslShaderVisualizerCanvas(
+            modifier = modifier,
+            config = config,
+            runtime = runtime,
+            colors = colors,
+            holographicMode = true
         )
     }
 }
@@ -4021,10 +4065,11 @@ fun CyberLaserTunnelCanvas(
             val nowNs = System.nanoTime()
             val dt = if (lastNs == 0L) 0.016f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.002f, 0.045f)
             val pulse = runtime.smoothedRms.coerceIn(0f, 1f)
+            val beatBoost = runtime.beatPulse.coerceIn(0f, 1f)
             if (tick != lastTick) {
                 lastTick = tick
                 lastNs = nowNs
-                val speed = (0.45f + pulse * 0.95f) * config.peakDecaySpeed.coerceIn(0.4f, 2.2f)
+                val speed = (0.45f + pulse * 0.85f + beatBoost * 1.35f) * config.peakDecaySpeed.coerceIn(0.4f, 2.2f)
                 depthRef[0] = (depthRef[0] + dt * speed) % 1000f
             }
 
@@ -4513,12 +4558,13 @@ fun MusicFountainCanvas(
             }
 
             if (shouldStep) {
+                val beatImpulse = runtime.beatPulse.coerceIn(0f, 1f)
                 for (n in 0 until nozzleCount) {
                     val distFromCenter = kotlin.math.abs(n - nozzleCount / 2) / (nozzleCount / 2f)
                     val binIdx = ((1f - distFromCenter) * (count - 1) * 0.36f + distFromCenter * (count - 1) * 0.82f)
                         .toInt().coerceIn(0, count - 1)
-                    val e = (barsScratch[binIdx] * gain).coerceIn(0.05f, 1.25f)
-                    val lerpRate = if (e > jetLevel[n]) 0.46f else 0.18f
+                    val e = (barsScratch[binIdx] * gain * (1f + beatImpulse * 0.25f)).coerceIn(0.05f, 1.25f)
+                    val lerpRate = if (e > jetLevel[n]) (0.46f + beatImpulse * 0.14f).coerceAtMost(0.70f) else 0.18f
                     jetLevel[n] = jetLevel[n] * (1f - lerpRate) + e * lerpRate
                 }
                 stepWaterVeil(dt, speedScale, phase)
@@ -4929,7 +4975,8 @@ fun BeatFireworksCanvas(
                 }
                 cooldown[0] = (cooldown[0] - dt).coerceAtLeast(0f)
 
-                val triggered = (energyPeak - prevBass[0] > 0.08f && energyPeak > 0.22f) ||
+                val triggered = (runtime.beatPulse > 0.56f && energyPeak > 0.14f) ||
+                    (energyPeak - prevBass[0] > 0.08f && energyPeak > 0.22f) ||
                     (cooldown[0] <= 0f && energyPeak > 0.14f)
                 if (triggered && cooldown[0] <= 0.04f) {
                     cooldown[0] = (0.34f / speedScale).coerceIn(0.18f, 0.52f)
@@ -5443,6 +5490,155 @@ fun PlasmaArcFieldCanvas(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private const val AGSL_NEBULA_SOURCE = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uBass;
+uniform float uMid;
+uniform float uHigh;
+uniform float uBeat;
+uniform vec4 uLowCol;
+uniform vec4 uMidCol;
+uniform vec4 uHighCol;
+
+half4 main(float2 fragCoord) {
+    float2 uv = (fragCoord - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
+    float r = length(uv);
+    float a = atan(uv.y, uv.x);
+    float warp = sin(uv.x * 3.8 + uTime * 0.9) * cos(uv.y * 3.2 - uTime * 0.7) * (0.22 + uBass * 0.45);
+    float ring1 = smoothstep(0.45, 0.0, abs(r - (0.32 + uBass * 0.25 + warp * 0.35 + uBeat * 0.08)));
+    float swirl = 0.5 + 0.5 * sin(a * 4.0 + r * 7.5 - uTime * (1.8 + uMid * 2.2) + warp * 3.0);
+    float shimmer = pow(max(0.0, 1.0 - r * 1.15), 2.2) * (0.25 + uHigh * 0.85);
+    vec3 col = mix(uLowCol.rgb * 0.14, uLowCol.rgb, ring1 * 0.85);
+    col = mix(col, uMidCol.rgb, swirl * smoothstep(0.9, 0.1, r) * (0.35 + uMid * 0.55));
+    col += uHighCol.rgb * shimmer * (0.65 + uBeat * 0.7);
+    return half4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+private const val AGSL_HOLOGRAPHIC_SOURCE = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uBass;
+uniform float uMid;
+uniform float uHigh;
+uniform float uBeat;
+uniform vec4 uLowCol;
+uniform vec4 uMidCol;
+uniform vec4 uHighCol;
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / uResolution;
+    float wave1 = sin(uv.x * 7.0 + uTime * 1.2 + sin(uv.y * 4.0 - uTime * 0.8)) * (0.14 + uBass * 0.24);
+    float wave2 = cos(uv.x * 11.0 - uTime * 1.7 + uv.y * 5.5) * (0.10 + uMid * 0.22);
+    float band1 = exp(-abs(uv.y - (0.52 + wave1)) * (7.5 - uBeat * 2.5));
+    float band2 = exp(-abs(uv.y - (0.46 + wave2)) * (9.0 - uHigh * 2.5));
+    float glass = 0.5 + 0.5 * sin((uv.x * 14.0 + uv.y * 6.0) - uTime * 2.2);
+    vec3 col = uLowCol.rgb * (0.10 + 0.85 * band1);
+    col += uMidCol.rgb * band2 * (0.55 + uMid * 0.55);
+    col += uHighCol.rgb * (band1 * band2 * (0.8 + uHigh + uBeat * 0.5) + glass * 0.06);
+    return half4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+/**
+ * Android 13+ AGSL GPU RuntimeShader 实时光影可视化渲染器（低版本 Android 10–12 平滑降级至双层动态径向光流画布）。
+ */
+@Composable
+fun AgslShaderVisualizerCanvas(
+    modifier: Modifier = Modifier,
+    config: VisualizerModuleConfig,
+    runtime: StudioVisualizerRuntime,
+    colors: VisualizerPaletteColors,
+    holographicMode: Boolean
+) {
+    val barsScratch = remember { FloatArray(AudioSpectrumMonitor.SPECTRUM_BINS) }
+    val timeRef = remember { floatArrayOf(0f) }
+    var lastTick by remember { mutableLongStateOf(-1L) }
+    var lastNs by remember { mutableLongStateOf(0L) }
+
+    val shaderObj = remember(holographicMode) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                android.graphics.RuntimeShader(if (holographicMode) AGSL_HOLOGRAPHIC_SOURCE else AGSL_NEBULA_SOURCE)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    Surface(
+        color = colors.background,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(6.dp)
+        ) {
+            val tick = runtime.drawTick
+            val nowNs = System.nanoTime()
+            val dt = if (lastNs == 0L) 0.016f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.002f, 0.045f)
+            if (tick != lastTick) {
+                lastTick = tick
+                lastNs = nowNs
+                timeRef[0] = (timeRef[0] + dt * config.peakDecaySpeed.coerceIn(0.4f, 2.2f)) % 10_000f
+            }
+
+            val modBars = runtime.barsArrayFor(config.id)
+            AudioSpectrumMonitor.extractModuleBarsInto(
+                modBars, barsScratch, config.barCount.coerceIn(16, 128), config.minFreqHz, config.maxFreqHz, config.gainMultiplier
+            )
+            val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(
+                barsScratch, runtime.smoothedRms, runtime.peakLevel
+            )
+            val beat = runtime.beatPulse.coerceIn(0f, 1f)
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && shaderObj != null) {
+                shaderObj.setFloatUniform("uResolution", w, h)
+                shaderObj.setFloatUniform("uTime", timeRef[0])
+                shaderObj.setFloatUniform("uBass", (lowE * config.gainMultiplier).coerceIn(0f, 1.5f))
+                shaderObj.setFloatUniform("uMid", (midE * config.gainMultiplier).coerceIn(0f, 1.5f))
+                shaderObj.setFloatUniform("uHigh", (highE * config.gainMultiplier).coerceIn(0f, 1.5f))
+                shaderObj.setFloatUniform("uBeat", beat)
+                shaderObj.setColorUniform("uLowCol", colors.low.toArgb())
+                shaderObj.setColorUniform("uMidCol", colors.mid.toArgb())
+                shaderObj.setColorUniform("uHighCol", colors.high.toArgb())
+                drawRect(brush = ShaderBrush(shaderObj), size = size)
+            } else {
+                // API 29..32（如 SM-T510 Android 11）柔和多层径向光晕流场降级方案
+                val t = timeRef[0]
+                val rBase = minOf(w, h) * (0.42f + lowE * 0.28f + beat * 0.14f)
+                val cx1 = w * (0.5f + 0.18f * cos((t * 0.9f).toDouble()).toFloat())
+                val cy1 = h * (0.5f + 0.16f * sin((t * 1.1f).toDouble()).toFloat())
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.low.copy(alpha = 0.65f), colors.mid.copy(alpha = 0.28f), Color.Transparent),
+                        center = Offset(cx1, cy1),
+                        radius = rBase
+                    ),
+                    radius = rBase,
+                    center = Offset(cx1, cy1)
+                )
+                val cx2 = w * (0.5f - 0.22f * sin((t * 1.3f).toDouble()).toFloat())
+                val cy2 = h * (0.5f + 0.18f * cos((t * 0.8f).toDouble()).toFloat())
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(colors.high.copy(alpha = 0.52f + highE * 0.35f), Color.Transparent),
+                        center = Offset(cx2, cy2),
+                        radius = rBase * 0.85f
+                    ),
+                    radius = rBase * 0.85f,
+                    center = Offset(cx2, cy2)
+                )
             }
         }
     }

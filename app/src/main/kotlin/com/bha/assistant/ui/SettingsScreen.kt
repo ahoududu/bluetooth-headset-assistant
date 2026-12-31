@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,19 +19,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +44,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -53,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +70,9 @@ import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.data.model.WidgetRefreshMode
+import com.bha.assistant.sync.LanCommandResult
+import com.bha.assistant.sync.LanPeerInfo
+import com.bha.assistant.sync.LanSyncAndRemoteManager
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import com.bha.assistant.ui.theme.StatusConnectedAccent
 import com.bha.assistant.ui.theme.StatusWarningAccent
@@ -69,6 +80,7 @@ import com.bha.assistant.util.ApkDownloadOutcome
 import com.bha.assistant.util.AppReleaseInfo
 import com.bha.assistant.util.AppUpdateHelper
 import com.bha.assistant.util.PermissionHelper
+import com.bha.assistant.util.QrCodeGenerator
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -84,6 +96,16 @@ fun SettingsScreen(
     associatedMacs: Set<String>,
     visualizerConfig: VisualizerWorkspaceConfig = VisualizerWorkspaceConfig(),
     resumeTick: Int = 0,
+    lanServerRunning: Boolean = false,
+    lanLocalEndpoint: String? = null,
+    discoveredLanPeers: List<LanPeerInfo> = emptyList(),
+    isLanDiscovering: Boolean = false,
+    onStartLanDiscovery: () -> Unit = {},
+    onPushToLanPeer: suspend (String, Int) -> Result<String> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+    onPullFromLanPeer: suspend (String, Int) -> Result<String> = { _, _ -> Result.failure(UnsupportedOperationException()) },
+    onSendRemoteCommand: suspend (String, Int, String, String) -> Result<LanCommandResult> = { _, _, _, _ -> Result.failure(UnsupportedOperationException()) },
+    onUploadWebDav: suspend (GlobalSettings) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
+    onDownloadWebDav: suspend (GlobalSettings) -> Result<String> = { Result.failure(UnsupportedOperationException()) },
     onSetBackgroundService: (Boolean) -> Unit,
     onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
     onUpdateVisualizerRefresh: (WidgetRefreshMode?, StudioFpsMode?, Boolean?, Int?) -> Unit = { _, _, _, _ -> },
@@ -157,6 +179,22 @@ fun SettingsScreen(
             onToggleAutoCheck = { enabled ->
                 onUpdateSettings { it.copy(autoCheckUpdates = enabled) }
             },
+            onShowMessage = onShowMessage
+        )
+
+        MultiDeviceSyncAndRemoteCard(
+            settings = settings,
+            lanServerRunning = lanServerRunning,
+            lanLocalEndpoint = lanLocalEndpoint,
+            discoveredLanPeers = discoveredLanPeers,
+            isLanDiscovering = isLanDiscovering,
+            onUpdateSettings = onUpdateSettings,
+            onStartLanDiscovery = onStartLanDiscovery,
+            onPushToLanPeer = onPushToLanPeer,
+            onPullFromLanPeer = onPullFromLanPeer,
+            onSendRemoteCommand = onSendRemoteCommand,
+            onUploadWebDav = onUploadWebDav,
+            onDownloadWebDav = onDownloadWebDav,
             onShowMessage = onShowMessage
         )
 
@@ -789,6 +827,7 @@ private fun AppAutoUpdateCard(
                                         context = context,
                                         downloadUrl = rel.apkDownloadUrl,
                                         expectedSizeBytes = rel.apkSizeBytes,
+                                        expectedSha256 = rel.expectedSha256,
                                         onStatus = { msg -> scope.launch { statusMsg = msg } }
                                     ) { p ->
                                         progress = p
@@ -817,6 +856,12 @@ private fun AppAutoUpdateCard(
                                                 isErrorMsg = true
                                                 statusMsg = "签名证书不匹配（已装 ${outcome.installedDigestShort} / 新版 ${outcome.downloadedDigestShort}），无法直接覆盖安装，请先卸载旧版或使用同证书发布包"
                                                 onShowMessage("签名证书不匹配，请先卸载旧版后再安装")
+                                            }
+                                            is ApkDownloadOutcome.ChecksumMismatch -> {
+                                                needInstallPermission = false
+                                                isErrorMsg = true
+                                                statusMsg = "安装包 SHA-256 校验失败（期望 ${outcome.expectedShort} / 实际 ${outcome.actualShort}），已清理损坏文件，请重新下载"
+                                                onShowMessage("安装包完整性校验失败，请重新下载")
                                             }
                                         }
                                     }.onFailure { err ->
@@ -969,6 +1014,7 @@ fun StartupUpdateDialog(
                                 context = context,
                                 downloadUrl = release.apkDownloadUrl,
                                 expectedSizeBytes = release.apkSizeBytes,
+                                expectedSha256 = release.expectedSha256,
                                 onStatus = { msg -> scope.launch { statusText = msg } }
                             ) { p ->
                                 progress = p
@@ -992,6 +1038,10 @@ fun StartupUpdateDialog(
                                         downloadedFile = outcome.file
                                         needPerm = false
                                         statusText = "签名证书不匹配（已装 ${outcome.installedDigestShort} / 新版 ${outcome.downloadedDigestShort}），无法覆盖安装，请先卸载当前版本后重新安装"
+                                    }
+                                    is ApkDownloadOutcome.ChecksumMismatch -> {
+                                        needPerm = false
+                                        statusText = "安装包 SHA-256 校验未通过（期望 ${outcome.expectedShort} / 实际 ${outcome.actualShort}），请重试下载"
                                     }
                                 }
                             }.onFailure { err ->
@@ -1161,6 +1211,475 @@ internal fun DumpPermissionGuideDialog(
                 }
                 TextButton(onClick = onDismiss) { Text("关闭") }
             }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MultiDeviceSyncAndRemoteCard(
+    settings: GlobalSettings,
+    lanServerRunning: Boolean,
+    lanLocalEndpoint: String?,
+    discoveredLanPeers: List<LanPeerInfo>,
+    isLanDiscovering: Boolean,
+    onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit,
+    onStartLanDiscovery: () -> Unit,
+    onPushToLanPeer: suspend (String, Int) -> Result<String>,
+    onPullFromLanPeer: suspend (String, Int) -> Result<String>,
+    onSendRemoteCommand: suspend (String, Int, String, String) -> Result<LanCommandResult>,
+    onUploadWebDav: suspend (GlobalSettings) -> Result<String>,
+    onDownloadWebDav: suspend (GlobalSettings) -> Result<String>,
+    onShowMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var manualEndpoint by remember { mutableStateOf("192.168.135.160:49188") }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var remoteTarget by remember { mutableStateOf<LanPeerInfo?>(null) }
+    var showWebDavDialog by remember { mutableStateOf(false) }
+    var showQrDialog by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val hasOverlayPerm = com.bha.assistant.service.FloatingOverlayService.canDrawOverlays(ctx)
+
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("多端同步与手机遥控 (LAN / WebDAV)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "手机、两台平板与小米盒子间同步工作台排版/PEQ/规则，或远程遥控频谱与蓝牙编码",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            SettingSwitchRow(
+                title = "开启本机局域网被发现与遥控接收",
+                subtitle = if (lanServerRunning && !lanLocalEndpoint.isNullOrBlank()) {
+                    "本机正在监听 $lanLocalEndpoint，可被同 Wi-Fi 设备发现同步与遥控"
+                } else {
+                    "在平板或盒子端开启后，手机可发现它并遥控切特效、切配色或同步配置"
+                },
+                checked = settings.lanRemoteEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(lanRemoteEnabled = enabled) }
+                }
+            )
+
+            SettingSwitchRow(
+                title = "手机实时向局域网投送频谱帧（音频镜像发射端）",
+                subtitle = "手机戴耳机播歌时，通过 UDP 49189 实时推送 48 段频谱、鼓点与封面配色到同 Wi-Fi 平板/盒子",
+                checked = settings.lanStreamSenderEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings {
+                        it.copy(
+                            lanStreamSenderEnabled = enabled,
+                            lanStreamReceiverEnabled = if (enabled) false else it.lanStreamReceiverEnabled
+                        )
+                    }
+                }
+            )
+
+            SettingSwitchRow(
+                title = "平板/盒子接收局域网手机频谱镜像（同步显示端）",
+                subtitle = "即使本机没有播放音乐，工作台画布也会实时跟随同 Wi-Fi 手机端的歌声舞动",
+                checked = settings.lanStreamReceiverEnabled,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings {
+                        it.copy(
+                            lanStreamReceiverEnabled = enabled,
+                            lanStreamSenderEnabled = if (enabled) false else it.lanStreamSenderEnabled
+                        )
+                    }
+                }
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(onClick = {
+                    onStartLanDiscovery()
+                    syncStatus = "正在局域网 mDNS 扫描附近的蓝牙耳机助手设备…"
+                }) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (isLanDiscovering) "重新扫描设备" else "搜索同局域网设备")
+                }
+
+                OutlinedButton(onClick = { showWebDavDialog = true }) {
+                    Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("WebDAV 云同步")
+                }
+
+                if (lanServerRunning && !lanLocalEndpoint.isNullOrBlank()) {
+                    FilledTonalButton(onClick = { showQrDialog = true }) {
+                        Text("扫码打开 Web 遥控台")
+                    }
+                }
+
+                OutlinedButton(onClick = {
+                    com.bha.assistant.service.VisualizerDreamService.openSystemDreamSettings(ctx)
+                }) {
+                    Text("设置系统充电屏保 (DreamService)")
+                }
+            }
+
+            SettingSwitchRow(
+                title = "全局悬浮迷你歌词与频谱胶囊",
+                subtitle = if (hasOverlayPerm) {
+                    "切到任意 App 时保留可拖动的 16 段迷你频谱 + 实时动态歌词浮窗"
+                } else {
+                    "尚未授予悬浮窗权限，开启后将跳转系统设置授权"
+                },
+                checked = settings.floatingOverlayEnabled && hasOverlayPerm,
+                onCheckedChange = { enabled ->
+                    if (enabled && !com.bha.assistant.service.FloatingOverlayService.canDrawOverlays(ctx)) {
+                        com.bha.assistant.service.FloatingOverlayService.openOverlaySettings(ctx)
+                        onUpdateSettings { it.copy(floatingOverlayEnabled = true) }
+                    } else {
+                        onUpdateSettings { it.copy(floatingOverlayEnabled = enabled) }
+                    }
+                }
+            )
+
+            if (discoveredLanPeers.isNotEmpty()) {
+                HorizontalDivider()
+                Text("发现的局域网设备（${discoveredLanPeers.size}）", style = MaterialTheme.typography.titleSmall)
+                discoveredLanPeers.forEach { peer ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "${peer.deviceName} (${peer.host}:${peer.port})",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                text = "版本 v${peer.appVersion} · ${peer.codecSummary} · 当前画面：${peer.activeEffectTitle}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilledTonalButton(onClick = { remoteTarget = peer }) {
+                                    Icon(Icons.Rounded.SettingsRemote, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("遥控")
+                                }
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        onPushToLanPeer(peer.host, peer.port)
+                                            .onSuccess { msg -> syncStatus = msg; onShowMessage(msg) }
+                                            .onFailure { err -> syncStatus = "推送失败：${err.localizedMessage}" }
+                                    }
+                                }) { Text("推送配置给它") }
+                                OutlinedButton(onClick = {
+                                    scope.launch {
+                                        onPullFromLanPeer(peer.host, peer.port)
+                                            .onSuccess { msg -> syncStatus = msg; onShowMessage(msg) }
+                                            .onFailure { err -> syncStatus = "拉取失败：${err.localizedMessage}" }
+                                    }
+                                }) { Text("从它拉取") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 手动 IP:端口 兜底（部分路由器禁止跨频段 mDNS 广播时可直接输入 IP:49188）
+            OutlinedTextField(
+                value = manualEndpoint,
+                onValueChange = { manualEndpoint = it },
+                label = { Text("手动指定对端 IP:端口（如 mDNS 受限）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                fun parseHostPort(): Pair<String, Int>? {
+                    val clean = manualEndpoint.trim()
+                    val host = clean.substringBefore(':').trim()
+                    val port = clean.substringAfter(':', "${LanSyncAndRemoteManager.PREFERRED_PORT}").toIntOrNull()
+                        ?: LanSyncAndRemoteManager.PREFERRED_PORT
+                    return if (host.isNotBlank() && port in 1..65535) host to port else null
+                }
+                OutlinedButton(onClick = {
+                    val hp = parseHostPort()
+                    if (hp == null) {
+                        syncStatus = "请输入有效 IP:端口"
+                    } else {
+                        remoteTarget = LanPeerInfo(
+                            id = "${hp.first}:${hp.second}",
+                            deviceName = hp.first,
+                            host = hp.first,
+                            port = hp.second
+                        )
+                    }
+                }) {
+                    Icon(Icons.Rounded.SettingsRemote, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("直连遥控")
+                }
+                OutlinedButton(onClick = {
+                    val hp = parseHostPort() ?: return@OutlinedButton
+                    scope.launch {
+                        onPushToLanPeer(hp.first, hp.second)
+                            .onSuccess { msg -> syncStatus = msg; onShowMessage(msg) }
+                            .onFailure { err -> syncStatus = "直连推送失败：${err.localizedMessage}" }
+                    }
+                }) { Text("直连推送配置") }
+                OutlinedButton(onClick = {
+                    val hp = parseHostPort() ?: return@OutlinedButton
+                    scope.launch {
+                        onPullFromLanPeer(hp.first, hp.second)
+                            .onSuccess { msg -> syncStatus = msg; onShowMessage(msg) }
+                            .onFailure { err -> syncStatus = "直连拉取失败：${err.localizedMessage}" }
+                    }
+                }) { Text("直连拉取配置") }
+            }
+
+            syncStatus?.let { msg ->
+                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    remoteTarget?.let { target ->
+        LanRemoteControlDialog(
+            initialPeer = target,
+            onSendCommand = onSendRemoteCommand,
+            onDismiss = { remoteTarget = null }
+        )
+    }
+
+    if (showQrDialog && !lanLocalEndpoint.isNullOrBlank()) {
+        val webUrl = "http://$lanLocalEndpoint/"
+        val qrBmp = remember(webUrl) { QrCodeGenerator.renderBitmap(webUrl, sizePx = 380) }
+        AlertDialog(
+            onDismissRequest = { showQrDialog = false },
+            title = { Text("手机/电脑浏览器扫码遥控") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        bitmap = qrBmp.asImageBitmap(),
+                        contentDescription = "Web Remote QR",
+                        modifier = Modifier.size(210.dp)
+                    )
+                    Text(webUrl, style = MonoMetricStyle, color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "同一 Wi-Fi 下任意手机或电脑浏览器打开该地址即可免安装遥控特效、切编码、调 EQ 与导入 AutoEQ。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val cm = ctx.getSystemService(ClipboardManager::class.java)
+                        cm?.setPrimaryClip(ClipData.newPlainText("bha_web_url", webUrl))
+                        onShowMessage("已复制控制台地址：$webUrl")
+                    }) { Text("复制地址") }
+                    Button(onClick = { showQrDialog = false }) { Text("关闭") }
+                }
+            }
+        )
+    }
+
+    if (showWebDavDialog) {
+        var url by remember { mutableStateOf(settings.webDavUrl) }
+        var path by remember { mutableStateOf(settings.webDavRemotePath) }
+        var user by remember { mutableStateOf(settings.webDavUsername) }
+        var pass by remember { mutableStateOf(settings.webDavPassword) }
+        var davMsg by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!busy) showWebDavDialog = false },
+            title = { Text("WebDAV 云端配置同步") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        label = { Text("WebDAV 服务器地址 (如 http://10.1.1.31:5005/dav)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = path,
+                        onValueChange = { path = it },
+                        label = { Text("备份文件路径") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = { Text("用户名（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        label = { Text("密码（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    davMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            val nextCfg = settings.copy(
+                                webDavUrl = url.trim(),
+                                webDavRemotePath = path.trim(),
+                                webDavUsername = user.trim(),
+                                webDavPassword = pass
+                            )
+                            onUpdateSettings { nextCfg }
+                            busy = true
+                            scope.launch {
+                                onDownloadWebDav(nextCfg)
+                                    .onSuccess { msg -> davMsg = msg; syncStatus = msg; onShowMessage(msg) }
+                                    .onFailure { err -> davMsg = "拉取失败：${err.localizedMessage}" }
+                                busy = false
+                            }
+                        }
+                    ) { Text("从云端拉取") }
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            val nextCfg = settings.copy(
+                                webDavUrl = url.trim(),
+                                webDavRemotePath = path.trim(),
+                                webDavUsername = user.trim(),
+                                webDavPassword = pass
+                            )
+                            onUpdateSettings { nextCfg }
+                            busy = true
+                            scope.launch {
+                                onUploadWebDav(nextCfg)
+                                    .onSuccess { msg -> davMsg = msg; syncStatus = msg; onShowMessage(msg) }
+                                    .onFailure { err -> davMsg = "上传失败：${err.localizedMessage}" }
+                                busy = false
+                            }
+                        }
+                    ) { Text("保存并上传") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showWebDavDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LanRemoteControlDialog(
+    initialPeer: LanPeerInfo,
+    onSendCommand: suspend (String, Int, String, String) -> Result<LanCommandResult>,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var peerState by remember { mutableStateOf(initialPeer) }
+    var feedback by remember { mutableStateOf<String?>(null) }
+
+    fun send(action: String, arg: String = "") {
+        scope.launch {
+            onSendCommand(peerState.host, peerState.port, action, arg)
+                .onSuccess { res ->
+                    res.peer?.let { peerState = it }
+                    feedback = res.message
+                }
+                .onFailure { err ->
+                    feedback = "发送失败：${err.localizedMessage}"
+                }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("局域网遥控 · ${peerState.deviceName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("目标地址：${peerState.host}:${peerState.port}", style = MonoMetricStyle)
+                        Text(
+                            "画面：${peerState.activeEffectTitle.ifBlank { "未知" }} · 编码：${peerState.codecSummary.ifBlank { "未知" }}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                Text("大屏特效与摆台控制", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_PREV_EFFECT) }) { Text("上一特效") }
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_NEXT_EFFECT) }) { Text("下一特效") }
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_CYCLE_PALETTE) }) { Text("换配色") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_SOLO) }) { Text("单效独奏") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_FULLSCREEN) }) { Text("全屏/退出") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_CLOCK) }) { Text("时钟屏保") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_NOW_PLAYING) }) { Text("歌名浮层") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_MINIMAL) }) { Text("简洁模式") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_DEMO) }) { Text("演示信号") }
+                }
+
+                Text("蓝牙编码与调音遥控", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_HIRES) }) { Text("Hi-Res 音质") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_LOW_LATENCY) }) { Text("游戏低延迟") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_CODEC_SAFE_48K) }) { Text("安全 48k") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_EQ) }) { Text("EQ 开关") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_TOGGLE_AB) }) { Text("A/B 盲听") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_VOL_DOWN) }) { Text("音量 -") }
+                    OutlinedButton(onClick = { send(LanSyncAndRemoteManager.CMD_VOL_UP) }) { Text("音量 +") }
+                }
+
+                feedback?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) { Text("完成") }
         }
     )
 }

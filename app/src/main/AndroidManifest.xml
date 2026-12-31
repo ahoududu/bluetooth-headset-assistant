@@ -13,9 +13,13 @@
     <!-- Android 12+ 蓝牙设备及 A2DP 状态读写权限 -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
-    <!-- GitHub Releases 在线检查更新与安装包安装授权 -->
+    <!-- GitHub Releases 在线检查更新与安装包安装授权、局域网多端同步与遥控 -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- 后台自动切换前台服务及通知权限 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -56,6 +60,7 @@
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.BluetoothHeadsetAssistant">
@@ -94,6 +99,35 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".service.MediaSessionMonitorService"
+            android:exported="true"
+            android:label="媒体封面与歌名监听"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.VisualizerDreamService"
+            android:exported="true"
+            android:label="蓝牙耳机助手 · 音乐喷泉屏保"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/visualizer_dream" />
+        </service>
+
+        <service
+            android:name=".service.FloatingOverlayService"
+            android:enabled="true"
+            android:exported="false" />
 
         <receiver
             android:name=".receiver.BootCompletedReceiver"

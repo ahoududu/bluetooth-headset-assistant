@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
+import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
@@ -64,4 +65,7 @@ object PermissionHelper {
             else -> false
         }
     }
+
+    fun hasOverlayPermission(context: Context): Boolean =
+        Settings.canDrawOverlays(context)
 }

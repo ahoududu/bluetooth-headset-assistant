@@ -2,14 +2,17 @@ package com.bha.assistant.ui
 
 import android.app.Activity
 import android.media.AudioManager
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -36,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -51,7 +55,9 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -68,6 +74,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -86,6 +93,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -93,19 +101,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -117,6 +136,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.bha.assistant.audio.AudioCaptureSource
 import com.bha.assistant.audio.AudioSpectrumMonitor
 import com.bha.assistant.audio.AudioVisualFrame
+import com.bha.assistant.audio.BeatOnsetDetector
 import com.bha.assistant.audio.CaptureDiagnosticBanner
 import com.bha.assistant.audio.CaptureDiagnosticEvaluator
 import com.bha.assistant.audio.CaptureDiagnosticKind
@@ -140,11 +160,20 @@ import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
+import com.bha.assistant.service.LrcLine
+import com.bha.assistant.service.LyricsEngine
+import com.bha.assistant.service.MediaSessionRepository
+import com.bha.assistant.service.NowPlayingState
+import com.bha.assistant.sync.LanAudioStreamEngine
+import com.bha.assistant.sync.LanRemoteCommand
+import com.bha.assistant.sync.LanSyncAndRemoteManager
 import com.bha.assistant.ui.theme.MonoMetricStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -168,17 +197,88 @@ fun VisualizerStudioScreen(
     onReorderModule: (String, String) -> Unit = { _, _ -> },
     onUpdateModule: (String, (VisualizerModuleConfig) -> VisualizerModuleConfig) -> Unit,
     onToggleStudioMinimalMode: () -> Unit = {},
+    onToggleNowPlayingOverlay: () -> Unit = {},
+    onToggleLyricsOverlay: () -> Unit = {},
+    onToggleScreensaverClock: () -> Unit = {},
+    lanStreamSenderEnabled: Boolean = false,
+    lanStreamReceiverEnabled: Boolean = false,
     onToggleCompactMultiColumn: () -> Unit = {},
     onUpdateSamplingConfig: (Int?, Int?, Int?, Int?) -> Unit = { _, _, _, _ -> },
     onUpdateDesktopWidgetStyle: (WidgetVisualizerStyle, VisualizerPalette, WidgetRefreshMode, Boolean, Int) -> Unit,
-    onCycleStudioFps: () -> Unit = {}
+    onCycleStudioFps: () -> Unit = {},
+    remoteCommandEvent: Pair<Long, LanRemoteCommand>? = null,
+    onStudioLiveStateChange: (Boolean, Boolean, String, Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val view = LocalView.current
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
     val playbackCaptureState by PlaybackCaptureEngine.state.collectAsStateWithLifecycle()
+    val localNowPlaying by MediaSessionRepository.state.collectAsStateWithLifecycle()
+    val lanReceivedFrame by LanAudioStreamEngine.latestReceived.collectAsStateWithLifecycle()
     val latestPlaybackActive by rememberUpdatedState(playbackCaptureState.isActive)
     val latestSnapshot by rememberUpdatedState(snapshot)
+    val latestSenderEnabled by rememberUpdatedState(lanStreamSenderEnabled)
+    val latestReceiverEnabled by rememberUpdatedState(lanStreamReceiverEnabled)
+
+    val effectiveNowPlaying = remember(localNowPlaying, lanReceivedFrame, lanStreamReceiverEnabled) {
+        val rf = lanReceivedFrame
+        if (lanStreamReceiverEnabled && rf != null && rf.title.isNotBlank()) {
+            NowPlayingState(
+                hasListenerPermission = true,
+                isActive = true,
+                title = rf.title,
+                artist = rf.artist,
+                isPlaying = true,
+                positionMs = rf.positionMs,
+                durationMs = rf.durationMs,
+                positionUpdatedElapsedMs = rf.receivedElapsedMs,
+                albumPalette = rf.albumPalette
+            )
+        } else {
+            localNowPlaying
+        }
+    }
+
+    var clockNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(
+        workspaceConfig.screensaverClockEnabled,
+        workspaceConfig.showNowPlayingOverlay,
+        workspaceConfig.showLyricsOverlay,
+        isFullscreen
+    ) {
+        if (isFullscreen && (workspaceConfig.screensaverClockEnabled || workspaceConfig.showNowPlayingOverlay || workspaceConfig.showLyricsOverlay)) {
+            while (isActive) {
+                clockNowMs = System.currentTimeMillis()
+                delay(500L)
+            }
+        }
+    }
+
+    var lrcLines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
+    LaunchedEffect(
+        effectiveNowPlaying.title,
+        effectiveNowPlaying.artist,
+        workspaceConfig.showLyricsOverlay,
+        isFullscreen
+    ) {
+        if (isFullscreen && workspaceConfig.showLyricsOverlay && effectiveNowPlaying.isActive && effectiveNowPlaying.title.isNotBlank()) {
+            lrcLines = LyricsEngine.fetchSyncedLyrics(
+                title = effectiveNowPlaying.title,
+                artist = effectiveNowPlaying.artist,
+                album = effectiveNowPlaying.album,
+                durationMs = effectiveNowPlaying.durationMs
+            )
+        } else {
+            lrcLines = emptyList()
+        }
+    }
+
+    val stageFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(isFullscreen) {
+        if (isFullscreen) {
+            runCatching { stageFocusRequester.requestFocus() }
+        }
+    }
 
     var editLayoutMode by remember { mutableStateOf(false) }
     var demoPreview by remember { mutableStateOf(false) }
@@ -196,6 +296,69 @@ fun VisualizerStudioScreen(
     val soloModule = if (isFullscreen && soloModuleId != null) {
         workspaceConfig.modules.firstOrNull { it.id == soloModuleId }
     } else null
+
+    LaunchedEffect(isFullscreen, soloModule?.id, soloModule?.title, demoPreview) {
+        onStudioLiveStateChange(
+            isFullscreen,
+            soloModule != null,
+            soloModule?.title ?: workspaceConfig.modules.firstOrNull()?.title.orEmpty(),
+            demoPreview
+        )
+    }
+
+    LaunchedEffect(remoteCommandEvent?.first) {
+        val cmd = remoteCommandEvent?.second ?: return@LaunchedEffect
+        val mods = workspaceConfig.modules
+        when (cmd.action) {
+            LanSyncAndRemoteManager.CMD_TOGGLE_DEMO -> demoPreview = !demoPreview
+            LanSyncAndRemoteManager.CMD_TOGGLE_FULLSCREEN -> {
+                if (isFullscreen) {
+                    soloModuleId = null
+                    onToggleFullscreen(false)
+                } else {
+                    showFullscreenHud = true
+                    onToggleFullscreen(true)
+                }
+            }
+            LanSyncAndRemoteManager.CMD_TOGGLE_SOLO -> {
+                if (mods.isNotEmpty()) {
+                    if (isFullscreen && soloModule != null) {
+                        soloModuleId = null
+                    } else {
+                        soloModuleId = mods.first().id
+                        showFullscreenHud = true
+                        if (!isFullscreen) onToggleFullscreen(true)
+                    }
+                }
+            }
+            LanSyncAndRemoteManager.CMD_NEXT_EFFECT -> {
+                if (mods.isNotEmpty()) {
+                    val curIdx = soloModule?.let { s -> mods.indexOfFirst { it.id == s.id } } ?: -1
+                    val nextMod = mods[(curIdx + 1).coerceAtLeast(0) % mods.size]
+                    soloModuleId = nextMod.id
+                    showFullscreenHud = true
+                    if (!isFullscreen) onToggleFullscreen(true)
+                }
+            }
+            LanSyncAndRemoteManager.CMD_PREV_EFFECT -> {
+                if (mods.isNotEmpty()) {
+                    val curIdx = soloModule?.let { s -> mods.indexOfFirst { it.id == s.id } } ?: 0
+                    val prevMod = mods[(curIdx - 1 + mods.size) % mods.size]
+                    soloModuleId = prevMod.id
+                    showFullscreenHud = true
+                    if (!isFullscreen) onToggleFullscreen(true)
+                }
+            }
+            LanSyncAndRemoteManager.CMD_CYCLE_PALETTE -> {
+                val target = soloModule ?: mods.firstOrNull()
+                if (target != null) {
+                    val palettes = VisualizerPalette.entries
+                    val nextPal = palettes[(palettes.indexOf(target.palette) + 1) % palettes.size]
+                    onUpdateModule(target.id) { it.copy(palette = nextPal) }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(isFullscreen) {
         if (!isFullscreen) {
@@ -230,8 +393,13 @@ fun VisualizerStudioScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val runtime = remember { StudioVisualizerRuntime() }
+    val beatDetector = remember { BeatOnsetDetector() }
     val latestModules by rememberUpdatedState(workspaceConfig.modules)
     val latestConfig by rememberUpdatedState(workspaceConfig)
+
+    LaunchedEffect(effectiveNowPlaying.albumPalette) {
+        runtime.albumPalette = effectiveNowPlaying.albumPalette
+    }
     val silentBars128 = remember { List(AudioSpectrumMonitor.SPECTRUM_BINS) { 0.02f } }
     val silentWave192 = remember { List(192) { 0f } }
 
@@ -294,8 +462,13 @@ fun VisualizerStudioScreen(
                             hardwareInfo = SharedVisualizerHub.getHardwareInfo()
                         }
                     }
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    val remoteStream = if (latestReceiverEnabled) LanAudioStreamEngine.latestReceived.value else null
+                    val freshRemote = remoteStream?.takeIf { (nowMs - it.receivedElapsedMs) <= 1500L }
+                    val lanFresh = freshRemote != null
                     val rawFrame = when {
                         demoPreview -> AudioSpectrumMonitor.generateDemoFrame(t, waveformCount = 192)
+                        freshRemote != null -> freshRemote.frame
                         playbackNowActive -> SharedVisualizerHub.readFrame(
                             context = context,
                             owner = "studio",
@@ -319,6 +492,8 @@ fun VisualizerStudioScreen(
                     }
                     val activeSrc = if (demoPreview) {
                         AudioCaptureSource.DEMO
+                    } else if (lanFresh) {
+                        AudioCaptureSource.LAN_MIRROR
                     } else if (playbackNowActive) {
                         AudioCaptureSource.PLAYBACK_CAPTURE
                     } else if (currentHubSid > 0) {
@@ -327,14 +502,13 @@ fun VisualizerStudioScreen(
                         AudioCaptureSource.VISUALIZER_MIX
                     }
                     val isMusicActive = audioManager?.isMusicActive == true
-                    val isInitFailed = !demoPreview && snapshot.hasRecordAudioPermission &&
+                    val isInitFailed = !demoPreview && !lanFresh && snapshot.hasRecordAudioPermission &&
                         !playbackNowActive && !isLiveHardwareActive
-                    if (!demoPreview && snapshot.hasRecordAudioPermission && isMusicActive && rawFrame.isSilent) {
+                    if (!demoPreview && !lanFresh && snapshot.hasRecordAudioPermission && isMusicActive && rawFrame.isSilent) {
                         consecutiveSilentMs = (consecutiveSilentMs + frameIntervalMs).coerceAtMost(30_000L)
-                    } else if (!rawFrame.isSilent || !isMusicActive || demoPreview) {
+                    } else if (!rawFrame.isSilent || !isMusicActive || demoPreview || lanFresh) {
                         consecutiveSilentMs = 0L
                     }
-                    val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (!isMusicActive && currentHubSid > 0 && !playbackNowActive) {
                         SharedVisualizerHub.switchToGlobalMix(context, "studio")
                         activeSessionId = 0
@@ -478,6 +652,32 @@ fun VisualizerStudioScreen(
                     runtime.peakDbfs = rawFrame.peakDbfs
                     runtime.actualMinFreqHz = rawFrame.actualMinFreqHz
                     runtime.actualMaxFreqHz = rawFrame.actualMaxFreqHz
+                    val beatOut = if (freshRemote != null) {
+                        com.bha.assistant.audio.BeatOnsetOutput(
+                            beatPulse = freshRemote.beatPulse,
+                            bassPunch = freshRemote.bassPunch,
+                            beatCount = freshRemote.beatCount
+                        )
+                    } else {
+                        beatDetector.step(
+                            bars = rawFrame.fftBars128,
+                            nowMs = nowMs,
+                            frameIntervalMs = frameIntervalMs,
+                            isSilent = rawFrame.isSilent
+                        )
+                    }
+                    runtime.beatPulse = beatOut.beatPulse
+                    runtime.bassPunch = beatOut.bassPunch
+                    runtime.beatCount = beatOut.beatCount
+
+                    if (latestSenderEnabled && !lanFresh && !rawFrame.isSilent) {
+                        LanAudioStreamEngine.publishFrame(
+                            senderName = android.os.Build.MODEL,
+                            frame = rawFrame,
+                            beat = beatOut,
+                            nowPlaying = localNowPlaying
+                        )
+                    }
 
                     // 约 55 列/秒写入 240 帧瀑布历史（高帧率下依然保持顺滑密集且跨度充足）
                     val historyStride = ((1000f / 55f) / frameIntervalMs).roundToInt().coerceAtLeast(1)
@@ -562,17 +762,65 @@ fun VisualizerStudioScreen(
                 }
             }
 
-            // 2. 可滚动 12 列 2D Bento 网格区 / 单效直接全屏独奏舞台
+            // 2. 可滚动 12 列 2D Bento 网格区 / 单效直接全屏独奏舞台（含 TV 遥控器 D-Pad 快捷键适配）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .let { base ->
                         if (isFullscreen) {
-                            base.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { showFullscreenHud = !showFullscreenHud }
+                            base
+                                .focusRequester(stageFocusRequester)
+                                .focusable()
+                                .onPreviewKeyEvent { keyEv ->
+                                    if (keyEv.type == KeyEventType.KeyDown) {
+                                        val mods = workspaceConfig.modules
+                                        when (keyEv.nativeKeyEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (mods.isNotEmpty()) {
+                                                    val idx = soloModule?.let { s -> mods.indexOfFirst { it.id == s.id } } ?: 0
+                                                    soloModuleId = mods[(idx - 1 + mods.size) % mods.size].id
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (mods.isNotEmpty()) {
+                                                    val idx = soloModule?.let { s -> mods.indexOfFirst { it.id == s.id } } ?: -1
+                                                    soloModuleId = mods[(idx + 1).coerceAtLeast(0) % mods.size].id
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                                val target = soloModule ?: mods.firstOrNull()
+                                                if (target != null) {
+                                                    val pals = VisualizerPalette.entries
+                                                    val nextPal = pals[(pals.indexOf(target.palette) + 1) % pals.size]
+                                                    onUpdateModule(target.id) { it.copy(palette = nextPal) }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                                onToggleScreensaverClock()
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                                showFullscreenHud = !showFullscreenHud
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                                                demoPreview = !demoPreview
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { showFullscreenHud = !showFullscreenHud }
                         } else base
                     }
             ) {
@@ -846,6 +1094,58 @@ fun VisualizerStudioScreen(
                                             )
                                         }
                                     )
+                                    FilterChip(
+                                        selected = workspaceConfig.screensaverClockEnabled,
+                                        onClick = onToggleScreensaverClock,
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.AccessTime, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        },
+                                        label = {
+                                            Text(
+                                                if (workspaceConfig.screensaverClockEnabled) "时钟开" else "时钟",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                    FilterChip(
+                                        selected = workspaceConfig.showNowPlayingOverlay,
+                                        onClick = {
+                                            if (!localNowPlaying.hasListenerPermission && !lanStreamReceiverEnabled) {
+                                                MediaSessionRepository.openListenerSettings(context)
+                                            } else {
+                                                onToggleNowPlayingOverlay()
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        },
+                                        label = {
+                                            Text(
+                                                when {
+                                                    !localNowPlaying.hasListenerPermission && !lanStreamReceiverEnabled -> "授权歌名"
+                                                    workspaceConfig.showNowPlayingOverlay -> "歌名开"
+                                                    else -> "歌名"
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
+                                    FilterChip(
+                                        selected = workspaceConfig.showLyricsOverlay,
+                                        onClick = onToggleLyricsOverlay,
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        },
+                                        label = {
+                                            Text(
+                                                if (workspaceConfig.showLyricsOverlay) "歌词开" else "歌词",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    )
                                     FilledTonalButton(
                                         onClick = {
                                             soloModuleId = null
@@ -864,6 +1164,25 @@ fun VisualizerStudioScreen(
                             }
                         }
                     }
+                }
+
+                // OLED 桌面时钟屏保角标（含每 24 秒防烧屏像素微移）+ MediaSession 极简歌名与 LRC 动态歌词浮层
+                if (isFullscreen && (workspaceConfig.screensaverClockEnabled ||
+                        ((workspaceConfig.showNowPlayingOverlay || workspaceConfig.showLyricsOverlay) && effectiveNowPlaying.isActive))
+                ) {
+                    FullscreenAmbientOverlay(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        nowMs = clockNowMs,
+                        showClock = workspaceConfig.screensaverClockEnabled,
+                        showNowPlaying = workspaceConfig.showNowPlayingOverlay,
+                        showLyrics = workspaceConfig.showLyricsOverlay,
+                        lrcLines = lrcLines,
+                        nowPlaying = effectiveNowPlaying,
+                        snapshot = snapshot
+                    )
                 }
             }
         }
@@ -2900,4 +3219,187 @@ private fun SamplingAndFpsSettingsDialog(
             TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
+}
+
+@Composable
+private fun FullscreenAmbientOverlay(
+    modifier: Modifier = Modifier,
+    nowMs: Long,
+    showClock: Boolean,
+    showNowPlaying: Boolean,
+    showLyrics: Boolean,
+    lrcLines: List<LrcLine>,
+    nowPlaying: NowPlayingState,
+    snapshot: BluetoothAudioSnapshot
+) {
+    val density = LocalDensity.current
+    // OLED 防烧屏像素微移：每 24 秒沿 8 节点轻微环移（±9dp），肉眼几乎无感但保护屏幕不残留残影
+    val shiftPhase = ((nowMs / 24_000L) % 8L).toInt()
+    val shiftXDp = when (shiftPhase) {
+        0, 7 -> -6f
+        1, 6 -> 0f
+        2, 3 -> 7f
+        else -> 3f
+    }
+    val shiftYDp = when (shiftPhase) {
+        0, 1 -> -5f
+        2, 5 -> 2f
+        3, 4 -> 6f
+        else -> -2f
+    }
+    val shiftXPx = with(density) { shiftXDp.dp.toPx() }
+    val shiftYPx = with(density) { shiftYDp.dp.toPx() }
+
+    val timeStr = remember(nowMs / 1000L) {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
+    }
+    val dateStr = remember(nowMs / 60_000L) {
+        SimpleDateFormat("MM月dd日 EEEE", Locale.CHINA).format(Date(nowMs))
+    }
+    val activeLrcIdx = remember(lrcLines, nowMs, nowPlaying.positionMs, nowPlaying.isPlaying) {
+        if (showLyrics && lrcLines.isNotEmpty()) {
+            LyricsEngine.findActiveLineIndex(lrcLines, nowPlaying.estimatedPositionMs())
+        } else -1
+    }
+
+    Column(
+        modifier = modifier.graphicsLayer {
+            translationX = shiftXPx
+            translationY = shiftYPx
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (showLyrics && activeLrcIdx in lrcLines.indices) {
+            val curLine = lrcLines[activeLrcIdx].text
+            val nextLine = lrcLines.getOrNull(activeLrcIdx + 1)?.text
+            Surface(
+                color = Color(0x88080B12),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = curLine,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!nextLine.isNullOrBlank()) {
+                        Text(
+                            text = nextLine,
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0x99CBD5E1)),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+        if (showNowPlaying && nowPlaying.isActive && nowPlaying.title.isNotBlank()) {
+            Surface(
+                color = Color(0xAA0A0E17),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    nowPlaying.artwork?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.width(240.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = nowPlaying.title,
+                            style = MaterialTheme.typography.titleSmall.copy(color = Color.White),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sub = buildString {
+                            if (nowPlaying.artist.isNotBlank()) append(nowPlaying.artist)
+                            if (nowPlaying.album.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(nowPlaying.album)
+                            }
+                        }.ifBlank { nowPlaying.appName.ifBlank { "媒体会话播放中" } }
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0xB8E2E8F0)),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (nowPlaying.durationMs > 0L) {
+                            LinearProgressIndicator(
+                                progress = { nowPlaying.progressFraction() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(2.5.dp),
+                                color = nowPlaying.albumPalette?.let { Color(it.traceArgb) }
+                                    ?: MaterialTheme.colorScheme.primary,
+                                trackColor = Color(0x33FFFFFF)
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Spacer(modifier = Modifier.width(1.dp))
+        }
+
+        if (showClock) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Surface(
+                color = Color(0xAA0A0E17),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = timeStr,
+                        style = MonoMetricStyle.copy(
+                            color = Color.White,
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall.copy(color = Color(0xCCE2E8F0))
+                    )
+                    snapshot.activeCodec?.let { codec ->
+                        Text(
+                            text = "${codec.codecName} · ${com.bha.assistant.bluetooth.CodecTranslator.sampleRateShortName(codec.sampleRate)}",
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF7DD3FC)),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        }
+    }
 }

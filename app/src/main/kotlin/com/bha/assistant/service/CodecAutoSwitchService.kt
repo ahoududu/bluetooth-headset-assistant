@@ -129,6 +129,9 @@ class CodecAutoSwitchService : LifecycleService() {
                 if (settings.adaptiveSamplingEnabled || (isScreenOn && hasVizWidgets)) {
                     repo.probeSourceSampleRateAndAdaptIfEnabled()
                 }
+                if (tick % 4 == 0) {
+                    repo.evaluateSmartContextScenes(settings)
+                }
 
                 if (isScreenOn &&
                     settings.appAutoSwitchEnabled &&
@@ -515,6 +518,9 @@ class CodecAutoSwitchService : LifecycleService() {
         const val ACTION_WIDGET_TOGGLE_ADAPTIVE_SAMPLING = "com.bha.assistant.ACTION_WIDGET_TOGGLE_ADAPTIVE_SAMPLING"
         const val ACTION_WIDGET_TOGGLE_EAR_PROTECTION = "com.bha.assistant.ACTION_WIDGET_TOGGLE_EAR_PROTECTION"
         const val ACTION_WIDGET_RESET_AUDIO_ROUTING = "com.bha.assistant.ACTION_WIDGET_RESET_AUDIO_ROUTING"
+        const val ACTION_WIDGET_TOGGLE_PEQ = "com.bha.assistant.ACTION_WIDGET_TOGGLE_PEQ"
+        const val ACTION_WIDGET_OPEN_CLOCK_SCREENSAVER = "com.bha.assistant.ACTION_WIDGET_OPEN_CLOCK_SCREENSAVER"
+        const val ACTION_WIDGET_OPEN_LAN_REMOTE = "com.bha.assistant.ACTION_WIDGET_OPEN_LAN_REMOTE"
 
         fun start(context: Context) {
             if (!PermissionHelper.hasBluetoothPermission(context)) {

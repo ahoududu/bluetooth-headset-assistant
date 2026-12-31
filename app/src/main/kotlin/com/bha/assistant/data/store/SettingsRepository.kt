@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.bha.assistant.data.model.AppCodecProfile
 import com.bha.assistant.data.model.AudioFxSettings
 import com.bha.assistant.data.model.DeviceAutoRule
+import com.bha.assistant.data.model.FullSyncPayload
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.RulesBackupPayload
 import com.bha.assistant.data.model.VisualizerWorkspaceConfig
@@ -185,6 +186,84 @@ class SettingsRepository internal constructor(
             appProfiles = getAppProfilesSnapshot()
         )
         return json.encodeToString(payload)
+    }
+
+    suspend fun exportFullSyncJson(deviceName: String): String {
+        val rawSettings = getSettingsSnapshot()
+        // 导出时不向外透传本机 WebDAV 明文账号密码
+        val safeSettings = rawSettings.copy(webDavUsername = "", webDavPassword = "")
+        val payload = FullSyncPayload(
+            format = "bha_full_sync_v1",
+            timestampMs = System.currentTimeMillis(),
+            sourceDeviceName = deviceName,
+            deviceRules = getRulesSnapshot(),
+            appProfiles = getAppProfilesSnapshot(),
+            globalSettings = safeSettings,
+            visualizerConfig = getVisualizerConfigSnapshot(),
+            audioFxSettings = getAudioFxSettingsSnapshot()
+        )
+        return json.encodeToString(payload)
+    }
+
+    /**
+     * 导入多设备全量同步 JSON（兼容仅包含规则的旧版 RulesBackupPayload）。
+     * 返回同步摘要说明。
+     */
+    suspend fun importFullSyncJson(rawJson: String): Result<String> = runCatching {
+        val trimmed = rawJson.trim()
+        require(trimmed.isNotEmpty()) { "同步数据为空" }
+        val rootObj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
+        val isFullSync = rootObj?.get("format")?.let {
+            runCatching { it.toString().contains("bha_full_sync") }.getOrDefault(false)
+        } == true || (rootObj != null && (rootObj.containsKey("visualizerConfig") || rootObj.containsKey("audioFxSettings")))
+
+        if (!isFullSync) {
+            val (rCnt, aCnt) = importBackupJson(trimmed).getOrThrow()
+            return@runCatching "已合并设备规则 $rCnt 条、应用规则 $aCnt 条"
+        }
+
+        val payload = json.decodeFromString<FullSyncPayload>(trimmed)
+        val validRules = payload.deviceRules.map { it.sanitized() }.filter { it.mac.isNotBlank() && it.codecName.isNotBlank() }
+        val validApps = payload.appProfiles.map { it.sanitized() }.filter { it.packageName.isNotBlank() && it.codecName.isNotBlank() }
+
+        dataStore.edit { prefs ->
+            if (validRules.isNotEmpty()) {
+                val mergedRules = decodeRules(prefs[keyRules]).toMutableList()
+                for (rule in validRules) {
+                    val normMac = rule.mac.lowercase(Locale.ROOT)
+                    val idx = mergedRules.indexOfFirst { it.mac.lowercase(Locale.ROOT) == normMac }
+                    if (idx >= 0) mergedRules[idx] = rule else mergedRules.add(0, rule)
+                }
+                prefs[keyRules] = json.encodeToString(mergedRules)
+            }
+            if (validApps.isNotEmpty()) {
+                val mergedApps = decodeAppProfiles(prefs[keyAppProfiles]).toMutableList()
+                for (profile in validApps) {
+                    val idx = mergedApps.indexOfFirst { it.packageName == profile.packageName }
+                    if (idx >= 0) mergedApps[idx] = profile else mergedApps.add(0, profile)
+                }
+                prefs[keyAppProfiles] = json.encodeToString(mergedApps)
+            }
+            payload.visualizerConfig?.let { vis ->
+                prefs[keyVisualizerConfig] = json.encodeToString(vis.sanitized())
+            }
+            payload.audioFxSettings?.let { fx ->
+                prefs[keyAudioFxSettings] = json.encodeToString(fx.sanitized())
+            }
+            payload.globalSettings?.let { remoteSet ->
+                val cur = decodeSettings(prefs[keySettings])
+                val merged = remoteSet.copy(
+                    webDavUrl = cur.webDavUrl.ifBlank { remoteSet.webDavUrl },
+                    webDavUsername = cur.webDavUsername,
+                    webDavPassword = cur.webDavPassword,
+                    webDavRemotePath = cur.webDavRemotePath
+                ).sanitized()
+                prefs[keySettings] = json.encodeToString(merged)
+            }
+        }
+
+        val src = payload.sourceDeviceName.ifBlank { "远端设备" }
+        "已从「$src」同步工作台排版、EQ/PEQ 调音与 ${validRules.size} 条设备规则"
     }
 
     /**

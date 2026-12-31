@@ -18,6 +18,9 @@ import com.bha.assistant.data.model.BluetoothAudioSnapshot
 import com.bha.assistant.data.model.VisualizerPalette
 import com.bha.assistant.data.model.VisualizerWidgetType
 import com.bha.assistant.data.model.WidgetVisualizerInstanceConfig
+import com.bha.assistant.service.AlbumColorPalette
+import com.bha.assistant.service.MediaSessionRepository
+import com.bha.assistant.service.NowPlayingState
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
@@ -38,7 +41,10 @@ object WidgetVisualizerRenderer {
         val trace: Int
     )
 
-    private fun colorsFor(palette: VisualizerPalette): WidgetColors = when (palette) {
+    private fun colorsFor(
+        palette: VisualizerPalette,
+        albumPalette: AlbumColorPalette? = null
+    ): WidgetColors = when (palette) {
         VisualizerPalette.FOOBAR_CLASSIC -> WidgetColors(
             background = 0xFF0E1418.toInt(),
             grid = 0xFF23323B.toInt(),
@@ -120,6 +126,27 @@ object WidgetVisualizerRenderer {
             cap = 0xFFFEF08A.toInt(),
             trace = 0xFFF472B6.toInt()
         )
+        VisualizerPalette.ALBUM_DYNAMIC -> if (albumPalette != null) {
+            WidgetColors(
+                background = albumPalette.backgroundArgb,
+                grid = albumPalette.gridArgb,
+                low = albumPalette.lowArgb,
+                mid = albumPalette.midArgb,
+                high = albumPalette.highArgb,
+                cap = albumPalette.peakCapArgb,
+                trace = albumPalette.traceArgb
+            )
+        } else {
+            WidgetColors(
+                background = 0xFF0A111D.toInt(),
+                grid = 0xFF1D2C45.toInt(),
+                low = 0xFF38BDF8.toInt(),
+                mid = 0xFFE879F9.toInt(),
+                high = 0xFFFDE047.toInt(),
+                cap = 0xFFF8FAFC.toInt(),
+                trace = 0xFF67E8F9.toInt()
+            )
+        }
     }
 
     fun render(
@@ -138,7 +165,8 @@ object WidgetVisualizerRenderer {
         widthPx: Int,
         heightPx: Int,
         bgOpacityPercent: Int = 100,
-        instanceConfig: WidgetVisualizerInstanceConfig = WidgetVisualizerInstanceConfig()
+        instanceConfig: WidgetVisualizerInstanceConfig = WidgetVisualizerInstanceConfig(),
+        nowPlaying: NowPlayingState = MediaSessionRepository.state.value
     ): Bitmap {
         val cleanCfg = instanceConfig.sanitized()
         val opacity = bgOpacityPercent.coerceIn(0, 100)
@@ -151,7 +179,7 @@ object WidgetVisualizerRenderer {
             if (useAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         )
         val canvas = Canvas(bitmap)
-        val c = colorsFor(palette)
+        val c = colorsFor(palette, nowPlaying.albumPalette)
         if (useAlpha) {
             bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
         } else {
@@ -216,8 +244,64 @@ object WidgetVisualizerRenderer {
             VisualizerWidgetType.BEAT_FIREWORKS -> drawBeatFireworks(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
             VisualizerWidgetType.WATER_RIPPLE_POOL -> drawWaterRipplePool(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
             VisualizerWidgetType.PLASMA_ARC_FIELD -> drawPlasmaArcField(canvas, w, h, effectiveBars, rmsLevel, c, isLive, palette, cleanCfg)
+            VisualizerWidgetType.AGSL_LIQUID_NEBULA,
+            VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA -> drawAgslFallbackFluid(
+                canvas, w, h, effectiveBars, rmsLevel, c, isLive, type == VisualizerWidgetType.AGSL_HOLOGRAPHIC_AURORA
+            )
+        }
+        if (cleanCfg.showNowPlayingOverlay && nowPlaying.isActive && nowPlaying.title.isNotBlank() && h >= 80) {
+            drawNowPlayingOverlay(canvas, w, h, nowPlaying, c)
         }
         return bitmap
+    }
+
+    private fun drawNowPlayingOverlay(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        nowPlaying: NowPlayingState,
+        c: WidgetColors
+    ) {
+        val barH = (h * 0.22f).coerceIn(20f, 30f)
+        val top = h - barH
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, top - 8f, 0f, h.toFloat(),
+                android.graphics.Color.TRANSPARENT, 0xCC06090F.toInt(), Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, top - 8f, w.toFloat(), h.toFloat(), bgPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF1F5F9.toInt()
+            textSize = (barH * 0.50f).coerceIn(10.5f, 13.5f)
+            isFakeBoldText = true
+        }
+        val label = if (nowPlaying.artist.isNotBlank()) {
+            "♪ ${nowPlaying.title} · ${nowPlaying.artist}"
+        } else {
+            "♪ ${nowPlaying.title}"
+        }
+        val maxTextW = (w - 16f).coerceAtLeast(30f)
+        val clipped = android.text.TextUtils.ellipsize(
+            label,
+            android.text.TextPaint(textPaint),
+            maxTextW,
+            android.text.TextUtils.TruncateAt.END
+        ).toString()
+        canvas.drawText(clipped, 8f, h - 7f, textPaint)
+
+        val prog = nowPlaying.progressFraction()
+        if (nowPlaying.durationMs > 0L) {
+            val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x44FFFFFF
+            }
+            canvas.drawRect(0f, h - 2.2f, w.toFloat(), h.toFloat(), trackPaint)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = c.trace
+            }
+            canvas.drawRect(0f, h - 2.2f, (w * prog).coerceIn(0f, w.toFloat()), h.toFloat(), fillPaint)
+        }
     }
 
     private fun drawSpectrumPeak(
@@ -2487,5 +2571,42 @@ object WidgetVisualizerRenderer {
                 canvas.drawPath(path, linePaint)
             }
         }
+    }
+
+    private fun drawAgslFallbackFluid(
+        canvas: Canvas,
+        w: Int,
+        h: Int,
+        bars: List<Float>,
+        rms: Float,
+        c: WidgetColors,
+        isLive: Boolean,
+        holographic: Boolean
+    ) {
+        val t = ((System.currentTimeMillis() / 36L) % 10_000L) * 0.045f
+        val (lowE, midE, highE) = AudioSpectrumMonitor.computeBandEnergyAndCrest(bars.toFloatArray(), rms, rms)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val r = minOf(w, h) * (0.48f + lowE * 0.30f)
+        val cx1 = w * (0.5f + 0.20f * cos((t * (if (holographic) 1.2f else 0.8f)).toDouble()).toFloat())
+        val cy1 = h * (0.5f + 0.16f * sin((t * 0.9f).toDouble()).toFloat())
+        paint.shader = RadialGradient(
+            cx1, cy1, r.coerceAtLeast(16f),
+            intArrayOf(if (holographic) c.mid else c.low, c.mid, android.graphics.Color.TRANSPARENT),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        paint.alpha = if (isLive) 200 else 120
+        canvas.drawCircle(cx1, cy1, r.coerceAtLeast(16f), paint)
+
+        val cx2 = w * (0.5f - 0.20f * sin((t * 1.1f).toDouble()).toFloat())
+        val cy2 = h * (0.5f - 0.14f * cos((t * 0.7f).toDouble()).toFloat())
+        paint.shader = RadialGradient(
+            cx2, cy2, (r * 0.85f).coerceAtLeast(14f),
+            intArrayOf(c.high, c.trace, android.graphics.Color.TRANSPARENT),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        paint.alpha = if (isLive) (140 + (highE * 90f).toInt()).coerceIn(90, 235) else 95
+        canvas.drawCircle(cx2, cy2, (r * 0.85f).coerceAtLeast(14f), paint)
     }
 }

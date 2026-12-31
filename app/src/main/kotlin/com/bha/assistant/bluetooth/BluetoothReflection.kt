@@ -6,8 +6,11 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecStatus
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothLeAudio
 import android.bluetooth.BluetoothProfile
 import android.os.Build
+import com.bha.assistant.data.model.LeAudioDetailInfo
+import com.bha.assistant.data.model.TriBatteryInfo
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 
@@ -126,6 +129,90 @@ object BluetoothReflection {
             val method = resolveMethod(device.javaClass, "getBatteryLevel")
             (method.invoke(device) as? Int) ?: -1
         }.getOrDefault(-1)
+    }
+
+    /**
+     * 读取 TWS 耳机三电量（左耳 / 右耳 / 充电仓 / 主电量）：
+     * 通过 Android 10+ 隐藏/伴侣元数据接口 BluetoothDevice.getMetadata(18..21) 读取，固件未上报则优雅回退为 null。
+     */
+    @SuppressLint("MissingPermission", "PrivateApi", "DiscouragedPrivateApi")
+    fun getTriBatteryInfo(device: BluetoothDevice?): TriBatteryInfo {
+        if (device == null) return TriBatteryInfo()
+        val mainRaw = getBatteryLevel(device).takeIf { it in 0..100 }
+        fun readMetaPercent(metaKey: Int): Int? = runCatching {
+            val m = resolveMethod(device.javaClass, "getMetadata", Int::class.javaPrimitiveType!!)
+            val bytes = m.invoke(device, metaKey) as? ByteArray ?: return null
+            val txt = bytes.toString(Charsets.UTF_8).trim('\u0000', ' ')
+            txt.toIntOrNull()?.takeIf { it in 0..100 }
+        }.getOrNull()
+
+        val metaMain = readMetaPercent(18) // METADATA_MAIN_BATTERY
+        val left = readMetaPercent(19)     // METADATA_UNTETHERED_LEFT_BATTERY
+        val right = readMetaPercent(20)    // METADATA_UNTETHERED_RIGHT_BATTERY
+        val box = readMetaPercent(21)      // METADATA_UNTETHERED_CASE_BATTERY
+        return TriBatteryInfo(
+            leftPercent = left,
+            rightPercent = right,
+            casePercent = box,
+            mainPercent = metaMain ?: mainRaw
+        )
+    }
+
+    /**
+     * Android 13+ 通过反射读取 BluetoothLeAudioCodecStatus 与 LC3 帧间隔/每帧字节数/声道细节。
+     */
+    @SuppressLint("MissingPermission", "PrivateApi", "DiscouragedPrivateApi", "NewApi")
+    fun getLeAudioCodecDetail(proxy: BluetoothLeAudio?, device: BluetoothDevice?): LeAudioDetailInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || proxy == null || device == null) return null
+        return runCatching {
+            val groupIdMethod = resolveMethod(proxy.javaClass, "getGroupId", BluetoothDevice::class.java)
+            val groupId = (groupIdMethod.invoke(proxy, device) as? Int) ?: return null
+            if (groupId < 0) return null
+            val statusMethod = resolveMethod(proxy.javaClass, "getCodecStatus", Int::class.javaPrimitiveType!!)
+            val status = statusMethod.invoke(proxy, groupId) ?: return null
+            val outCfg = resolveMethod(status.javaClass, "getOutputCodecConfig").invoke(status) ?: return null
+            val cfgCls = outCfg.javaClass
+            val codecType = (resolveMethod(cfgCls, "getCodecType").invoke(outCfg) as? Int) ?: 0
+            val srFlag = (resolveMethod(cfgCls, "getSampleRate").invoke(outCfg) as? Int) ?: 0
+            val bpsFlag = (resolveMethod(cfgCls, "getBitsPerSample").invoke(outCfg) as? Int) ?: 0
+            val chFlag = (resolveMethod(cfgCls, "getChannelCount").invoke(outCfg) as? Int) ?: 0
+            val fdFlag = (resolveMethod(cfgCls, "getFrameDuration").invoke(outCfg) as? Int) ?: 0
+            val octets = (resolveMethod(cfgCls, "getOctetsPerFrame").invoke(outCfg) as? Int) ?: 0
+
+            val srHz = when (srFlag) {
+                0x01 -> 8000
+                0x02 -> 16000
+                0x04 -> 24000
+                0x08 -> 32000
+                0x10 -> 44100
+                0x20 -> 48000
+                else -> 0
+            }
+            val bits = when (bpsFlag) {
+                0x01 -> 16
+                0x02 -> 24
+                0x04 -> 32
+                else -> 0
+            }
+            val chCount = Integer.bitCount(chFlag).coerceAtLeast(if (chFlag > 0) 1 else 0)
+            val (fdLabel, frameMs) = when (fdFlag) {
+                0x01 -> "7.5 ms" to 7.5
+                0x02 -> "10 ms" to 10.0
+                else -> "" to 0.0
+            }
+            val bitrateKbps = if (octets > 0 && frameMs > 0.0) {
+                ((octets * 8.0) / frameMs).toInt() * chCount.coerceAtLeast(1)
+            } else 0
+            LeAudioDetailInfo(
+                codecName = if (codecType == 0) "LC3" else "LE Audio #$codecType",
+                sampleRateHz = srHz,
+                bitsPerSample = bits,
+                frameDurationLabel = fdLabel,
+                octetsPerFrame = octets,
+                bitrateKbps = bitrateKbps,
+                channelCount = chCount
+            )
+        }.getOrNull()
     }
 
     /**

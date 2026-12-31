@@ -24,6 +24,64 @@ enum class CodecError {
 }
 
 /**
+ * USB Type-C 有线 DAC（小尾巴）硬件能力摘要。
+ */
+data class UsbDacInfo(
+    val productName: String,
+    val sampleRatesHz: List<Int> = emptyList(),
+    val channelCounts: List<Int> = emptyList(),
+    val encodingLabels: List<String> = emptyList()
+)
+
+/**
+ * 最近一次蓝牙耳机断连记忆（时间 + 设备 + 网络线索，协助防丢回忆）。
+ */
+@kotlinx.serialization.Serializable
+data class LastDisconnectRecord(
+    val deviceName: String,
+    val mac: String,
+    val timestampMs: Long,
+    val note: String = ""
+)
+
+/**
+ * TWS 真无线耳机三电量摘要（左耳 / 右耳 / 充电仓 / 主设备百分比，-1 或 null 表示固件未上报）。
+ */
+data class TriBatteryInfo(
+    val leftPercent: Int? = null,
+    val rightPercent: Int? = null,
+    val casePercent: Int? = null,
+    val mainPercent: Int? = null
+) {
+    val hasTriDetail: Boolean
+        get() = leftPercent != null || rightPercent != null || casePercent != null
+}
+
+/**
+ * LE Audio / LC3 编解码与帧间隔细节。
+ */
+data class LeAudioDetailInfo(
+    val codecName: String = "LC3",
+    val sampleRateHz: Int = 0,
+    val bitsPerSample: Int = 0,
+    val frameDurationLabel: String = "",
+    val octetsPerFrame: Int = 0,
+    val bitrateKbps: Int = 0,
+    val channelCount: Int = 0
+)
+
+/**
+ * LDAC / LHDC 信号稳定性与意外降档统计。
+ */
+data class CodecStabilityStats(
+    val sessionStartMs: Long = 0L,
+    val switchCount: Int = 0,
+    val unexpectedDowngradeCount: Int = 0,
+    val lastDowngradeNote: String? = null,
+    val shouldSuggestStableFallback: Boolean = false
+)
+
+/**
  * 已连接蓝牙音频设备的基础摘要信息。
  */
 data class BluetoothDeviceSummary(
@@ -32,7 +90,8 @@ data class BluetoothDeviceSummary(
     val batteryLevel: Int,
     val mediaVolumePercent: Int,
     val isCdmAssociated: Boolean,
-    val isBonded: Boolean
+    val isBonded: Boolean,
+    val triBattery: TriBatteryInfo = TriBatteryInfo()
 )
 
 /**
@@ -147,6 +206,11 @@ data class BluetoothAudioSnapshot(
     val isHighResSuspendedForCall: Boolean = false,
     val leAudioState: LeAudioState = LeAudioState.UNSUPPORTED,
     val leAudioDeviceName: String? = null,
+    val leAudioDetail: LeAudioDetailInfo? = null,
+    val usbDacInfo: UsbDacInfo? = null,
+    val currentRssiDbm: Int? = null,
+    val rssiHistoryDbm: List<Int> = emptyList(),
+    val stabilityStats: CodecStabilityStats = CodecStabilityStats(),
     val avrcpAbsoluteVolumeHint: String = "未检测到",
     val spatializerStatus: SpatializerStatus = SpatializerStatus(),
     val audioFxEngineName: String = "未启用",

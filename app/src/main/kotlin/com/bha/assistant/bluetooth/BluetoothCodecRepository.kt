@@ -26,12 +26,16 @@ import com.bha.assistant.data.model.CodecAuditRecord
 import com.bha.assistant.data.model.CodecCapability
 import com.bha.assistant.data.model.CodecError
 import com.bha.assistant.data.model.CodecPresetRequest
+import com.bha.assistant.data.model.CodecStabilityStats
 import com.bha.assistant.data.model.ConnectionState
 import com.bha.assistant.data.model.DeviceAutoRule
 import com.bha.assistant.data.model.GlobalSettings
 import com.bha.assistant.data.model.HfpCallState
+import com.bha.assistant.data.model.LastDisconnectRecord
 import com.bha.assistant.data.model.LeAudioState
+import com.bha.assistant.data.model.UsbDacInfo
 import com.bha.assistant.data.store.SettingsRepository
+import com.bha.assistant.service.SmartScenePolicy
 import com.bha.assistant.util.PermissionHelper
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +110,16 @@ class BluetoothCodecRepository(
     private var preCallTargetRequest: CodecPresetRequest? = null
     private var suppressedAdaptKey: Pair<Int, Int>? = null
     private var suppressedAdaptUntilMs: Long = 0L
+
+    private var stabilityMac: String? = null
+    private var stabilityStats = CodecStabilityStats()
+    private var lastObservedCodecRank: Pair<Int, Long>? = null // codecType to normalized bitrate rank
+    private val rssiHistory = ArrayDeque<Int>()
+    private var lastContextWifiState: Boolean? = null
+    private var nightProfileActive: Boolean = false
+    private var preNightEqEnabled: Boolean = false
+    private var preNightPreset: com.bha.assistant.data.model.EqPreset = com.bha.assistant.data.model.EqPreset.FLAT
+    private var preNightDynMode: com.bha.assistant.data.model.DynamicContourMode = com.bha.assistant.data.model.DynamicContourMode.OFF
 
     private val auditLogs = ArrayDeque<CodecAuditRecord>()
     private val historyEvents = ArrayDeque<String>()
@@ -335,7 +349,21 @@ class BluetoothCodecRepository(
                     invocationRetryCount = 0
                     nullStatusRebindAttempted = false
                     val devLabel = runCatching { device?.name }.getOrNull() ?: device?.address ?: "蓝牙设备"
+                    val devMac = device?.address.orEmpty()
                     appendHistory("A2DP 已断开：$devLabel")
+                    scope.launch(Dispatchers.IO) {
+                        val netHint = resolveCurrentNetworkHint()
+                        settingsRepository.updateGlobalSettings { cur ->
+                            cur.copy(
+                                lastDisconnectRecord = LastDisconnectRecord(
+                                    deviceName = devLabel,
+                                    mac = devMac,
+                                    timestampMs = System.currentTimeMillis(),
+                                    note = netHint
+                                )
+                            )
+                        }
+                    }
                     device?.address?.let { removeConnectedDevice(it) }
                     if (connectedDevices.isEmpty()) {
                         currentCodecConfigRaw = null
@@ -352,6 +380,7 @@ class BluetoothCodecRepository(
                             hfpState = HfpCallState.IDLE,
                             hfpDeviceName = null,
                             isHighResSuspendedForCall = false,
+                            usbDacInfo = probeConnectedUsbDac(),
                             lastError = null,
                             lastUpdatedAtMs = System.currentTimeMillis()
                         )
@@ -386,7 +415,18 @@ class BluetoothCodecRepository(
     private val mediaAndBatteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
-                "android.media.VOLUME_CHANGED_ACTION",
+                "android.media.VOLUME_CHANGED_ACTION" -> {
+                    updateDeviceMetricsOnly()
+                    scope.launch(Dispatchers.IO) {
+                        val fx = settingsRepository.getAudioFxSettingsSnapshot()
+                        if (fx.adaptiveLoudnessEnabled && !fx.abBypassPreview) {
+                            audioFxManager?.applySettings(fx)
+                            withContext(Dispatchers.Main.immediate) {
+                                syncAudioFxAndSpatializerState()
+                            }
+                        }
+                    }
+                }
                 "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
                     updateDeviceMetricsOnly()
                 }
@@ -737,7 +777,10 @@ class BluetoothCodecRepository(
         }
         val adapter = bluetoothAdapter
         if (adapter == null || !adapter.isEnabled) {
-            _snapshot.value = _snapshot.value.copy(connectionState = ConnectionState.BLUETOOTH_OFF)
+            _snapshot.value = _snapshot.value.copy(
+                connectionState = ConnectionState.BLUETOOTH_OFF,
+                usbDacInfo = probeConnectedUsbDac()
+            )
             return
         }
 
@@ -803,6 +846,7 @@ class BluetoothCodecRepository(
                 device = null,
                 activeCodec = null,
                 deviceSupportedCodecs = emptyList(),
+                usbDacInfo = probeConnectedUsbDac(),
                 lastError = null,
                 lastUpdatedAtMs = System.currentTimeMillis()
             )
@@ -976,6 +1020,13 @@ class BluetoothCodecRepository(
                 appendAuditRecord(audit)
                 if (audit.isDowngradedOrFallback) {
                     appendHistory("${triggerSource}被固件调整：${audit.note}")
+                    val nextDowngrades = stabilityStats.unexpectedDowngradeCount + 1
+                    stabilityStats = stabilityStats.copy(
+                        unexpectedDowngradeCount = nextDowngrades,
+                        lastDowngradeNote = "${timeFormat.format(Date())} ${audit.note}",
+                        shouldSuggestStableFallback = nextDowngrades >= 2
+                    )
+                    _snapshot.value = _snapshot.value.copy(stabilityStats = stabilityStats)
                     if (triggerSource == "自适应采样率" && effectiveRequest.sampleRate != 0) {
                         suppressedAdaptKey = effectiveRequest.codecType to effectiveRequest.sampleRate
                         suppressedAdaptUntilMs = System.currentTimeMillis() + 30_000L
@@ -1278,8 +1329,8 @@ class BluetoothCodecRepository(
         if (safeVolume != null) {
             setMediaVolumeSmoothly(safeVolume)
         }
-        // 若规则绑定了默认 EQ 或响度开关，随规则一并下发并生效
-        if (rule.eqPreset != null || rule.loudnessEnabled != null) {
+        // 若规则绑定了默认 EQ、PEQ 或响度开关，随规则一并下发并生效
+        if (rule.eqPreset != null || rule.loudnessEnabled != null || rule.peqProfileId != null) {
             scope.launch(Dispatchers.IO) {
                 val updatedFx = settingsRepository.updateAudioFxSettings { cur ->
                     val nextEq = rule.eqPreset ?: cur.eqPreset
@@ -1287,6 +1338,8 @@ class BluetoothCodecRepository(
                         eqEnabled = rule.eqPreset != null || cur.eqEnabled,
                         eqPreset = nextEq,
                         loudnessEnabled = rule.loudnessEnabled ?: cur.loudnessEnabled,
+                        peqEnabled = if (rule.peqProfileId != null) true else cur.peqEnabled,
+                        activePeqProfileId = rule.peqProfileId ?: cur.activePeqProfileId,
                         abBypassPreview = false,
                         activeSavedProfileId = null
                     )
@@ -1466,9 +1519,11 @@ class BluetoothCodecRepository(
         }
         val devices = runCatching { proxy.connectedDevices }.getOrDefault(emptyList())
         val first = devices.firstOrNull()
+        val detail = BluetoothReflection.getLeAudioCodecDetail(proxy, first)
         _snapshot.value = _snapshot.value.copy(
             leAudioState = if (first != null) LeAudioState.CONNECTED else LeAudioState.DISCONNECTED,
-            leAudioDeviceName = first?.let { runCatching { it.name }.getOrNull() ?: it.address }
+            leAudioDeviceName = first?.let { runCatching { it.name }.getOrNull() ?: it.address },
+            leAudioDetail = detail
         )
     }
 
@@ -1556,6 +1611,45 @@ class BluetoothCodecRepository(
         }
 
         val summary = buildDeviceSummary(device)
+        val devAddr = summary.address
+        if (!devAddr.equals(stabilityMac, ignoreCase = true)) {
+            stabilityMac = devAddr
+            stabilityStats = CodecStabilityStats(sessionStartMs = System.currentTimeMillis())
+            lastObservedCodecRank = null
+        }
+        if (activeInfo != null) {
+            val isLdac = CodecTranslator.isLdac(activeInfo.codecName)
+            val isLhdc = CodecTranslator.isLhdc(activeInfo.codecName)
+            val curRank = when {
+                isLdac -> when (activeInfo.codecSpecific1) {
+                    1000L -> 3L // 990k
+                    1001L -> 2L // 660k
+                    1002L -> 1L // 330k
+                    else -> 2L  // ABR
+                }
+                isLhdc -> (activeInfo.codecSpecific1 and 0xFFL)
+                else -> 0L
+            }
+            val prev = lastObservedCodecRank
+            if (prev != null && prev.first == activeInfo.codecType && curRank != prev.second) {
+                val switchedCount = stabilityStats.switchCount + 1
+                val autoDrop = pendingReadbackJob?.isActive != true && curRank < prev.second
+                val downgrades = if (autoDrop) stabilityStats.unexpectedDowngradeCount + 1 else stabilityStats.unexpectedDowngradeCount
+                val note = if (autoDrop) {
+                    "${timeFormat.format(Date())} ${activeInfo.codecName} 链路自动降档至 ${activeInfo.qualityLabel ?: activeInfo.bitrateLabel ?: "低档"}"
+                } else stabilityStats.lastDowngradeNote
+                if (autoDrop) {
+                    appendHistory("${activeInfo.codecName} 检测到抗干扰自动降档")
+                }
+                stabilityStats = stabilityStats.copy(
+                    switchCount = switchedCount,
+                    unexpectedDowngradeCount = downgrades,
+                    lastDowngradeNote = note,
+                    shouldSuggestStableFallback = downgrades >= 2
+                )
+            }
+            lastObservedCodecRank = activeInfo.codecType to curRank
+        }
 
         val hasDump = AudioFlingerProbe.hasDumpPermission(context)
         val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
@@ -1583,6 +1677,8 @@ class BluetoothCodecRepository(
             avrcpAbsoluteVolumeHint = avrcpHint,
             spatializerStatus = updatedSpatial,
             audioFxEngineName = updatedFx,
+            usbDacInfo = probeConnectedUsbDac(),
+            stabilityStats = stabilityStats,
             negotiationAuditLogs = auditLogs.toList(),
             connectionHistory = historyEvents.toList(),
             hasDumpPermission = updatedDump,
@@ -1606,7 +1702,8 @@ class BluetoothCodecRepository(
             batteryLevel = BluetoothReflection.getBatteryLevel(device),
             mediaVolumePercent = readMediaVolumePercent(),
             isCdmAssociated = companionAuthHelper.isDeviceAssociated(device),
-            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(existingSummary.isBonded)
+            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(existingSummary.isBonded),
+            triBattery = BluetoothReflection.getTriBatteryInfo(device)
         )
         if (updated == existingSummary) return
         _snapshot.value = current.copy(
@@ -1623,15 +1720,166 @@ class BluetoothCodecRepository(
     }
 
     @SuppressLint("MissingPermission")
-    private fun buildDeviceSummary(device: BluetoothDevice): BluetoothDeviceSummary =
-        BluetoothDeviceSummary(
+    private fun buildDeviceSummary(device: BluetoothDevice): BluetoothDeviceSummary {
+        val tri = BluetoothReflection.getTriBatteryInfo(device)
+        val mainBat = BluetoothReflection.getBatteryLevel(device).takeIf { it in 0..100 }
+            ?: tri.mainPercent
+            ?: -1
+        return BluetoothDeviceSummary(
             name = runCatching { device.name }.getOrNull() ?: "未知蓝牙耳机",
             address = device.address ?: "00:00:00:00:00:00",
-            batteryLevel = BluetoothReflection.getBatteryLevel(device),
+            batteryLevel = mainBat,
             mediaVolumePercent = readMediaVolumePercent(),
             isCdmAssociated = companionAuthHelper.isDeviceAssociated(device),
-            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(true)
+            isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(true),
+            triBattery = tri
         )
+    }
+
+    private fun probeConnectedUsbDac(): UsbDacInfo? = runCatching {
+        val am = audioManager ?: return null
+        val devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val usbDev = devices.firstOrNull { d ->
+            d.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                d.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                d.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
+        } ?: return null
+
+        val name = usbDev.productName?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "USB Audio DAC"
+        val rates = usbDev.sampleRates.toList().filter { it > 0 }.sorted()
+        val chs = usbDev.channelCounts.toList().filter { it > 0 }.sorted()
+        val encs = usbDev.encodings.toList().mapNotNull { enc ->
+            when (enc) {
+                android.media.AudioFormat.ENCODING_PCM_16BIT -> "16-bit"
+                android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24-bit"
+                android.media.AudioFormat.ENCODING_PCM_32BIT -> "32-bit"
+                android.media.AudioFormat.ENCODING_PCM_FLOAT -> "Float"
+                android.media.AudioFormat.ENCODING_DSD -> "DSD"
+                else -> null
+            }
+        }.distinct()
+        UsbDacInfo(
+            productName = name,
+            sampleRatesHz = rates,
+            channelCounts = chs,
+            encodingLabels = encs
+        )
+    }.getOrNull()
+
+    suspend fun probeBluetoothRssiNow(): Int? {
+        if (!PermissionHelper.hasBluetoothPermission(context)) return null
+        val dev = getActiveDevice() ?: return null
+        val rssi = withContext(Dispatchers.IO) {
+            BleRssiMonitor.readRemoteRssiDbm(context, dev)
+        } ?: return null
+        rssiHistory.addLast(rssi)
+        while (rssiHistory.size > 20) rssiHistory.removeFirst()
+        _snapshot.value = _snapshot.value.copy(
+            currentRssiDbm = rssi,
+            rssiHistoryDbm = rssiHistory.toList(),
+            lastUpdatedAtMs = System.currentTimeMillis()
+        )
+        return rssi
+    }
+
+    /**
+     * 评估 Wi-Fi/外出编码切换与深夜时段自动保护策略（由后台服务周期触发）。
+     */
+    fun evaluateSmartContextScenes(settings: GlobalSettings) {
+        val snap = _snapshot.value
+        val connected = snap.connectionState == ConnectionState.CONNECTED && snap.device != null
+
+        val wifiNow = SmartScenePolicy.isWifiActive(context)
+        val wifiAction = SmartScenePolicy.evaluateWifiTransition(
+            wifiSwitchEnabled = settings.wifiContextAutoSwitchEnabled,
+            isConnectedBluetooth = connected,
+            isWifiNow = wifiNow,
+            lastAppliedWifiState = lastContextWifiState
+        )
+        if (wifiAction != SmartScenePolicy.ContextAction.NONE) {
+            lastContextWifiState = wifiNow
+            if (wifiAction == SmartScenePolicy.ContextAction.SWITCH_WIFI_HIRES) {
+                applyQuickPreset(CodecQuickPreset.HI_RES, triggerSource = "Wi-Fi场景联动")
+                appendHistory("检测到进入 Wi-Fi 环境：自动切换 Hi-Res")
+            } else {
+                val active = snap.activeCodec
+                if (active != null && CodecTranslator.isLdac(active.codecName)) {
+                    applyCodec(
+                        request = CodecPresetRequest(
+                            codecType = active.codecType,
+                            sampleRate = active.sampleRate,
+                            bitsPerSample = active.bitsPerSample,
+                            channelMode = active.channelMode,
+                            codecSpecific1 = 1001L,
+                            codecSpecific2 = active.codecSpecific2
+                        ),
+                        isAutoSwitch = true,
+                        triggerSource = "户外稳连联动"
+                    )
+                } else {
+                    applyQuickPreset(CodecQuickPreset.LOW_LATENCY, triggerSource = "户外稳连联动")
+                }
+                appendHistory("离开 Wi-Fi 环境：自动切至稳连档位")
+            }
+        } else if (!settings.wifiContextAutoSwitchEnabled) {
+            lastContextWifiState = null
+        }
+
+        if (settings.nightProfileEnabled) {
+            val isNight = SmartScenePolicy.isNightHour(SmartScenePolicy.currentHourOfDay())
+            if (isNight && !nightProfileActive) {
+                nightProfileActive = true
+                scope.launch(Dispatchers.IO) {
+                    val curFx = settingsRepository.getAudioFxSettingsSnapshot()
+                    preNightEqEnabled = curFx.eqEnabled
+                    preNightPreset = curFx.eqPreset
+                    preNightDynMode = curFx.dynamicMode
+                    val nextFx = settingsRepository.updateAudioFxSettings { cur ->
+                        cur.copy(
+                            eqEnabled = true,
+                            eqPreset = com.bha.assistant.data.model.EqPreset.LATE_NIGHT,
+                            dynamicMode = com.bha.assistant.data.model.DynamicContourMode.NIGHT_LEVELING,
+                            abBypassPreview = false,
+                            activeSavedProfileId = null
+                        )
+                    }
+                    audioFxManager?.applySettings(nextFx)
+                    withContext(Dispatchers.Main.immediate) {
+                        syncAudioFxAndSpatializerState()
+                        if (connected) applyEarProtectionIfNeeded(ruleTargetVolumePercent = null)
+                    }
+                }
+                appendHistory("已进入深夜柔听保护时段 (23:00–07:00)")
+            } else if (!isNight && nightProfileActive) {
+                nightProfileActive = false
+                scope.launch(Dispatchers.IO) {
+                    val restored = settingsRepository.updateAudioFxSettings { cur ->
+                        cur.copy(
+                            eqEnabled = preNightEqEnabled,
+                            eqPreset = preNightPreset,
+                            dynamicMode = preNightDynMode
+                        )
+                    }
+                    audioFxManager?.applySettings(restored)
+                    withContext(Dispatchers.Main.immediate) { syncAudioFxAndSpatializerState() }
+                }
+                appendHistory("离开深夜时段：已恢复原调音设置")
+            }
+        } else {
+            nightProfileActive = false
+        }
+    }
+
+    private fun resolveCurrentNetworkHint(): String = runCatching {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return "断连记录"
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "无活跃网络"
+        when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi 环境下断开"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络环境下断开"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络环境下断开"
+            else -> "已记录断开时刻"
+        }
+    }.getOrDefault("已记录断开时刻")
 
     private fun handlePrivilegedRequired(device: BluetoothDevice) {
         val mac = device.address

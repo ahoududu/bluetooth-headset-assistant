@@ -28,6 +28,11 @@ import com.bha.assistant.data.model.StudioFpsMode
 import com.bha.assistant.data.model.WidgetRefreshMode
 import com.bha.assistant.data.model.WidgetVisualizerStyle
 import com.bha.assistant.service.CodecAutoSwitchService
+import com.bha.assistant.sync.LanCommandResult
+import com.bha.assistant.sync.LanPeerInfo
+import com.bha.assistant.sync.LanRemoteCommand
+import com.bha.assistant.sync.LanSyncAndRemoteManager
+import com.bha.assistant.sync.WebDavSyncClient
 import com.bha.assistant.util.AppUsageMonitor
 import com.bha.assistant.util.PermissionHelper
 import com.bha.assistant.widget.AudioVisualizerWidgetProvider
@@ -36,9 +41,11 @@ import com.bha.assistant.widget.HeadsetStatusWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -88,7 +95,89 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
 
     private var spatializerUnsubscribe: (() -> Unit)? = null
 
+    @Volatile
+    private var liveStudioFullscreen: Boolean = false
+
+    @Volatile
+    private var liveStudioSoloFullscreen: Boolean = false
+
+    @Volatile
+    private var liveStudioEffectTitle: String = ""
+
+    @Volatile
+    private var liveStudioDemoPreview: Boolean = false
+
+    private val _remoteUiCommands = MutableSharedFlow<LanRemoteCommand>(extraBufferCapacity = 16)
+    val remoteUiCommands: SharedFlow<LanRemoteCommand> = _remoteUiCommands.asSharedFlow()
+
+    val lanSyncManager: LanSyncAndRemoteManager = LanSyncAndRemoteManager(
+        context = application,
+        statusProvider = { buildLocalPeerInfo() },
+        exportFullConfig = { settingsRepo.exportFullSyncJson(android.os.Build.MODEL) },
+        importFullConfig = { raw ->
+            val res = settingsRepo.importFullSyncJson(raw)
+            if (res.isSuccess) {
+                applyPersistedAfterSync()
+            }
+            res
+        },
+        onRemoteAutoEq = { rawTxt ->
+            val res = com.bha.assistant.audio.PeqEngine.parseAutoEqText(rawTxt, "网页推送 AutoEQ")
+            res.map { parsed ->
+                updateAudioFxSettings { cur ->
+                    cur.copy(
+                        peqEnabled = true,
+                        activePeqProfileId = parsed.id,
+                        savedPeqProfiles = listOf(parsed) + cur.savedPeqProfiles,
+                        abBypassPreview = false
+                    )
+                }
+                "已从网页控制台应用 ${parsed.name}"
+            }
+        },
+        onRemoteCommand = { cmd -> executeRemoteCommand(cmd) }
+    )
+
+    val lanServerRunning: StateFlow<Boolean> = lanSyncManager.isServerRunning
+    val lanLocalEndpoint: StateFlow<String?> = lanSyncManager.localEndpoint
+    val discoveredLanPeers: StateFlow<List<LanPeerInfo>> = lanSyncManager.discoveredPeers
+    val isLanDiscovering: StateFlow<Boolean> = lanSyncManager.isDiscovering
+
     init {
+        viewModelScope.launch {
+            settings.collect { curSet ->
+                if (curSet.lanRemoteEnabled) {
+                    lanSyncManager.startServer()
+                } else {
+                    lanSyncManager.stopServer()
+                }
+                if (curSet.lanStreamReceiverEnabled) {
+                    com.bha.assistant.sync.LanAudioStreamEngine.startReceiving()
+                } else {
+                    com.bha.assistant.sync.LanAudioStreamEngine.stopReceiving()
+                }
+                if (!curSet.lanStreamSenderEnabled) {
+                    com.bha.assistant.sync.LanAudioStreamEngine.stopSending()
+                }
+                if (curSet.floatingOverlayEnabled &&
+                    com.bha.assistant.service.FloatingOverlayService.canDrawOverlays(getApplication())
+                ) {
+                    com.bha.assistant.service.FloatingOverlayService.start(getApplication())
+                } else if (!curSet.floatingOverlayEnabled) {
+                    com.bha.assistant.service.FloatingOverlayService.stop(getApplication())
+                }
+            }
+        }
+        viewModelScope.launch {
+            discoveredLanPeers.collect { peers ->
+                com.bha.assistant.sync.LanAudioStreamEngine.setTargetHosts(peers.map { it.host })
+            }
+        }
+        viewModelScope.launch {
+            lanSyncManager.syncEvents.collect { msg ->
+                bluetoothRepo.emitStatusMessage("已收到同步配置：$msg")
+            }
+        }
         spatializerUnsubscribe = audioFxManager.observeSpatializerChanges(
             androidx.core.content.ContextCompat.getMainExecutor(application)
         ) {
@@ -584,6 +673,30 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleNowPlayingOverlay(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cfg ->
+                cfg.copy(showNowPlayingOverlay = enabled ?: !cfg.showNowPlayingOverlay)
+            }
+        }
+    }
+
+    fun toggleScreensaverClock(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(screensaverClockEnabled = enabled ?: !cur.screensaverClockEnabled)
+            }
+        }
+    }
+
+    fun toggleLyricsOverlay(enabled: Boolean? = null) {
+        viewModelScope.launch {
+            settingsRepo.updateVisualizerConfig { cur ->
+                cur.copy(showLyricsOverlay = enabled ?: !cur.showLyricsOverlay)
+            }
+        }
+    }
+
     fun toggleCompactMultiColumn(enabled: Boolean? = null) {
         viewModelScope.launch {
             settingsRepo.updateVisualizerConfig { cfg ->
@@ -723,8 +836,92 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         testToneGenerator.playCalibrationBeep()
     }
 
+    fun playEarCalibrationTone(freqHz: Int, leftChannel: Boolean, gain: Float = 0.24f) {
+        testToneGenerator.playEarCalibrationTone(freqHz, leftChannel, gain)
+    }
+
+    fun playHeadsetFinderTone() {
+        testToneGenerator.playHeadsetFinderTone()
+    }
+
+    fun stopHeadsetFinderTone() {
+        testToneGenerator.stopFinderOrCalibrationTone()
+    }
+
+    fun bindPeqToCurrentHeadsetRule(peqProfileId: String?): Boolean {
+        val dev = snapshot.value.device ?: return false
+        val active = snapshot.value.activeCodec
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = settingsRepo.findRuleByMac(dev.address)
+            val rule = existing?.copy(
+                deviceName = dev.name,
+                peqProfileId = peqProfileId
+            ) ?: DeviceAutoRule(
+                mac = dev.address,
+                deviceName = dev.name,
+                enabled = true,
+                codecType = active?.codecType ?: 0,
+                codecName = active?.codecName ?: "AAC",
+                sampleRate = active?.sampleRate ?: 0,
+                bitsPerSample = active?.bitsPerSample ?: 0,
+                channelMode = active?.channelMode ?: 0,
+                codecSpecific1 = active?.codecSpecific1 ?: 0L,
+                codecSpecific2 = active?.codecSpecific2 ?: 0L,
+                peqProfileId = peqProfileId
+            )
+            settingsRepo.upsertRule(rule)
+        }
+        return true
+    }
+
+    fun recordLatencyBenchmark(benchmark: com.bha.assistant.audio.CodecLatencyBenchmark) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.updateGlobalSettings { cur ->
+                val filtered = cur.latencyBenchmarks.filterNot {
+                    it.codecName.equals(benchmark.codecName, ignoreCase = true) &&
+                        it.detailLabel == benchmark.detailLabel
+                }
+                cur.copy(latencyBenchmarks = (listOf(benchmark) + filtered).take(16))
+            }
+        }
+    }
+
+    fun updateLatencyBaselineMs(baselineMs: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsRepo.updateGlobalSettings { cur ->
+                cur.copy(latencyBaselineMs = baselineMs.coerceIn(0, 150))
+            }
+        }
+    }
+
     fun resetAudioRoutingSafely() {
         bluetoothRepo.resetAudioRoutingSafely()
+    }
+
+    fun probeBluetoothRssi(onResult: (Int?) -> Unit = {}) {
+        viewModelScope.launch {
+            val rssi = bluetoothRepo.probeBluetoothRssiNow()
+            onResult(rssi)
+        }
+    }
+
+    fun applyStableBitrateFallback() {
+        val active = snapshot.value.activeCodec ?: return
+        val targetSpec1 = when {
+            CodecTranslator.isLdac(active.codecName) -> 1001L // 660 kbps 稳连档
+            CodecTranslator.isLhdc(active.codecName) -> 0x4005L // LHDC 均衡质量档
+            else -> active.codecSpecific1
+        }
+        val req = CodecPresetRequest(
+            codecType = active.codecType,
+            sampleRate = active.sampleRate,
+            bitsPerSample = active.bitsPerSample,
+            channelMode = active.channelMode,
+            codecSpecific1 = targetSpec1,
+            codecSpecific2 = CodecTranslator.normalizeCodecSpecific2(active.codecName, active.codecSpecific2)
+        )
+        applyRequestAndReconcile(req, isAutoSwitch = false)
+        bluetoothRepo.emitStatusMessage("已尝试切换至 ${active.codecName} 稳连码率档位")
     }
 
     fun refreshSpatializerDiagnostics() {
@@ -736,7 +933,164 @@ class CodecViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         spatializerUnsubscribe?.invoke()
         spatializerUnsubscribe = null
+        lanSyncManager.stopDiscovery()
+        lanSyncManager.stopServer()
         testToneGenerator.stop()
+    }
+
+    fun updateStudioLiveState(
+        isFullscreen: Boolean,
+        isSoloFullscreen: Boolean,
+        activeEffectTitle: String,
+        demoPreview: Boolean
+    ) {
+        liveStudioFullscreen = isFullscreen
+        liveStudioSoloFullscreen = isSoloFullscreen
+        liveStudioEffectTitle = activeEffectTitle
+        liveStudioDemoPreview = demoPreview
+    }
+
+    private fun buildLocalPeerInfo(): LanPeerInfo {
+        val snap = snapshot.value
+        val ws = visualizerConfig.value
+        val codecStr = snap.activeCodec?.let {
+            "${it.codecName} · ${CodecTranslator.sampleRateShortName(it.sampleRate)}"
+        } ?: "未连耳机"
+        val effectStr = liveStudioEffectTitle.ifBlank {
+            ws.modules.firstOrNull()?.title ?: "默认频谱"
+        }
+        return LanPeerInfo(
+            id = android.os.Build.MODEL,
+            deviceName = "${android.os.Build.BRAND.uppercase()} ${android.os.Build.MODEL}",
+            appVersion = com.bha.assistant.BuildConfig.VERSION_NAME,
+            codecSummary = codecStr,
+            activeEffectTitle = effectStr,
+            isFullscreen = liveStudioFullscreen,
+            isSoloFullscreen = liveStudioSoloFullscreen,
+            screensaverClockEnabled = ws.screensaverClockEnabled,
+            demoPreview = liveStudioDemoPreview
+        )
+    }
+
+    private suspend fun applyPersistedAfterSync() {
+        val fx = settingsRepo.getAudioFxSettingsSnapshot()
+        withContext(Dispatchers.IO) {
+            audioFxManager.applySettings(fx)
+        }
+        val ws = settingsRepo.getVisualizerConfigSnapshot()
+        withContext(Dispatchers.Main.immediate) {
+            bluetoothRepo.syncAudioFxAndSpatializerState()
+            AudioVisualizerWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                frame = AudioVisualizerWidgetProvider.recentLiveFrameOrNull(),
+                forceFull = true,
+                wsConfigOverride = ws
+            )
+            HeadsetStatusWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                wsConfigOverride = ws
+            )
+            CompositeHubWidgetProvider.updateAll(
+                context = getApplication(),
+                snapshot = snapshot.value,
+                audioFxOverride = fx,
+                wsConfigOverride = ws
+            )
+        }
+    }
+
+    private suspend fun executeRemoteCommand(cmd: LanRemoteCommand): LanCommandResult {
+        return withContext(Dispatchers.Main.immediate) {
+            when (cmd.action) {
+                LanSyncAndRemoteManager.CMD_CODEC_HIRES -> {
+                    val ok = bluetoothRepo.applyQuickPreset(CodecQuickPreset.HI_RES, triggerSource = "局域网遥控")
+                    LanCommandResult(ok = ok, message = if (ok) "已切换 Hi-Res 音质" else "未连接支持设备")
+                }
+                LanSyncAndRemoteManager.CMD_CODEC_LOW_LATENCY -> {
+                    val ok = bluetoothRepo.applyQuickPreset(CodecQuickPreset.LOW_LATENCY, triggerSource = "局域网遥控")
+                    LanCommandResult(ok = ok, message = if (ok) "已切换低延迟" else "未连接支持设备")
+                }
+                LanSyncAndRemoteManager.CMD_CODEC_SAFE_48K -> {
+                    val ok = bluetoothRepo.applyQuickPreset(CodecQuickPreset.SAFE_FALLBACK, triggerSource = "局域网遥控")
+                    LanCommandResult(ok = ok, message = if (ok) "已切至安全 48k" else "未连接支持设备")
+                }
+                LanSyncAndRemoteManager.CMD_TOGGLE_EQ -> {
+                    updateAudioFxSettings { it.copy(eqEnabled = !it.eqEnabled, abBypassPreview = false) }
+                    LanCommandResult(ok = true, message = "已切换 EQ 总开关")
+                }
+                LanSyncAndRemoteManager.CMD_TOGGLE_AB -> {
+                    updateAudioFxSettings { it.copy(abBypassPreview = !it.abBypassPreview) }
+                    LanCommandResult(ok = true, message = "已切换 A/B 原声盲听")
+                }
+                LanSyncAndRemoteManager.CMD_VOL_UP -> {
+                    val cur = snapshot.value.device?.mediaVolumePercent ?: 50
+                    setMediaVolume((cur + 8).coerceAtMost(100))
+                    LanCommandResult(ok = true, message = "音量已增大")
+                }
+                LanSyncAndRemoteManager.CMD_VOL_DOWN -> {
+                    val cur = snapshot.value.device?.mediaVolumePercent ?: 50
+                    setMediaVolume((cur - 8).coerceAtLeast(0))
+                    LanCommandResult(ok = true, message = "音量已减小")
+                }
+                LanSyncAndRemoteManager.CMD_TOGGLE_CLOCK -> {
+                    toggleScreensaverClock()
+                    LanCommandResult(ok = true, message = "已切换 OLED 时钟屏保")
+                }
+                LanSyncAndRemoteManager.CMD_TOGGLE_NOW_PLAYING -> {
+                    toggleNowPlayingOverlay()
+                    LanCommandResult(ok = true, message = "已切换歌名进度浮层")
+                }
+                LanSyncAndRemoteManager.CMD_TOGGLE_MINIMAL -> {
+                    toggleStudioMinimalMode()
+                    LanCommandResult(ok = true, message = "已切换简洁模式")
+                }
+                else -> {
+                    _remoteUiCommands.tryEmit(cmd)
+                    LanCommandResult(ok = true, message = "已执行界面指令 ${cmd.action}")
+                }
+            }
+        }
+    }
+
+    fun startLanDiscovery() {
+        lanSyncManager.startDiscovery()
+    }
+
+    suspend fun pushConfigToLanPeer(host: String, port: Int): Result<String> =
+        lanSyncManager.pushConfigToPeer(host, port)
+
+    suspend fun pullConfigFromLanPeer(host: String, port: Int): Result<String> {
+        val res = lanSyncManager.pullConfigFromPeer(host, port)
+        if (res.isSuccess) applyPersistedAfterSync()
+        return res
+    }
+
+    suspend fun sendLanRemoteCommand(host: String, port: Int, action: String, arg: String = ""): Result<LanCommandResult> =
+        lanSyncManager.sendRemoteCommand(host, port, LanRemoteCommand(action, arg))
+
+    suspend fun uploadToWebDav(cfg: GlobalSettings): Result<String> {
+        val payload = settingsRepo.exportFullSyncJson(android.os.Build.MODEL)
+        return WebDavSyncClient.uploadJson(
+            baseUrl = cfg.webDavUrl,
+            remotePath = cfg.webDavRemotePath,
+            username = cfg.webDavUsername,
+            password = cfg.webDavPassword,
+            jsonBody = payload
+        )
+    }
+
+    suspend fun downloadFromWebDav(cfg: GlobalSettings): Result<String> {
+        val raw = WebDavSyncClient.downloadJson(
+            baseUrl = cfg.webDavUrl,
+            remotePath = cfg.webDavRemotePath,
+            username = cfg.webDavUsername,
+            password = cfg.webDavPassword
+        ).getOrElse { return Result.failure(it) }
+        val res = settingsRepo.importFullSyncJson(raw)
+        if (res.isSuccess) applyPersistedAfterSync()
+        return res
     }
 
     fun updateDesktopWidgetStyle(

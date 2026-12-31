@@ -82,6 +82,7 @@ fun RulesScreen(
     resumeTick: Int = 0,
     onEnableBackgroundService: () -> Unit,
     onEnableAppAutoSwitch: () -> Unit,
+    onUpdateSettings: ((GlobalSettings) -> GlobalSettings) -> Unit = {},
     onOpenUsageAccessSettings: () -> Unit,
     onSaveRule: (DeviceAutoRule) -> Unit,
     onToggleRule: (String, Boolean) -> Unit,
@@ -174,6 +175,53 @@ fun RulesScreen(
                     TextButton(onClick = { showPasteImportDialog = true }) {
                         Text("粘贴 JSON 导入")
                     }
+                }
+            }
+        }
+
+        // 场景级智能联动规则（Wi-Fi 室内 Hi-Res / 户外稳连 + 深夜时段自动护耳与深夜 EQ）
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("场景级智能联动规则", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("Wi-Fi 自动 Hi-Res / 离开 Wi-Fi 自动稳连", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "连接 Wi-Fi（居家/室内）切至 Hi-Res，切换至移动网络户外场景自动回落 LDAC 660k 稳连",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.wifiContextAutoSwitchEnabled,
+                        onCheckedChange = { on -> onUpdateSettings { it.copy(wifiContextAutoSwitchEnabled = on) } }
+                    )
+                }
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text("深夜时段自动柔听保护 (23:00–07:00)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "夜间自动启用「深夜柔听 EQ + 夜间压限 MBC」并叠加防炸耳保护，天亮自动还原原设置",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.nightProfileEnabled,
+                        onCheckedChange = { on -> onUpdateSettings { it.copy(nightProfileEnabled = on) } }
+                    )
                 }
             }
         }

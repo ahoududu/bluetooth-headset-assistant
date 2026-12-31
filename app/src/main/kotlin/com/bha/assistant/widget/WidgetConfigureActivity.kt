@@ -201,6 +201,7 @@ private fun VisualizerWidgetConfigScreen(
     var glow by remember(appWidgetId) { mutableFloatStateOf(initial.glowIntensity) }
     var showGrid by remember(appWidgetId) { mutableStateOf(initial.showGrid) }
     var showPeakHold by remember(appWidgetId) { mutableStateOf(initial.showPeakHold) }
+    var showNowPlayingOverlay by remember(appWidgetId) { mutableStateOf(initial.showNowPlayingOverlay) }
 
     fun currentConfig() = WidgetVisualizerInstanceConfig(
         style = style,
@@ -215,7 +216,8 @@ private fun VisualizerWidgetConfigScreen(
         barGapDp = barGap,
         glowIntensity = glow,
         showGrid = showGrid,
-        showPeakHold = showPeakHold
+        showPeakHold = showPeakHold,
+        showNowPlayingOverlay = showNowPlayingOverlay
     ).sanitized()
 
     Scaffold(
@@ -371,6 +373,14 @@ private fun VisualizerWidgetConfigScreen(
                     ) {
                         Text("显示重力峰值保持帽 (Peak Hold)", modifier = Modifier.weight(1f))
                         Switch(checked = showPeakHold, onCheckedChange = { showPeakHold = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("叠显当前播放歌名与进度（需通知使用权）", modifier = Modifier.weight(1f))
+                        Switch(checked = showNowPlayingOverlay, onCheckedChange = { showNowPlayingOverlay = it })
                     }
                 }
             }

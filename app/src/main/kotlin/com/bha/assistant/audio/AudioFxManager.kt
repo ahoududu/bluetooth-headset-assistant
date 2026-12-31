@@ -49,6 +49,7 @@ class AudioFxManager(private val context: Context) {
 
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var dpMbcConfigured: Boolean = false
+    private var dpPostEqConfigured: Boolean = false
     private var dpLimiterConfigured: Boolean = false
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -72,7 +73,15 @@ class AudioFxManager(private val context: Context) {
             return@synchronized
         }
 
+        val activePeq = resolveActivePeqProfile(cleanSettings)
+        val mediaVolPct = readMediaVolumePercent()
+        val hasAdaptiveLoudness = cleanSettings.adaptiveLoudnessEnabled && mediaVolPct < 80
+        val hasPeqOrEarTweaks = (cleanSettings.peqEnabled && activePeq != null && activePeq.bands.any { it.enabled && abs(it.gainDb) >= 0.05f }) ||
+            (cleanSettings.earCalibration.enabled && (cleanSettings.earCalibration.leftOffsetsDb.any { abs(it) >= 0.05f } || cleanSettings.earCalibration.rightOffsetsDb.any { abs(it) >= 0.05f })) ||
+            hasAdaptiveLoudness
+
         val hasDpTweaks = cleanSettings.eqEnabled ||
+            hasPeqOrEarTweaks ||
             abs(cleanSettings.preAmpDb) >= 0.05f ||
             abs(cleanSettings.channelBalanceDb) >= 0.05f ||
             cleanSettings.dynamicMode != DynamicContourMode.OFF
@@ -85,11 +94,14 @@ class AudioFxManager(private val context: Context) {
             val bands10 = resolveBands10ForSettings(cleanSettings)
             var applied = false
             if (cleanSettings.useDynamicsProcessing) {
-                applied = applyWithDynamicsProcessing(cleanSettings, bands10)
+                applied = applyWithDynamicsProcessing(cleanSettings, bands10, activePeq, hasPeqOrEarTweaks, mediaVolPct)
                 if (applied) {
                     releaseEqualizer()
                     val features = buildList {
                         if (cleanSettings.eqEnabled) add("10段")
+                        if (cleanSettings.peqEnabled && activePeq != null) add("PEQ")
+                        if (cleanSettings.earCalibration.enabled) add("偏音补偿")
+                        if (hasAdaptiveLoudness) add("等响度")
                         if (cleanSettings.dynamicMode != DynamicContourMode.OFF) add("MBC")
                         if (cleanSettings.limiterEnabled) add("限幅")
                         if (abs(cleanSettings.channelBalanceDb) >= 0.05f) add("L/R平衡")
@@ -147,19 +159,37 @@ class AudioFxManager(private val context: Context) {
         _lastFxError.value = errMsg
     }
 
+    private fun resolveActivePeqProfile(settings: AudioFxSettings): PeqProfile? {
+        val id = settings.activePeqProfileId ?: return null
+        return (settings.savedPeqProfiles + PeqEngine.BUILT_IN_HEADSET_PRESETS).firstOrNull { it.id == id }
+    }
+
+    private fun readMediaVolumePercent(): Int {
+        val am = audioManager ?: return 80
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        if (max <= 0) return 80
+        return (am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100) / max
+    }
+
     private fun applyWithDynamicsProcessing(
         settings: AudioFxSettings,
-        bands10Db: List<Float>
+        bands10Db: List<Float>,
+        activePeq: PeqProfile?,
+        postEqActive: Boolean,
+        mediaVolumePercent: Int
     ): Boolean = runCatching {
         val mbcActive = settings.dynamicMode != DynamicContourMode.OFF
         val limiterActive = settings.limiterEnabled
         if (dynamicsProcessing != null &&
-            (dpMbcConfigured != mbcActive || dpLimiterConfigured != limiterActive)
+            (dpMbcConfigured != mbcActive ||
+                dpPostEqConfigured != postEqActive ||
+                dpLimiterConfigured != limiterActive)
         ) {
             releaseDynamicsProcessing()
         }
 
         val dp = dynamicsProcessing ?: run {
+            val postBandsCount = if (postEqActive) PeqEngine.POST_EQ_24_CUTOFFS_HZ.size else 0
             val cfg = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                 2,
@@ -167,19 +197,21 @@ class AudioFxManager(private val context: Context) {
                 10,
                 mbcActive,
                 if (mbcActive) 3 else 0,
-                false,
-                0,
+                postEqActive,
+                postBandsCount,
                 limiterActive
             ).build()
             DynamicsProcessing(0, 0, cfg).also {
                 dynamicsProcessing = it
                 dpMbcConfigured = mbcActive
+                dpPostEqConfigured = postEqActive
                 dpLimiterConfigured = limiterActive
             }
         }
 
+        val peqPreamp = if (settings.peqEnabled && activePeq != null) activePeq.preampDb else 0f
         val (leftGainDb, rightGainDb) = computeChannelInputGainsDb(
-            preAmpDb = settings.preAmpDb,
+            preAmpDb = (settings.preAmpDb + peqPreamp).coerceIn(-18f, 6f),
             channelBalanceDb = settings.channelBalanceDb
         )
         dp.setInputGainbyChannel(0, leftGainDb)
@@ -192,6 +224,38 @@ class AudioFxManager(private val context: Context) {
             eqStage.setBand(i, DynamicsProcessing.EqBand(settings.eqEnabled, cutoffs[i], gain))
         }
         dp.setPreEqAllChannelsTo(eqStage)
+
+        if (postEqActive) {
+            val peqBands = if (settings.peqEnabled && activePeq != null) activePeq.bands else emptyList()
+            val earLeft = if (settings.earCalibration.enabled) settings.earCalibration.leftOffsetsDb else null
+            val earRight = if (settings.earCalibration.enabled) settings.earCalibration.rightOffsetsDb else null
+            val postCutoffs = PeqEngine.POST_EQ_24_CUTOFFS_HZ
+            val leftPostGains = PeqEngine.evaluateChannelPostEqGains(
+                peqBands = peqBands,
+                earOffsets8Db = earLeft,
+                cutoffs = postCutoffs,
+                adaptiveLoudnessEnabled = settings.adaptiveLoudnessEnabled,
+                mediaVolumePercent = mediaVolumePercent,
+                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity
+            )
+            val rightPostGains = PeqEngine.evaluateChannelPostEqGains(
+                peqBands = peqBands,
+                earOffsets8Db = earRight,
+                cutoffs = postCutoffs,
+                adaptiveLoudnessEnabled = settings.adaptiveLoudnessEnabled,
+                mediaVolumePercent = mediaVolumePercent,
+                adaptiveLoudnessIntensity = settings.adaptiveLoudnessIntensity
+            )
+
+            val leftStage = DynamicsProcessing.Eq(true, true, postCutoffs.size)
+            val rightStage = DynamicsProcessing.Eq(true, true, postCutoffs.size)
+            for (i in postCutoffs.indices) {
+                leftStage.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], leftPostGains[i]))
+                rightStage.setBand(i, DynamicsProcessing.EqBand(true, postCutoffs[i], rightPostGains[i]))
+            }
+            dp.setPostEqByChannelIndex(0, leftStage)
+            dp.setPostEqByChannelIndex(1, rightStage)
+        }
 
         if (mbcActive) {
             val mbcStage = DynamicsProcessing.Mbc(true, true, 3)
@@ -436,6 +500,7 @@ class AudioFxManager(private val context: Context) {
         runCatching { dynamicsProcessing?.release() }
         dynamicsProcessing = null
         dpMbcConfigured = false
+        dpPostEqConfigured = false
         dpLimiterConfigured = false
     }
 

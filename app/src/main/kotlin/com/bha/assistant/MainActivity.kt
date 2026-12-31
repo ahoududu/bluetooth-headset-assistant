@@ -82,6 +82,8 @@ private enum class MainTab(val title: String, val compactTitle: String) {
 private const val ACTION_SHORTCUT_HIRES = "com.bha.assistant.SHORTCUT_HIRES"
 private const val ACTION_SHORTCUT_LOW_LATENCY = "com.bha.assistant.SHORTCUT_LOW_LATENCY"
 private const val ACTION_SHORTCUT_VISUALIZER = "com.bha.assistant.SHORTCUT_VISUALIZER"
+private const val ACTION_SHORTCUT_CLOCK_SCREENSAVER = "com.bha.assistant.SHORTCUT_CLOCK_SCREENSAVER"
+private const val ACTION_SHORTCUT_LAN_REMOTE = "com.bha.assistant.SHORTCUT_LAN_REMOTE"
 private const val KEY_PENDING_EXPORT_JSON = "pending_export_json"
 private const val KEY_PENDING_SHORTCUT_ACTION = "pending_shortcut_action"
 
@@ -331,6 +333,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumeTickState.intValue++
         viewModel.onAppStartOrResume()
+        com.bha.assistant.service.MediaSessionRepository.refreshPermissionFlag(this)
         com.bha.assistant.widget.AudioVisualizerWidgetProvider.collapseAllPureHuds(this)
     }
 }
@@ -371,12 +374,27 @@ private fun BluetoothHeadsetAssistantRoot(
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     var isVisualizerFullscreen by rememberSaveable { mutableStateOf(false) }
+    var remoteCommandEvent by remember { mutableStateOf<Pair<Long, com.bha.assistant.sync.LanRemoteCommand>?>(null) }
     var startupUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var startupUpdateChecked by rememberSaveable { mutableStateOf(false) }
     var pendingShortcutPreset by remember { mutableStateOf<CodecQuickPreset?>(null) }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+
+    val lanServerRunning by viewModel.lanServerRunning.collectAsStateWithLifecycle()
+    val lanLocalEndpoint by viewModel.lanLocalEndpoint.collectAsStateWithLifecycle()
+    val discoveredLanPeers by viewModel.discoveredLanPeers.collectAsStateWithLifecycle()
+    val isLanDiscovering by viewModel.isLanDiscovering.collectAsStateWithLifecycle()
+
+    LaunchedEffect(viewModel) {
+        var seq = 0L
+        viewModel.remoteUiCommands.collect { cmd ->
+            currentTab = MainTab.VISUALIZER
+            seq++
+            remoteCommandEvent = seq to cmd
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!startupUpdateChecked) {
@@ -422,6 +440,18 @@ private fun BluetoothHeadsetAssistantRoot(
         when (shortcutAction) {
             ACTION_SHORTCUT_VISUALIZER -> {
                 currentTab = MainTab.VISUALIZER
+                onConsumeShortcutAction()
+            }
+            ACTION_SHORTCUT_CLOCK_SCREENSAVER -> {
+                currentTab = MainTab.VISUALIZER
+                viewModel.toggleScreensaverClock(true)
+                isVisualizerFullscreen = true
+                onConsumeShortcutAction()
+            }
+            ACTION_SHORTCUT_LAN_REMOTE -> {
+                isVisualizerFullscreen = false
+                currentTab = MainTab.SETTINGS
+                viewModel.startLanDiscovery()
                 onConsumeShortcutAction()
             }
             ACTION_SHORTCUT_HIRES -> {
@@ -568,6 +598,8 @@ private fun BluetoothHeadsetAssistantRoot(
                     draftConfig = draftConfig,
                     connectedDevices = connectedDevices,
                     existingRules = rules,
+                    audioFxSettings = audioFxSettings,
+                    lastDisconnectRecord = settings.lastDisconnectRecord,
                     adaptiveSamplingEnabled = settings.adaptiveSamplingEnabled,
                     instantSwitch = instantSwitch,
                     onToggleInstantSwitch = { viewModel.setInstantSwitch(it) },
@@ -577,6 +609,21 @@ private fun BluetoothHeadsetAssistantRoot(
                     onSelectActiveDevice = { viewModel.selectActiveDevice(it) },
                     onRequestCdmAssociation = { viewModel.requestCdmAssociation() },
                     onApplyQuickPreset = { preset -> viewModel.applyQuickPreset(preset) },
+                    onApplyStableBitrateFallback = { viewModel.applyStableBitrateFallback() },
+                    onPlayFinderTone = { viewModel.playHeadsetFinderTone() },
+                    onStopFinderTone = { viewModel.stopHeadsetFinderTone() },
+                    onProbeRssi = {
+                        viewModel.probeBluetoothRssi { rssi ->
+                            showQuickSnackbar(
+                                if (rssi != null) "测得耳机信号强度：$rssi dBm"
+                                else "当前设备不支持 GATT 远端 RSSI 直读"
+                            )
+                        }
+                    },
+                    onOpenAudioLabTab = {
+                        isVisualizerFullscreen = false
+                        currentTab = MainTab.AUDIO_LAB
+                    },
                     onSelectCodec = { type, immediate -> viewModel.selectDraftCodec(type, immediate) },
                     onUpdateSampleRate = { sr, immediate -> viewModel.updateDraftSampleRate(sr, immediate) },
                     onUpdateBitsPerSample = { bps, immediate -> viewModel.updateDraftBitsPerSample(bps, immediate) },
@@ -613,6 +660,11 @@ private fun BluetoothHeadsetAssistantRoot(
                     onReorderModule = { fromId, toId -> viewModel.reorderVisualizerModule(fromId, toId) },
                     onUpdateModule = { id, transform -> viewModel.updateVisualizerModule(id, transform) },
                     onToggleStudioMinimalMode = { viewModel.toggleStudioMinimalMode() },
+                    onToggleNowPlayingOverlay = { viewModel.toggleNowPlayingOverlay() },
+                    onToggleLyricsOverlay = { viewModel.toggleLyricsOverlay() },
+                    onToggleScreensaverClock = { viewModel.toggleScreensaverClock() },
+                    lanStreamSenderEnabled = settings.lanStreamSenderEnabled,
+                    lanStreamReceiverEnabled = settings.lanStreamReceiverEnabled,
                     onToggleCompactMultiColumn = { viewModel.toggleCompactMultiColumn() },
                     onUpdateSamplingConfig = { fps, widgetHz, capSize, srOverride ->
                         viewModel.updateSamplingAndFpsSettings(fps, widgetHz, capSize, srOverride)
@@ -630,6 +682,10 @@ private fun BluetoothHeadsetAssistantRoot(
                             else -> 30
                         }
                         viewModel.updateSamplingAndFpsSettings(studioCustomFps = nextFps)
+                    },
+                    remoteCommandEvent = remoteCommandEvent,
+                    onStudioLiveStateChange = { fs, solo, title, demo ->
+                        viewModel.updateStudioLiveState(fs, solo, title, demo)
                     }
                 )
                 MainTab.AUDIO_LAB -> AudioLabScreen(
@@ -638,6 +694,8 @@ private fun BluetoothHeadsetAssistantRoot(
                     audioFxError = audioFxError,
                     testToneState = testToneState,
                     spatializerDiagnostics = spatializerDiagnostics,
+                    globalSettings = settings,
+                    existingRules = rules,
                     onPreviewAudioFx = { viewModel.previewAudioFxSettings(it) },
                     onUpdateAudioFx = { viewModel.updateAudioFxSettings(it) },
                     onStartTestTone = { type, sr, bits, gain ->
@@ -646,6 +704,18 @@ private fun BluetoothHeadsetAssistantRoot(
                     onUpdateTestToneGain = { viewModel.updateTestToneGain(it) },
                     onStopTestTone = { viewModel.stopTestTone() },
                     onPlayCalibrationBeep = { viewModel.playCalibrationBeep() },
+                    onPlayEarCalibrationTone = { freqHz, leftCh ->
+                        viewModel.playEarCalibrationTone(freqHz, leftCh)
+                    },
+                    onBindPeqToCurrentRule = { peqId ->
+                        val ok = viewModel.bindPeqToCurrentHeadsetRule(peqId)
+                        showQuickSnackbar(
+                            if (ok) "已将当前 PEQ 绑定到耳机自动规则" else "当前未连接蓝牙耳机，无法绑定规则"
+                        )
+                    },
+                    onRecordLatencyBenchmark = { viewModel.recordLatencyBenchmark(it) },
+                    onUpdateLatencyBaseline = { viewModel.updateLatencyBaselineMs(it) },
+                    onRequestRecordAudioPermission = onRequestRecordAudioPermission,
                     onRefreshProbe = { viewModel.refreshNow() },
                     onRefreshSpatializer = { viewModel.refreshSpatializerDiagnostics() },
                     onOpenBluetoothSettings = onOpenBluetoothSettings
@@ -678,6 +748,7 @@ private fun BluetoothHeadsetAssistantRoot(
                             viewModel.updateGlobalSettings { it.copy(appAutoSwitchEnabled = true) }
                         }
                     },
+                    onUpdateSettings = { viewModel.updateGlobalSettings(it) },
                     onOpenUsageAccessSettings = onOpenUsageAccessSettings,
                     onSaveRule = {
                         viewModel.upsertRule(it)
@@ -713,17 +784,29 @@ private fun BluetoothHeadsetAssistantRoot(
                         settings = settings,
                         snapshot = snapshot,
                         associatedMacs = associatedMacs,
-                    visualizerConfig = visualizerConfig,
-                    resumeTick = resumeTick,
-                    onSetBackgroundService = { viewModel.setBackgroundServiceEnabled(it) },
-                    onUpdateSettings = { viewModel.updateGlobalSettings(it) },
-                    onUpdateVisualizerRefresh = { desktopMode, studioMode, desktopMinimal, desktopOpacity ->
-                        viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode, desktopMinimal, desktopOpacity)
-                    },
-                    onRequestNotificationPermission = onRequestNotificationPermission,
-                    onRequestRecordAudioPermission = onRequestRecordAudioPermission,
-                    onOpenUsageAccessSettings = onOpenUsageAccessSettings,
-                    onResetAudioRoutingSafely = { viewModel.resetAudioRoutingSafely() },
+                        visualizerConfig = visualizerConfig,
+                        resumeTick = resumeTick,
+                        lanServerRunning = lanServerRunning,
+                        lanLocalEndpoint = lanLocalEndpoint,
+                        discoveredLanPeers = discoveredLanPeers,
+                        isLanDiscovering = isLanDiscovering,
+                        onStartLanDiscovery = { viewModel.startLanDiscovery() },
+                        onPushToLanPeer = { host, port -> viewModel.pushConfigToLanPeer(host, port) },
+                        onPullFromLanPeer = { host, port -> viewModel.pullConfigFromLanPeer(host, port) },
+                        onSendRemoteCommand = { host, port, action, arg ->
+                            viewModel.sendLanRemoteCommand(host, port, action, arg)
+                        },
+                        onUploadWebDav = { cfg -> viewModel.uploadToWebDav(cfg) },
+                        onDownloadWebDav = { cfg -> viewModel.downloadFromWebDav(cfg) },
+                        onSetBackgroundService = { viewModel.setBackgroundServiceEnabled(it) },
+                        onUpdateSettings = { viewModel.updateGlobalSettings(it) },
+                        onUpdateVisualizerRefresh = { desktopMode, studioMode, desktopMinimal, desktopOpacity ->
+                            viewModel.updateVisualizerRefreshSettings(desktopMode, studioMode, desktopMinimal, desktopOpacity)
+                        },
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        onRequestRecordAudioPermission = onRequestRecordAudioPermission,
+                        onOpenUsageAccessSettings = onOpenUsageAccessSettings,
+                        onResetAudioRoutingSafely = { viewModel.resetAudioRoutingSafely() },
                         onRefreshDumpState = { viewModel.refreshNow() },
                         onShowMessage = { msg -> showQuickSnackbar(msg) }
                     )

@@ -33,7 +33,8 @@ data class AppReleaseInfo(
     val apkName: String,
     val apkSizeBytes: Long,
     val htmlUrl: String,
-    val hasNewerVersion: Boolean
+    val hasNewerVersion: Boolean,
+    val expectedSha256: String? = null
 )
 
 @Serializable
@@ -59,6 +60,11 @@ sealed interface ApkDownloadOutcome {
         val file: File,
         val installedDigestShort: String,
         val downloadedDigestShort: String
+    ) : ApkDownloadOutcome
+    data class ChecksumMismatch(
+        val file: File,
+        val expectedShort: String,
+        val actualShort: String
     ) : ApkDownloadOutcome
 }
 
@@ -112,6 +118,26 @@ object AppUpdateHelper {
             val apkAsset = selectBestApkAsset(dto.assets, preferDebugApk = preferDebugApk)
                 ?: error("当前 Release 暂未包含可直接安装的已签名 APK")
 
+            val shaAsset = dto.assets.firstOrNull {
+                it.name.contains("SHA256SUMS", ignoreCase = true) && it.downloadUrl.isNotBlank()
+            }
+            val expectedSha = if (shaAsset != null) {
+                runCatching {
+                    val sumText = executeWithMetadataRetries(maxAttempts = 2) {
+                        openConnectionFollowingRedirects(
+                            urlStr = shaAsset.downloadUrl,
+                            accept = "text/plain, */*",
+                            userAgent = "BluetoothHeadsetAssistant-Android/$currentVersionName",
+                            readTimeoutMs = 10_000
+                        ) { conn ->
+                            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
+                            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        }
+                    }
+                    parseSha256SumsForFile(sumText, apkAsset.name)
+                }.getOrNull()
+            } else null
+
             AppReleaseInfo(
                 tagName = dto.tagName,
                 versionName = remoteVer,
@@ -120,7 +146,8 @@ object AppUpdateHelper {
                 apkName = apkAsset.name,
                 apkSizeBytes = apkAsset.size,
                 htmlUrl = dto.htmlUrl,
-                hasNewerVersion = compareSemVer(remoteVer, currentVersionName) > 0
+                hasNewerVersion = compareSemVer(remoteVer, currentVersionName) > 0,
+                expectedSha256 = expectedSha
             )
         }
     }
@@ -177,10 +204,38 @@ object AppUpdateHelper {
         tmpFile.length()
     }.getOrDefault(0L)
 
+    internal fun parseSha256SumsForFile(rawSumsText: String, targetFileName: String): String? {
+        for (line in rawSumsText.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val m = Regex("""^([0-9a-fA-F]{64})\s+\*?(.+)$""").find(trimmed) ?: continue
+            val hash = m.groupValues[1].lowercase()
+            val fname = m.groupValues[2].trim().substringAfterLast('/')
+            if (fname.equals(targetFileName, ignoreCase = true)) {
+                return hash
+            }
+        }
+        return null
+    }
+
+    internal fun computeFileSha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     suspend fun downloadAndInstallApk(
         context: Context,
         downloadUrl: String,
         expectedSizeBytes: Long = 0L,
+        expectedSha256: String? = null,
         onStatus: ((String) -> Unit)? = null,
         onProgress: (Float) -> Unit
     ): Result<ApkDownloadOutcome> = withContext(Dispatchers.IO) {
@@ -198,6 +253,19 @@ object AppUpdateHelper {
             )
 
             onProgress(1f)
+            val cleanExpectedSha = expectedSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+            if (cleanExpectedSha != null) {
+                onStatus?.invoke("正在校验安装包 SHA-256 完整性…")
+                val actualSha = computeFileSha256(apkFile)
+                if (!actualSha.equals(cleanExpectedSha, ignoreCase = true)) {
+                    apkFile.delete()
+                    return@runCatching ApkDownloadOutcome.ChecksumMismatch(
+                        file = apkFile,
+                        expectedShort = cleanExpectedSha.take(12),
+                        actualShort = actualSha.take(12)
+                    )
+                }
+            }
             val installedDigests = getInstalledSigningDigests(context)
             val apkDigests = getArchiveSigningDigests(context, apkFile)
             if (installedDigests.isNotEmpty() && apkDigests.isNotEmpty() &&
